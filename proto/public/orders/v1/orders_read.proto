@@ -30,7 +30,10 @@ enum OrderStatus {
   // Fully filled (no remaining quantity). A buy sized by a quote amount
   // (max_quote_debit_scaled) is fully filled once it has spent that amount:
   // what is left of it buys no further quantity step at the next price the
-  // order could fill at. Its quantity is then what it bought.
+  // order could fill at. Its quantity is then what it bought. A sell sized by
+  // a quote proceeds target (quote_proceeds_scaled) is fully filled once
+  // what is left of that target sells no further quantity step at the next
+  // price the order could fill at. Its quantity is then what it sold.
   FILLED = 4;
   // Canceled and no longer working.
   CANCELED = 5;
@@ -48,14 +51,17 @@ enum CancelReason {
   // A cancel the account sent: a cancel, a batch cancel or a cancel-all.
   CANCEL_REASON_USER_REQUEST = 1;
   // The unfilled remainder of an immediate-or-cancel order. A buy sized by a
-  // quote amount (max_quote_debit_scaled) that spends that amount ends
-  // FILLED instead.
+  // quote amount (max_quote_debit_scaled) that spends that amount, or a sell
+  // sized by a quote proceeds target (quote_proceeds_scaled) that receives
+  // it, ends FILLED instead.
   CANCEL_REASON_IOC_REMAINDER = 2;
   // The unfilled remainder of a market order: the book ran out, the next
   // price was past the order's protection price, or the order reached the
   // market's maximum order quantity. A market buy sized by a quote amount
   // (max_quote_debit_scaled) that spends that amount, so that what is left
-  // buys no further quantity step, ends FILLED instead.
+  // buys no further quantity step, ends FILLED instead, as does a market sell
+  // sized by a quote proceeds target (quote_proceeds_scaled) once what is
+  // left of the target sells no further quantity step.
   CANCEL_REASON_MARKET_REMAINDER = 3;
   // Self-trade prevention canceled this resting order when an incoming order
   // belonging to the same root account, including another subaccount of that
@@ -106,6 +112,23 @@ enum CancelReason {
   // remainder before placing the attached order, so the two never trade with
   // each other. Fills before the cancel stand.
   CANCEL_REASON_ATTACHED_EXIT_FIRED = 18;
+  // Self-trade prevention mode DECREMENT reduced this order to its filled
+  // quantity: an incoming order met a resting order belonging to the same
+  // root account, including another subaccount of that root, both were
+  // reduced by the quantity that would have traded, with no trade, and this
+  // order had no quantity left. Fills before the cancel stand.
+  CANCEL_REASON_STP_DECREMENT = 19;
+  // The market's price band stopped the order: it filled up to the band's
+  // limit price, and its unfilled remainder was canceled rather than trade
+  // beyond the band. Fills before the cancel stand.
+  CANCEL_REASON_PRICE_BAND = 20;
+  // Cancel-on-disconnect canceled the order: the trading WebSocket
+  // connections of the account that opted in to cancel-on-disconnect all
+  // closed, and no session of the account opted in again before each one's
+  // grace period passed. An order the account's own cancel-all-after timer
+  // canceled reads CANCEL_REASON_CANCEL_ALL_AFTER instead. Fills before the
+  // cancel stand.
+  CANCEL_REASON_CANCEL_ON_DISCONNECT = 21;
 }
 
 // BatchReplacePhase is the recoverable execution phase for one replacement.
@@ -284,9 +307,12 @@ message OrderFeeTotal {
 
 // Order is the Connect-facing order view with compact binary fields.
 message Order {
-  // Public order identifier as fixed64.
+  // Public order ID.
   fixed64 order_id = 1;
   // Trading symbol numeric identifier.
+  // Unset for the replacement order of a batch item refused when it applied
+  // (REJECTED with batch_request_id set), which never existed and carries no
+  // order terms: the client knows them from the batch it sent.
   uint32 symbol_id = 3;
   // Client-provided, account-scoped identifier for correlation, lookup, and
   // cancellation. Empty when none was supplied.
@@ -295,21 +321,46 @@ message Order {
     (buf.validate.field).string.pattern = "^[A-Za-z0-9._:/-]*$"
   ];
   // Order side.
+  // Unset for the replacement order of a batch item refused when it applied
+  // (REJECTED with batch_request_id set), which never existed and carries no
+  // order terms: the client knows them from the batch it sent.
   Side side = 5 [(buf.validate.field).enum.defined_only = true];
   // Current order lifecycle status.
   OrderStatus status = 6;
   // Order type.
+  // Unset for the replacement order of a batch item refused when it applied
+  // (REJECTED with batch_request_id set), which never existed and carries no
+  // order terms: the client knows them from the batch it sent.
   OrderType order_type = 7;
   // Time-in-force policy.
+  // Unset for the replacement order of a batch item refused when it applied
+  // (REJECTED with batch_request_id set), which never existed and carries no
+  // order terms: the client knows them from the batch it sent.
   TimeInForce time_in_force = 8;
   // Self-trade prevention mode.
+  // Unset for the replacement order of a batch item refused when it applied
+  // (REJECTED with batch_request_id set), which never existed and carries no
+  // order terms: the client knows them from the batch it sent.
   SelfTradePreventionMode self_trade_prevention_mode = 9;
   // Fee asset selected for fills.
+  // Unset for the replacement order of a batch item refused when it applied
+  // (REJECTED with batch_request_id set), which never existed and carries no
+  // order terms: the client knows them from the batch it sent.
   FeeAsset fee_asset = 10;
   // True if the order was submitted as post-only (maker-only).
   bool post_only = 11;
   // Current accepted total order quantity, updated by successful modifies,
   // scaled by the pair's base_quantity_scale from GetSpotConfig for symbol_id.
+  // Above 0 while the order is working. It carries the filled quantity, equal
+  // to cum_qty_scaled and so 0 when the order had no fill, on a base-quantity
+  // order that self-trade prevention decremented to its end
+  // (CANCEL_REASON_STP_DECREMENT) and on an order that a modify ended by
+  // setting its total at or below its filled quantity
+  // (CANCEL_REASON_QTY_AT_OR_BELOW_FILLED). A quote-sized buy never ends at 0
+  // through STP: with no fill it keeps its original quantity. Also 0 as a
+  // placeholder for the replacement order of a batch item refused when it
+  // applied, which carries no order terms: the client knows them from the
+  // batch it sent.
   int64 orig_qty_scaled = 12;
   // Cumulative filled quantity across the lineage through this generation,
   // scaled by the pair's base_quantity_scale from GetSpotConfig for symbol_id.
@@ -323,6 +374,17 @@ message Order {
   // Remaining working quantity scaled by the pair's base_quantity_scale from
   // GetSpotConfig for symbol_id. Zero for terminal orders.
   int64 leaves_qty_scaled = 20;
+  // Iceberg display quantity the order was placed with, scaled by the pair's
+  // base_quantity_scale from GetSpotConfig for symbol_id: the most of the
+  // order the order book shows at once. Zero for a plain order. A replace
+  // keeps it while the new quantity is above it; a replace to the display or
+  // below it is a plain order, zero here.
+  int64 display_qty_scaled = 39;
+  // Part of leaves_qty_scaled an iceberg order keeps hidden from the order
+  // book, scaled by the pair's base_quantity_scale from GetSpotConfig for
+  // symbol_id. The order book shows leaves_qty_scaled minus this quantity.
+  // Zero for a plain order and for terminal orders.
+  int64 hidden_qty_scaled = 40;
   // Average execution price across the lineage through this generation,
   // in quote units scaled by 1e9, rounded down. Zero if no fills.
   // avg_price_e18 carries the exact average.
@@ -348,15 +410,44 @@ message Order {
   // since a rebate is credited; it is this amount alone when fee_asset is
   // BASE, whose fee is taken from the base received. What it left unspent is
   // submitted_max_quote_debit_scaled less the quote it used.
+  //
+  // For a SELL sized by a quote proceeds target
+  // (submitted_quote_proceeds_scaled), this amount is the proceeds it
+  // received before fees, never above the target; the quote it was credited
+  // is this amount less fee_total's amount_e18, or plus it when fee_total's
+  // is_rebate is true. What it did not receive is
+  // submitted_quote_proceeds_scaled less this amount.
   polyester.type.v1.U128 cum_notional = 37;
   // Total fee of the fills across the lineage through this generation, net
-  // of rebates, in the order's fee asset. Order history reads and
-  // single-order reads that include execution history (the default) carry
-  // it. It can trail the order's fills: its quantity shows which fills it
-  // covers. Open-order reads, single-order reads without execution history
-  // and private stream order updates leave it unset.
+  // of rebates, in the order's fee asset. A fill's fee is recorded once the
+  // fill is settled, which can be seconds after the order ended.
+  //
+  // Order history reads and single-order reads that include execution
+  // history (the default) carry it, over the fills recorded so far: its
+  // quantity shows which fills it covers, and it is the order's whole fee
+  // once that quantity equals the order's filled quantity. Open-order reads,
+  // single-order reads without execution history and private stream order
+  // updates leave it unset, an ended order's update included.
+  //
+  // To show the fee of an order seen on the private stream, or the quote a
+  // BUY sized by a quote amount used: once an update shows the order ended
+  // with a filled quantity above zero, read the order by its ID, and read it
+  // again, a few hundred milliseconds apart, until the fee total's quantity
+  // equals the order's filled quantity.
   OrderFeeTotal fee_total = 38;
-  // Limit price in quote units scaled by 1e9. Zero for MARKET orders.
+  // Price in quote units scaled by 1e9. For a LIMIT order, its limit price.
+  // For a MARKET order, whatever placed it, its protection price: the worst
+  // price it may fill at, a BUY at or below it and a SELL at or above it. It
+  // is the order's reference price moved by its maximum slippage, or by the
+  // pair's default market slippage for its side (200 basis points if none is
+  // configured), put on the pair's tick grid toward the reference: a BUY's
+  // rounded down and a SELL's up, so it never allows more than the slippage.
+  // The reference and the slippage need not be on the tick grid themselves
+  // (see MarketIoc). A stop-loss's, take-profit's or
+  // trailing stop's market order takes the price that fired it as its
+  // reference; a buy stop's is never above the protection price at its
+  // trigger price. 0 as a placeholder for the replacement order of a batch
+  // item refused when it applied, which carries no order terms.
   int64 price_ticks = 15;
   // Creation timestamp in nanoseconds since epoch (UTC).
   uint64 created_ts_ns = 16;
@@ -378,30 +469,55 @@ message Order {
   AttachedRisk attached_risk = 21;
   // Runtime lineage metadata (why the order exists and what generated it).
   OrderOrigin origin = 22;
-  // Optional client-side reference price used for MARKET slippage protection,
-  // in quote units scaled by 1e9.
+  // Client reference price the MARKET order set for its slippage protection,
+  // in quote units scaled by 1e9, exactly as given: it need not be on the
+  // pair's tick grid (see MarketIoc). Zero when the order set none.
   int64 market_client_ref_price_ticks = 23;
-  // Non-negative MARKET maximum absolute price delta in Q9 execution-price ticks
-  // (1 tick = 1e-9 quote units). Zero means no absolute cap is configured.
+  // MARKET maximum absolute price delta the order carries, in quote units
+  // scaled by 1e9 (1e-9 quote units, not the pair's tick size), exactly as
+  // given: it need not be a multiple of the pair's tick size (see MarketIoc).
+  // Positive when the order set this cap; zero when it did not, for example
+  // because it set market_max_slippage_bps instead.
   int64 market_max_slippage_ticks = 24;
   // Optional MARKET max slippage in basis points (1 bp = 0.01%).
   int32 market_max_slippage_bps = 25;
-  // Per-order state version: 0 while the order is accepted but not yet on
-  // the book (status PENDING), then 1 from its first book state and higher
-  // for every later published execution-state change. Higher values identify
-  // newer execution state. Fee totals and requested enrichments are not covered
-  // by this version and may differ between responses with the same version.
-  uint32 version = 26 [(buf.validate.field).uint32 = {
-    gte: 0
-    lte: 2147483647
-  }];
-  // Batch-replace identity that admitted this order. Zero for other origins.
+  // Per-order state version: the same counter as the version of the order's
+  // events on the private WebSocket and the trade WebSocket. It is 0 while the
+  // order is accepted but not yet on the book (status PENDING), then 1 from its
+  // first book state, and it increases with every later published change of the
+  // order's state, such as an amend in place, a fill, a change of its attached
+  // risk, a cancel or a replace. It is an unsigned 32-bit counter that
+  // increases on every change of the order: it would wrap to 0 only after
+  // 4,294,967,295 changes to one order ID. A replace that gives the order a new
+  // ID starts that order's own version.
+  //
+  // A read can lag behind the order's events. Keep the highest version
+  // applied for each order ID, from reads and events alike, and drop any read
+  // whose version is below it: that read shows an older state. A stream need
+  // not show every version, so a gap is not an error; read the order to
+  // recover its current state.
+  //
+  // fee_total is not covered by this version: a fill's fee is recorded after
+  // the fill, so responses with the same version can show different fee
+  // totals. A read includes attached_risk only on request, so its absence
+  // from a response is no change of the order.
+  uint32 version = 26;
+  // Batch-replace identity that admitted this order, retained after it ends.
+  // Also set for batch-replaced trigger-generated orders. Zero when this order
+  // was not admitted by a batch replacement; a later batch replacing this order
+  // does not change its admission identity.
   fixed64 batch_request_id = 27;
   // Submitted hard all-in quote debit limit, scaled by the pair's
   // quote_quantity_scale from GetSpotConfig. Present only when that sizing
   // method was submitted.
   optional int64 submitted_max_quote_debit_scaled = 28;
+  // Submitted quote proceeds target, scaled by the pair's
+  // quote_quantity_scale from GetSpotConfig. Present only when that sizing
+  // method was submitted.
+  optional int64 submitted_quote_proceeds_scaled = 41;
   // Logical-order identity and requested generation. Always populated by order reads.
+  // A batch item's refused replacement never joined its predecessor's
+  // lineage: it is its own, at generation 1.
   OrderLineage lineage = 31;
   // Exact UTC expiry time for GTD orders, within the supported signed
   // Unix-nanosecond range from 1677-09-21T00:12:43.145224193Z through
@@ -416,7 +532,7 @@ message UserTrade {
   uint32 symbol_id = 2;
   // Match identifier (monotonic per symbol).
   uint64 match_id = 3;
-  // Order identifier as fixed64.
+  // Public order ID of the filled order.
   fixed64 order_id = 4;
   // Fill side.
   Side side = 5 [(buf.validate.field).enum.defined_only = true];
@@ -485,7 +601,8 @@ message GetOpenOrdersRequest {
   // use their bound subaccount; other callers use their authenticated root
   // account.
   optional fixed64 subaccount_id = 1 [(buf.validate.field).fixed64.gt = 0];
-  // Optional filter by symbol_id values. Empty means all symbols.
+  // Optional filter by symbol_id values: at most 100 distinct positive IDs.
+  // Empty means all symbols.
   repeated uint32 symbol_id = 2 [
     (buf.validate.field).repeated = {
       unique: true
@@ -502,7 +619,7 @@ message GetOpenOrdersRequest {
   }];
   // Opaque keyset cursor from a previous response. The cursor is exclusive and
   // bound to the authenticated account, sub-account scope, filters, and sort
-  // order.
+  // order. At most 512 characters.
   string page_token = 11 [(buf.validate.field).string.max_len = 512];
   // Include attached-risk policy details in each order (defaults to false when unset).
   optional bool include_attached_risk = 12;
@@ -523,18 +640,20 @@ message GetOpenOrdersResponse {
 
 // GetOrderHistoryRequest lists terminal orders for an account.
 message GetOrderHistoryRequest {
-  // Time range must be ordered when both are set.
+  // Time range must be ordered when both are set, except an explicit
+  // end_ts_ns = 0, which always returns an empty page.
   option (buf.validate.message).cel = {
     id: "orders_history_bin.ordered_time_range"
-    message: "start_ts_ns must be <= end_ts_ns when both are set"
-    expression: "!has(this.start_ts_ns) || !has(this.end_ts_ns) || (this.start_ts_ns <= this.end_ts_ns)"
+    message: "start_ts_ns must be <= end_ts_ns when both are set, except end_ts_ns = 0 returns an empty page"
+    expression: "!has(this.start_ts_ns) || !has(this.end_ts_ns) || this.end_ts_ns == 0u || (this.start_ts_ns <= this.end_ts_ns)"
   };
 
   // Optional public subaccount ID. When omitted, subaccount-scoped API keys
   // use their bound subaccount; other callers use their authenticated root
   // account.
   optional fixed64 subaccount_id = 1 [(buf.validate.field).fixed64.gt = 0];
-  // Optional filter by symbol_id values. Empty means all symbols.
+  // Optional filter by symbol_id values: at most 100 distinct positive IDs.
+  // Empty means all symbols.
   repeated uint32 symbol_id = 2 [
     (buf.validate.field).repeated = {
       unique: true
@@ -549,6 +668,8 @@ message GetOrderHistoryRequest {
   // Inclusive start of the time range, in nanoseconds since epoch (UTC).
   optional uint64 start_ts_ns = 10;
   // Inclusive end of the time range, in nanoseconds since epoch (UTC).
+  // Omit for no upper bound; an explicit zero returns an empty page. Any
+  // other value must not be earlier than start_ts_ns when both are set.
   optional uint64 end_ts_ns = 11;
   // Max number of orders to return (1-1000, default 100).
   optional uint32 limit = 12 [(buf.validate.field).uint32 = {
@@ -557,7 +678,7 @@ message GetOrderHistoryRequest {
   }];
   // Opaque keyset cursor from a previous response. The cursor is exclusive and
   // bound to the authenticated account, sub-account scope, filters, time range,
-  // and sort order.
+  // and sort order. At most 512 characters.
   string page_token = 13 [(buf.validate.field).string.max_len = 512];
   // Include attached-risk policy details in each order (defaults to false when unset).
   optional bool include_attached_risk = 14;
@@ -580,11 +701,12 @@ message GetOrderHistoryResponse {
 
 // GetUserTradesRequest lists trade fills for an account.
 message GetUserTradesRequest {
-  // Time range must be ordered when both are set.
+  // Time range must be ordered when both are set, except an explicit
+  // end_ts_ns = 0, which always returns an empty page.
   option (buf.validate.message).cel = {
     id: "user_trades_bin.ordered_time_range"
-    message: "start_ts_ns must be <= end_ts_ns when both are set"
-    expression: "!has(this.start_ts_ns) || !has(this.end_ts_ns) || (this.start_ts_ns <= this.end_ts_ns)"
+    message: "start_ts_ns must be <= end_ts_ns when both are set, except end_ts_ns = 0 returns an empty page"
+    expression: "!has(this.start_ts_ns) || !has(this.end_ts_ns) || this.end_ts_ns == 0u || (this.start_ts_ns <= this.end_ts_ns)"
   };
   // Match cursors are scoped to one symbol because match IDs are monotonic per symbol.
   option (buf.validate.message).cel = {
@@ -603,7 +725,7 @@ message GetUserTradesRequest {
   // use their bound subaccount; other callers use their authenticated root
   // account.
   optional fixed64 subaccount_id = 1 [(buf.validate.field).fixed64.gt = 0];
-  // Optional filter by symbol_id.
+  // Optional filter by symbol_id. Required with after_match_id.
   uint32 symbol_id = 2 [
     (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
     (buf.validate.field).uint32.gt = 0
@@ -613,6 +735,8 @@ message GetUserTradesRequest {
   // Inclusive start of the time range, in nanoseconds since epoch (UTC).
   optional uint64 start_ts_ns = 10;
   // Inclusive end of the time range, in nanoseconds since epoch (UTC).
+  // Omit for no upper bound; an explicit zero returns an empty page. Any
+  // other value must not be earlier than start_ts_ns when both are set.
   optional uint64 end_ts_ns = 11;
   // Max number of trades to return (1-1000, default 100).
   optional uint32 limit = 12 [(buf.validate.field).uint32 = {
@@ -621,11 +745,12 @@ message GetUserTradesRequest {
   }];
   // Opaque keyset cursor from a previous response. The cursor is exclusive and
   // bound to the authenticated account, sub-account scope, filters, time range,
-  // and sort order.
+  // and sort order. At most 512 characters.
   string page_token = 13 [(buf.validate.field).string.max_len = 512];
   // Return only durable fills whose per-symbol match ID is greater than this
   // value. Subscribe to the execution WebSocket before calling this method and
   // de-duplicate overlapping results by (symbol_id, match_id, order_id).
+  // Must be positive and requires symbol_id, because match IDs are per symbol.
   optional uint64 after_match_id = 14 [(buf.validate.field).uint64.gt = 0];
   // Optional execution scope. Omitting it returns all matching account fills.
   // order_id and lineage_id are mutually exclusive.
@@ -635,7 +760,7 @@ message GetUserTradesRequest {
     // Executions across this logical order's accepted generations.
     fixed64 lineage_id = 16 [(buf.validate.field).fixed64.gt = 0];
   }
-  // Inclusive generation ceiling; requires lineage_id.
+  // Positive inclusive generation ceiling; requires lineage_id.
   // Does not freeze an actively filling generation.
   optional uint32 through_generation = 17 [(buf.validate.field).uint32.gt = 0];
   // Include account settlement legs linked to matches on this page.
@@ -663,9 +788,11 @@ message GetOrderRequest {
   // Order lookup key. Exactly one identifier is required.
   oneof key {
     option (buf.validate.oneof).required = true;
-    // Public order ID (base58-encoded fixed64 on REST).
+    // Public order ID.
     fixed64 order_id = 2 [(buf.validate.field).fixed64.gt = 0];
     // Client order ID. When provided, server resolves latest matching order for the account.
+    // 1 to 36 ASCII characters using letters, digits, period, underscore,
+    // colon, slash, or hyphen.
     string client_order_id = 3 [
       (buf.validate.field).string.min_len = 1,
       (buf.validate.field).string.max_len = 36,
@@ -686,6 +813,7 @@ message GetOrderRequest {
   }];
   // Execution cursor from this order's previous response. Use order_id rather
   // than a reused client_order_id to keep the requested generation stable.
+  // At most 512 characters.
   string page_token = 14 [(buf.validate.field).string.max_len = 512];
   option (buf.validate.message).cel = {
     id: "get_order.history_pagination"
@@ -796,6 +924,8 @@ service OrdersReadService {
   // While the current state of an order in scope is temporarily unavailable, the call
   // fails with a retryable UNAVAILABLE rather than omitting the order or returning a
   // stale state; retry the same request.
+  // Costs one unit of the account's trading read limit per 100 rows the
+  // limit asks for, rounded up.
   rpc GetOpenOrders(GetOpenOrdersRequest) returns (GetOpenOrdersResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
@@ -806,6 +936,8 @@ service OrdersReadService {
   // While the current state of an order on the page is temporarily unavailable, the call
   // fails with a retryable UNAVAILABLE rather than returning a stale state; retry the
   // same request.
+  // Costs two units of the account's trading read limit per 100 rows the
+  // limit asks for, rounded up.
   rpc GetOrderHistory(GetOrderHistoryRequest) returns (GetOrderHistoryResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
@@ -814,6 +946,8 @@ service OrdersReadService {
   // Retrieve per-user trade fills for an account.
   // Supports exact physical-order or logical-lineage scope, an inclusive generation
   // cutoff, and subaccount, symbol, side and time filters with cursor pagination.
+  // Costs two units of the account's trading read limit per 100 rows the
+  // limit asks for, rounded up.
   rpc GetUserTrades(GetUserTradesRequest) returns (GetUserTradesResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
@@ -822,6 +956,17 @@ service OrdersReadService {
   // Retrieve order state and a bounded page of its lineage executions by order or client order ID.
   // Use GetUserTrades for paginated execution history and optional settlement legs.
   // Recent accepted orders may wait briefly for read availability; retry UNAVAILABLE with the same lookup key.
+  // The successor of a BatchReplaceOrders item refused when it applied reads
+  // REJECTED with the refusal's code, at version 1, for 60 seconds from the
+  // batch's acceptance: its order ID, batch_request_id, the batch's admission
+  // as its created time, and its own lineage at generation 1. It has no
+  // terminal time: the refusal's own time is its BatchReplaceItemReject's
+  // eventTsNs on the trading WebSocket. It never existed as an order, so it
+  // carries no order terms: its pair, side, type, time in force, self-trade
+  // prevention mode and fee asset are unset, and its price and quantities read
+  // 0 as placeholders. The client takes its terms from the batch it sent.
+  // After that window it is not found: see BatchReplaceOrdersRequest.
+  // Costs one unit of the account's trading read limit.
   rpc GetOrder(GetOrderRequest) returns (GetOrderResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
@@ -830,5 +975,6 @@ service OrdersReadService {
   // Retrieve the execution status of one accepted batch replacement, retained
   // for 60 seconds from its acceptance. Retry UNAVAILABLE with the same
   // request; NOT_FOUND means no retained batch, never a rejected replacement.
+  // Costs one unit of the account's trading read limit.
   rpc GetBatchReplaceStatus(GetBatchReplaceStatusRequest) returns (GetBatchReplaceStatusResponse) {}
 }

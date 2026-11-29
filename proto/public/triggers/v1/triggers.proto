@@ -31,9 +31,11 @@ option (gnostic.openapi.v3.document) = {
 enum TriggerType {
   // Trigger type was not provided.
   TRIGGER_TYPE_UNSPECIFIED = 0;
-  // Stop-loss: fires when the price crosses a threshold.
+  // Stop-loss: a SELL fires when the price falls to or below its trigger
+  // price, a BUY when the price rises to or above it.
   STOP_LOSS = 1;
-  // Take-profit: fires when the price crosses a threshold.
+  // Take-profit: a SELL fires when the price rises to or above its trigger
+  // price, a BUY when the price falls to or below it.
   TAKE_PROFIT = 2;
   // Trailing stop: dynamic stop that trails price by a distance.
   TRAILING_STOP = 3;
@@ -103,20 +105,38 @@ enum TriggerEventType {
   // A fire of the trigger was refused and the trigger stayed live: an
   // attached take-profit, stop-loss or trailing stop waits for the next price
   // through its trigger price, or, refused because its order would be below
-  // the market's minimums, waits until its position changes; a trigger
-  // refused for a rate limit or an account repair fires again shortly. An
+  // the market's minimums while its parent order is still open, waits until
+  // its position grows; a trigger refused for a rate limit or an account
+  // repair fires again shortly. An
   // attached take-profit, stop-loss or trailing stop whose order self-trade
   // prevention expired against another of the account's resting orders stays
   // live too (TRIGGER_FAILURE_REASON_SELF_TRADE_PREVENTED), reported once
   // while that order blocks it. New trades and price updates do not fire it
   // while the other order is first in line at the best price; once that order
   // is gone or no longer first there, it fires again if its trigger condition
-  // still holds. Not terminal: the trigger keeps its status. child_seq names
+  // still holds. Once the parent order has ended, the position can no
+  // longer grow: an attached leg whose exit is then below the minimums ends
+  // with EVENT_FAILED and TRIGGER_FAILURE_REASON_MIN_NOTIONAL or
+  // TRIGGER_FAILURE_REASON_MIN_QUANTITY instead (orders.v1.RiskPolicy).
+  // Not terminal: the trigger keeps its status. child_seq names
   // the refused attempt, which placed no child order, and fire_refusal_reason
   // says why; the next fire takes the next child_seq.
   // With TRIGGER_FAILURE_REASON_SELF_TRADE_PREVENTED, child_seq names the
   // expired child order instead, which was placed and canceled by self-trade
-  // prevention. A refusal that ends the trigger is EVENT_FAILED instead.
+  // prevention. A ladder level the order book rejected when it arrived (for
+  // example TRIGGER_FAILURE_REASON_POST_ONLY_CROSS) is reported the same way
+  // while the ladder keeps working its other levels: child_seq names that
+  // level, whose EVENT_FIRED came first with its child order, now rejected
+  // for that reason, and fire_price_ticks is the level's price. A rejected
+  // level that was the ladder's last open level ends the ladder instead and
+  // has no EVENT_FIRE_REFUSED, whatever the end: EVENT_FAILED, naming the
+  // first rejected level, when every level was rejected; EVENT_CANCELED with
+  // TRIGGER_CANCEL_REASON_USER_REQUEST when no level filled and the user
+  // canceled a level (directly, by canceling all orders, or by the dead-man
+  // switch); otherwise STATUS_COMPLETED with no event, whether a level filled
+  // or the other levels ended unfilled for another reason, such as expiry or
+  // self-trade prevention. Read each level's own child order for its
+  // rejection.
   EVENT_FIRE_REFUSED = 7;
 }
 
@@ -129,8 +149,10 @@ enum TriggerCancelReason {
   // attached leg's working exit (with oco set, the parent's other legs end
   // with it), or a level of a ladder that ended with nothing filled.
   TRIGGER_CANCEL_REASON_USER_REQUEST = 1;
-  // An attached leg ended because its parent order is terminal and another of
-  // the parent's legs made the last exit, leaving no position to protect.
+  // Another leg of the same OCO made the last exit, leaving no position to
+  // protect: a take-profit or stop-loss of an OCO created with CreateOco,
+  // once the OCO's whole quantity has traded, or an order's attached leg,
+  // once its parent order is terminal.
   TRIGGER_CANCEL_REASON_OCO = 2;
   // The parent order ended without a fill, so its attached trigger was canceled.
   TRIGGER_CANCEL_REASON_PARENT_CANCELED_NO_FILL = 3;
@@ -158,6 +180,10 @@ enum TriggerCancelReason {
   // reserved funds. The market's open orders were canceled at the same time.
   // The market refuses new triggers until it trades again.
   TRIGGER_CANCEL_REASON_MARKET_HALTED = 13;
+  // The account's cancel-all, or its dead-man switch, with triggers included
+  // stopped the trigger: its reserved funds were released and its open
+  // orders were canceled with the account's other orders.
+  TRIGGER_CANCEL_REASON_CANCEL_ALL = 16;
   // The terminal state did not contain a cancellation reason.
   TRIGGER_CANCEL_REASON_MISSING_REASON_CODE = 998;
   // An internal invariant or processing failure canceled the trigger.
@@ -172,7 +198,10 @@ enum TriggerFailureReason {
   TRIGGER_FAILURE_REASON_UNKNOWN_SYMBOL = 1;
   // The trading pair was not accepting new orders.
   TRIGGER_FAILURE_REASON_PAIR_DISABLED = 2;
-  // The child order value was below the pair's minimum notional.
+  // The child order value was below the pair's minimum notional. An attached
+  // take-profit, stop-loss or trailing stop also ends with it, without
+  // firing, when its parent order ends with a filled quantity whose exit
+  // would be below the minimum order value (orders.v1.RiskPolicy).
   TRIGGER_FAILURE_REASON_MIN_NOTIONAL = 3;
   // The child order price was not aligned to the pair's tick size.
   TRIGGER_FAILURE_REASON_TICK_SIZE = 4;
@@ -215,7 +244,7 @@ enum TriggerFailureReason {
   // The child order sizing fields did not form a valid sizing request.
   TRIGGER_FAILURE_REASON_INVALID_SIZING = 23;
   // The maximum quote debit could not fund the minimum valid child order.
-  TRIGGER_FAILURE_REASON_MAX_QUOTE_DEBIT_TOO_SMALL = 24;
+  TRIGGER_FAILURE_REASON_QUOTE_SIZE_TOO_SMALL = 24;
   // The applicable fee rate exceeded the maximum accepted by the trigger.
   TRIGGER_FAILURE_REASON_FEE_CEILING_EXCEEDED = 25;
   // The child order's time in force was not accepted.
@@ -307,8 +336,9 @@ enum TriggerFailureReason {
   // the most a price level can hold, even if some quantity still fits; it was
   // not placed.
   TRIGGER_FAILURE_REASON_PRICE_LEVEL_QUANTITY_LIMIT = 121;
-  // One of the trigger's child orders went past its planned quantity, so the
-  // trigger ended.
+  // A ladder's fills would have gone past its total quantity, so the ladder
+  // ended. Each level can be raised up to its planned quantity, never above
+  // it.
   TRIGGER_FAILURE_REASON_CHILD_QTY_RAISE_NOT_ALLOWED = 122;
   // The market held its maximum number of triggers.
   TRIGGER_FAILURE_REASON_TRIGGERS_EXHAUSTED = 140;
@@ -365,10 +395,12 @@ enum TriggerFailureReason {
   // The trigger watches the index price and the market has no index price.
   TRIGGER_FAILURE_REASON_INDEX_PRICE_UNAVAILABLE = 241;
   // The trigger price, or a trailing stop's activation price, was already
-  // reached by the price the trigger watches when the trigger was submitted
-  // (at or past it), so the trigger would have fired or activated at once. It
-  // never armed and sent no order; its reserved funds were released. A price
-  // that reaches it after submission fires or activates the trigger normally.
+  // reached by the price the trigger watches (at or past it) when the trigger
+  // took effect, a few milliseconds after it was submitted, so the trigger
+  // would have fired or activated at once. It never armed and sent no order;
+  // its reserved funds were released. A price that reaches it after the
+  // trigger is armed, or for a trailing stop created, fires or activates the
+  // trigger normally.
   TRIGGER_FAILURE_REASON_TRIGGER_WOULD_TRIGGER_IMMEDIATELY = 244;
   // Self-trade prevention expired the order of an attached take-profit,
   // stop-loss or trailing stop because it would have traded with another of
@@ -378,6 +410,11 @@ enum TriggerFailureReason {
   // price; once that order is gone or no longer first there, it fires again if
   // its trigger condition still holds.
   TRIGGER_FAILURE_REASON_SELF_TRADE_PREVENTED = 249;
+  // The account's cancel-all, or its dead-man switch, with triggers included
+  // was stopping the trigger, so the fire placed no order; the trigger then
+  // ends canceled with reason TRIGGER_CANCEL_REASON_CANCEL_ALL. Only on
+  // EVENT_FIRE_REFUSED.
+  TRIGGER_FAILURE_REASON_TRIGGER_STOPPING = 263;
   // The terminal state did not contain a failure reason.
   TRIGGER_FAILURE_REASON_MISSING_REASON_CODE = 998;
   // An internal invariant or processing failure caused the trigger to fail.
@@ -396,6 +433,23 @@ enum LadderDistribution {
   WEIGHTED_FAVORABLE = 3;
 }
 
+// LadderOutcome summarizes how many of an ended ladder's child orders were
+// placed on the book. It does not state what filled: see the executed
+// quantity and executed levels.
+enum LadderOutcome {
+  // The ladder is still running, or was rejected at its creation before any
+  // child order.
+  LADDER_OUTCOME_UNSPECIFIED = 0;
+  // No child order was rejected before it was placed on the book.
+  ALL_ADMITTED = 1;
+  // Some child orders were placed on the book and the others were rejected
+  // before they were placed.
+  MIXED_REJECTIONS = 2;
+  // Every child order that reached the book was rejected before it was
+  // placed: the ladder placed nothing.
+  ALL_CHILDREN_REJECTED = 3;
+}
+
 // =============================================================================
 // Create Trigger Request/Response
 // =============================================================================
@@ -411,11 +465,16 @@ message TriggerMarketIoc {
   // the child's side applies, as for a market order. It can be changed with
   // ModifyTrigger while the trigger is live.
   oneof max_slippage {
-    // Positive maximum absolute price delta in Q9 execution-price ticks (1 tick = 1e-9 quote units).
+    // Positive maximum absolute price delta in quote units scaled by 1e9. The
+    // "ticks" in this name are 1e-9 quote units, not the pair's tick size,
+    // and the value need not be a multiple of the pair's tick size: the
+    // child's protection price, the price that fired it moved by this delta,
+    // is put on the tick grid toward that price, as for a market order
+    // (orders.v1.MarketIoc).
     int64 max_slippage_ticks = 1 [(buf.validate.field).int64.gt = 0];
-    // Maximum allowed slippage in basis points (1 bp = 0.01%). A sell child
-    // accepts values below 10000; a 100% cap would leave it no positive price
-    // to sell at.
+    // Maximum allowed slippage in basis points (1 bp = 0.01%), from 1 to 10000.
+    // A sell child accepts values below 10000; a 100% cap would leave it no
+    // positive price to sell at.
     int32 max_slippage_bps = 2 [(buf.validate.field).int32 = {
       gt: 0
       lte: 10000
@@ -425,7 +484,7 @@ message TriggerMarketIoc {
 
 // TriggerLimitGtc configures a resting limit child.
 message TriggerLimitGtc {
-  // Limit price in quote units scaled by 1e9.
+  // Positive limit price in quote units scaled by 1e9.
   int64 price_ticks = 1 [(buf.validate.field).int64.gt = 0];
   // Reject instead of taking liquidity.
   bool post_only = 2;
@@ -433,19 +492,20 @@ message TriggerLimitGtc {
 
 // TriggerLimitIoc configures an immediate-or-cancel limit child.
 message TriggerLimitIoc {
-  // Limit price in quote units scaled by 1e9.
+  // Positive limit price in quote units scaled by 1e9.
   int64 price_ticks = 1 [(buf.validate.field).int64.gt = 0];
 }
 
 // TriggerLimitFok configures a fill-or-kill limit child.
 message TriggerLimitFok {
-  // Limit price in quote units scaled by 1e9.
+  // Positive limit price in quote units scaled by 1e9.
   int64 price_ticks = 1 [(buf.validate.field).int64.gt = 0];
 }
 
 // ConditionalChildExecution selects the child submitted by a stop-loss or
 // take-profit trigger. Either side may use any child.
 message ConditionalChildExecution {
+  // Required child execution: exactly one variant.
   oneof execution {
     option (buf.validate.oneof).required = true;
     // Market child with implicit IOC behavior.
@@ -459,18 +519,43 @@ message ConditionalChildExecution {
   }
 }
 
-// ConditionalTrigger configures a standalone stop-loss or take-profit.
+// ConditionalTrigger configures a standalone stop-loss or take-profit. There
+// is no direction field: the strategy and the child order's side set the
+// direction in which the watched price must move to fire the trigger.
+//
+// - A SELL stop-loss fires when the price falls to or below the trigger
+//   price: it limits the loss on a held position.
+// - A BUY stop-loss is a breakout buy: it fires when the price rises to or
+//   above the trigger price.
+// - A SELL take-profit sells into a rise: it fires when the price rises to or
+//   above the trigger price.
+// - A BUY take-profit buys a dip: it fires when the price falls to or below
+//   the trigger price.
+//
+// The comparison is inclusive: a price equal to the trigger price fires the
+// trigger, as does one past it. Trigger reads report the direction as
+// StopDetails.trigger_direction, ABOVE or BELOW.
+//
+// A trigger price that the watched price has already reached when the trigger
+// takes effect, at or past it in the firing direction, is not refused at
+// create: CreateTrigger returns a trigger ID, then the trigger ends
+// STATUS_FAILED with failure reason
+// TRIGGER_FAILURE_REASON_TRIGGER_WOULD_TRIGGER_IMMEDIATELY. It never fires,
+// places no order, and its reserved funds are released. Read the trigger
+// after the create to tell this outcome from an armed trigger.
 message ConditionalTrigger {
-  // Trigger threshold in quote units scaled by 1e9.
+  // Positive trigger threshold in quote units scaled by 1e9. The side and
+  // strategy set whether the trigger fires at or above it, or at or below it.
   int64 trigger_price_ticks = 1 [(buf.validate.field).int64.gt = 0];
-  // Child order side.
+  // Child order side. Required. With the strategy, it sets the fire
+  // direction: a SELL stop-loss and a BUY take-profit fire at or below the
+  // trigger price; a BUY stop-loss and a SELL take-profit fire at or above
+  // it.
   orders.v1.Side side = 2 [
-    (buf.validate.field).enum = {
-      defined_only: true
-      not_in: [0]
-    }
+    (buf.validate.field).required = true,
+    (buf.validate.field).enum.defined_only = true
   ];
-  // Child execution.
+  // Child execution. Required.
   ConditionalChildExecution child = 3 [(buf.validate.field).required = true];
   // Price the trigger watches. Unspecified or LAST_PRICE watches the last
   // traded price. INDEX_PRICE watches the market's index price; a market
@@ -491,18 +576,19 @@ message ConditionalTrigger {
 // an activation price, tracking starts when the trigger is placed. Attached
 // trailing stops may use either side, opposite their parent order.
 message TrailingStopTrigger {
-  // Required trailing distance.
+  // Required trailing distance. A missing distance, or one out of range, is
+  // rejected with ERROR_CODE_TRAILING_DISTANCE_INVALID.
   oneof trailing_distance {
     option (buf.validate.oneof).required = true;
-    // Distance as a price delta in 1e-9 quote-unit ticks.
+    // Positive distance as a price delta in 1e-9 quote-unit ticks.
     int64 trailing_distance_ticks = 1 [(buf.validate.field).int64.gt = 0];
-    // Distance in basis points (1 bp = 0.01%).
+    // Distance in basis points (1 bp = 0.01%), from 1 to 10000.
     int32 trailing_distance_bps = 2 [(buf.validate.field).int32 = {
       gt: 0
       lte: 10000
     }];
   }
-  // Optional activation price in quote units scaled by 1e9.
+  // Optional positive activation price in quote units scaled by 1e9.
   int64 activation_price_ticks = 3 [
     (buf.validate.field).int64.gt = 0,
     (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
@@ -511,29 +597,33 @@ message TrailingStopTrigger {
   // IOC limit order this far below the fire price for a sell, or above it
   // for a buy, never above a buy's maximum price.
   oneof max_slippage {
-    // Positive maximum absolute price delta in Q9 execution-price ticks (1 tick = 1e-9 quote units).
+    // Positive maximum absolute price delta in quote units scaled by 1e9. The
+    // "ticks" in this name are 1e-9 quote units, not the pair's tick size,
+    // and the value need not be a multiple of the pair's tick size: the
+    // child's protection price, the price that fired it moved by this delta,
+    // is put on the tick grid toward that price, as for a market order
+    // (orders.v1.MarketIoc).
     int64 max_slippage_ticks = 4 [(buf.validate.field).int64.gt = 0];
-    // Maximum slippage in basis points (1 bp = 0.01%). Values below 10000
-    // are accepted; a 100% cap would leave a trailing stop that sells no
-    // positive price to sell at.
+    // Maximum slippage in basis points (1 bp = 0.01%), from 1 to 9999 on
+    // either side. 10000 is rejected with ERROR_CODE_MAX_SLIPPAGE_INVALID,
+    // because a 100% cap would leave a trailing stop that sells no positive
+    // price to sell at.
     int32 max_slippage_bps = 5 [(buf.validate.field).int32 = {
       gt: 0
       lte: 10000
     }];
   }
-  // Child order side.
+  // Child order side. Required.
   orders.v1.Side side = 6 [
-    (buf.validate.field).enum = {
-      defined_only: true
-      not_in: [0]
-    }
+    (buf.validate.field).required = true,
+    (buf.validate.field).enum.defined_only = true
   ];
-  // Maximum price of a trailing stop that buys, in quote units scaled by 1e9:
-  // the most its child pays per unit. Required when `side` is BUY and set
-  // aside for it with the child's fee; at least the activation price, or at
-  // least the price it watches (trigger_price_source) when no activation price
-  // is set. A rise that fires above it still fires, and the child fills only
-  // at or below it. Must be unset when `side` is SELL. Fixed at create.
+  // Positive maximum price of a trailing stop that buys, in quote units scaled
+  // by 1e9: the most its child pays per unit. Required when `side` is BUY and
+  // set aside for it with the child's fee; at least the activation price, or
+  // at least the price it watches (trigger_price_source) when no activation
+  // price is set. A rise that fires above it still fires, and the child fills
+  // only at or below it. Must be unset when `side` is SELL. Fixed at create.
   int64 limit_price_ticks = 7 [
     (buf.validate.field).int64.gt = 0,
     (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
@@ -555,9 +645,16 @@ message TwapMarketIoc {
   // default market slippage. This does not bound price movement over the whole
   // TWAP duration or guarantee that every slice fills.
   oneof max_slippage {
-    // Positive maximum absolute price delta per slice in Q9 execution-price ticks (1 tick = 1e-9 quote units).
+    // Positive maximum absolute price delta per slice in quote units scaled by
+    // 1e9. The "ticks" in this name are 1e-9 quote units, not the pair's tick
+    // size, and the value need not be a multiple of the pair's tick size: a
+    // slice's protection price, its reference moved by this delta, is put on
+    // the tick grid toward that reference, as for a market order
+    // (orders.v1.MarketIoc).
     int64 max_slippage_ticks = 1 [(buf.validate.field).int64.gt = 0];
-    // Maximum adverse price movement per slice in basis points (1 bp = 0.01%).
+    // Maximum adverse price movement per slice in basis points (1 bp = 0.01%),
+    // from 1 to 10000. A SELL TWAP accepts values below 10000; a 100% cap
+    // would leave a slice no positive price to sell at.
     int32 max_slippage_bps = 2 [(buf.validate.field).int32 = {
       gt: 0
       lte: 10000
@@ -568,7 +665,7 @@ message TwapMarketIoc {
 // TwapLimitGtc configures one resting limit slice at a time. A previous open
 // slice is canceled before the next interval.
 message TwapLimitGtc {
-  // Slice limit price in quote units scaled by 1e9.
+  // Positive slice limit price in quote units scaled by 1e9.
   int64 price_ticks = 1 [(buf.validate.field).int64.gt = 0];
 }
 
@@ -580,19 +677,17 @@ message TwapTrigger {
     expression: "this.slice_interval_ms <= this.duration_ms"
   };
 
-  // Child side.
+  // Child side. Required.
   orders.v1.Side side = 1 [
-    (buf.validate.field).enum = {
-      defined_only: true
-      not_in: [0]
-    }
+    (buf.validate.field).required = true,
+    (buf.validate.field).enum.defined_only = true
   ];
   // Total execution duration in milliseconds, at least 1000.
   int64 duration_ms = 2 [(buf.validate.field).int64.gte = 1000];
   // Interval between slices in milliseconds, at least 100 and at most
   // duration_ms.
   int64 slice_interval_ms = 3 [(buf.validate.field).int64.gte = 100];
-  // Proven slice execution behavior.
+  // Proven slice execution behavior. Required: exactly one variant.
   oneof execution {
     option (buf.validate.oneof).required = true;
     // Server-priced market IOC slices.
@@ -603,7 +698,28 @@ message TwapTrigger {
 }
 
 // LadderTrigger configures the supported LINEAR limit-GTC ladder. All levels
-// are admitted immediately and may rest concurrently.
+// are admitted immediately as limit GTC orders and may rest concurrently.
+//
+// Quantity: with N levels and the total quantity Q (qty_scaled), every level
+// but the last gets Q / N rounded down to a multiple of the pair's step_size
+// from GetSpotConfig, and the last level gets the rest, Q minus N - 1 times
+// that share. All quantities are scaled by the pair's base_quantity_scale.
+// For example, Q = 1000 over 3 levels with a step of 10 places 330, 330 and
+// 340. Each level must be a valid order on its own: on the step size, at
+// least min_qty_base, and at least min_notional_quote at its price; so Q
+// must itself be a multiple of the step size. A share that rounds down to
+// zero, or a level that is not a valid order, rejects the create with
+// ERROR_CODE_LADDER_LEVEL_REJECTED, naming that level in level_index (0 for
+// a share of zero) and why in cause_code. Nothing is created.
+//
+// Prices: with S the number of tick_size steps from price_min_ticks to
+// price_max_ticks, level i, counted from 0, is priced floor(i * S / (N - 1))
+// steps above price_min_ticks. The first level is at price_min_ticks and the
+// last at price_max_ticks, for either side. A range of fewer than N - 1 steps
+// rejects the create with ERROR_CODE_LADDER_RANGE_TOO_NARROW.
+//
+// To size a ladder from a quote amount, convert it to Q at these level
+// prices and quantities before creating it.
 message LadderTrigger {
   option (buf.validate.message).cel = {
     id: "ladder_trigger.range"
@@ -611,18 +727,17 @@ message LadderTrigger {
     expression: "this.price_max_ticks > this.price_min_ticks"
   };
 
-  // Child side.
+  // Child side. Required.
   orders.v1.Side side = 1 [
-    (buf.validate.field).enum = {
-      defined_only: true
-      not_in: [0]
-    }
+    (buf.validate.field).required = true,
+    (buf.validate.field).enum.defined_only = true
   ];
-  // Minimum generated level price in quote units scaled by 1e9.
+  // Positive minimum generated level price in quote units scaled by 1e9.
   int64 price_min_ticks = 2 [(buf.validate.field).int64.gt = 0];
-  // Maximum generated level price in quote units scaled by 1e9.
+  // Maximum generated level price in quote units scaled by 1e9; must be
+  // greater than price_min_ticks.
   int64 price_max_ticks = 3 [(buf.validate.field).int64.gt = 0];
-  // Number of linearly distributed levels.
+  // Number of linearly distributed levels, from 2 to 100.
   int32 levels = 4 [(buf.validate.field).int32 = {
     gte: 2
     lte: 100
@@ -638,12 +753,16 @@ message TriggerIntent {
     (buf.validate.field).uint32.gt = 0,
     (google.api.field_behavior) = REQUIRED
   ];
-  // Total quantity scaled by the pair's base_quantity_scale.
+  // Positive total quantity scaled by the pair's base_quantity_scale.
   int64 qty_scaled = 2 [
     (buf.validate.field).int64.gt = 0,
     (google.api.field_behavior) = REQUIRED
   ];
-  // Fee asset for BUY children. SELL children must use QUOTE.
+  // Asset charged for the children's fees, for every strategy. Defaults to
+  // QUOTE. A trigger whose children BUY may select BASE only on a pair whose
+  // allow_buy_fee_from_base is true in GetSpotConfig; a trigger whose
+  // children SELL must use QUOTE. Otherwise the create is refused with
+  // ERROR_CODE_FEE_ASSET_NOT_ALLOWED.
   orders.v1.FeeAsset fee_asset = 3 [(buf.validate.field).enum.defined_only = true];
   // Child self-trade prevention mode against orders of the same root account,
   // including all its subaccounts. Defaults to EXPIRE_MAKER.
@@ -654,13 +773,15 @@ message TriggerIntent {
   // returns the same trigger, and a different intent with the same ID returns
   // CONFLICT_DUPLICATE_CLIENT_TRIGGER_ID. After those 60 seconds the ID is
   // free: a create that uses it is a new intent and creates a new trigger. To
-  // learn the outcome of an earlier create after that window, read the
-  // triggers with ListTriggers, which return each trigger's
-  // client_trigger_id, instead of retrying the create. After a create fails
+  // learn the outcome of an earlier create after that window, find it with
+  // the ListTriggers client_trigger_id filter instead of retrying the create.
+  // Use a new client trigger ID for every create, so a lookup never finds an
+  // older trigger that used the same ID. After a create fails
   // with INTERNAL_ERROR, the ID may already be used: a retry then returns
   // CONFLICT_DUPLICATE_CLIENT_TRIGGER_ID and needs a new client trigger ID.
-  // At most 36 bytes in UTF-8 (36 ASCII characters); longer IDs are rejected
-  // with INVALID_ARGUMENT.
+  // 1 to 36 bytes in UTF-8 (up to 36 ASCII characters); empty or longer IDs
+  // are rejected with INVALID_ARGUMENT and
+  // ERROR_CODE_CLIENT_TRIGGER_ID_INVALID.
   string client_trigger_id = 5 [
     (buf.validate.field).string.min_len = 1,
     (buf.validate.field).string.max_bytes = 36,
@@ -669,9 +790,19 @@ message TriggerIntent {
   // Required trigger strategy.
   oneof strategy {
     option (buf.validate.oneof).required = true;
-    // Standalone stop-loss.
+    // Standalone stop-loss. A SELL stop-loss fires when the price falls to or
+    // below the trigger price; a BUY stop-loss is a breakout buy that fires
+    // when the price rises to or above it. A trigger price already reached
+    // when the trigger takes effect ends the trigger STATUS_FAILED with
+    // TRIGGER_FAILURE_REASON_TRIGGER_WOULD_TRIGGER_IMMEDIATELY after the
+    // create is accepted, without firing.
     ConditionalTrigger stop_loss = 10;
-    // Standalone take-profit.
+    // Standalone take-profit. A SELL take-profit fires when the price rises to
+    // or above the trigger price; a BUY take-profit buys a dip and fires when
+    // the price falls to or below it. A trigger price already reached when
+    // the trigger takes effect ends the trigger STATUS_FAILED with
+    // TRIGGER_FAILURE_REASON_TRIGGER_WOULD_TRIGGER_IMMEDIATELY after the
+    // create is accepted, without firing.
     ConditionalTrigger take_profit = 11;
     // Trailing stop: a market-IOC sell or a maximum-price IOC buy.
     TrailingStopTrigger trailing_stop = 12;
@@ -684,15 +815,16 @@ message TriggerIntent {
 
 // CreateTriggerRequest submits one standalone trigger intent for admission.
 // A create sent but not confirmed in time fails with
-// TRIGGER_CREATE_OUTCOME_UNKNOWN: the trigger may have been created, so read
-// the triggers for its client_trigger_id before retrying. UNAVAILABLE means
+// TRIGGER_CREATE_OUTCOME_UNKNOWN: the trigger may have been created, so find
+// it with the ListTriggers client_trigger_id filter before retrying.
+// UNAVAILABLE means
 // the trigger was not created.
 message CreateTriggerRequest {
   // Optional public subaccount ID. When omitted, subaccount-scoped API keys
   // use their bound subaccount; other callers use their authenticated root
   // account.
   optional fixed64 subaccount_id = 1;
-  // Trigger to admit.
+  // Trigger to admit. Required.
   TriggerIntent trigger = 2 [
     (buf.validate.field).required = true,
     (google.api.field_behavior) = REQUIRED
@@ -710,6 +842,159 @@ message CreateTriggerResponse {
   google.protobuf.Timestamp accepted_at = 3;
   // Admission completion time in nanoseconds since epoch (UTC).
   uint64 accepted_at_ts_ns = 4;
+}
+
+// =============================================================================
+// OCO (one-cancels-the-other)
+// =============================================================================
+
+// OcoLeg configures one leg of an OCO: the price that triggers it and the
+// order it then places for the OCO's whole remaining quantity.
+message OcoLeg {
+  // Positive trigger price in quote units scaled by 1e9. Required.
+  int64 trigger_price_ticks = 1 [
+    (buf.validate.field).int64.gt = 0,
+    (google.api.field_behavior) = REQUIRED
+  ];
+  // The order the leg places when its trigger price is reached: a market
+  // order (IOC) or a resting limit order (GTC). Required.
+  orders.v1.RiskExecution child = 2 [
+    (buf.validate.field).required = true,
+    (google.api.field_behavior) = REQUIRED
+  ];
+  // Price the leg watches. Unspecified or LAST_PRICE watches the last traded
+  // price. INDEX_PRICE watches the market's index price; on a market without
+  // an index price the OCO is rejected with
+  // TRIGGER_FAILURE_REASON_INDEX_PRICE_UNAVAILABLE on both legs. MARK_PRICE
+  // is not supported.
+  orders.v1.TriggerPriceSource trigger_price_source = 3 [(buf.validate.field).enum.defined_only = true];
+}
+
+// OcoIntent configures an OCO over a quantity the account already holds: a
+// take-profit and a stop-loss that both trade `side` for `qty_scaled`. The
+// quantity is reserved once, when the OCO is created, and both legs share it,
+// so it can be sold or bought only once. A SELL OCO protects a held base
+// position: its take-profit is above the last price and its stop-loss below
+// it. A BUY OCO buys with held quote: its take-profit is below the last price
+// and its stop-loss above it.
+//
+// The first leg to reach its trigger price places its order for the OCO's
+// remaining quantity. If that order fills only partly, the other leg keeps
+// protecting the rest: when its own trigger price is reached it cancels the
+// working order and places its own for what is left. When the whole quantity
+// has been traded, the leg whose order traded last ends COMPLETED and the
+// other ends CANCELED with reason OCO. Cancelling either leg, or the OCO with
+// CancelOco, cancels both.
+message OcoIntent {
+  // Stable numeric pair ID from GetSpotConfig.
+  uint32 symbol_id = 1 [
+    (buf.validate.field).uint32.gt = 0,
+    (google.api.field_behavior) = REQUIRED
+  ];
+  // The side both legs trade: SELL protects a held base position, BUY spends
+  // held quote. Required.
+  orders.v1.Side side = 2 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).enum.defined_only = true,
+    (google.api.field_behavior) = REQUIRED
+  ];
+  // Positive quantity both legs trade, scaled by the pair's
+  // base_quantity_scale; a multiple of the pair's quantity step.
+  int64 qty_scaled = 3 [
+    (buf.validate.field).int64.gt = 0,
+    (google.api.field_behavior) = REQUIRED
+  ];
+  // Self-trade prevention mode of the legs' orders against orders of the same
+  // root account, including all its subaccounts. Defaults to EXPIRE_MAKER;
+  // DECREMENT is not supported.
+  orders.v1.SelfTradePreventionMode self_trade_prevention_mode = 4 [(buf.validate.field).enum.defined_only = true];
+  // Client-provided OCO ID for idempotency, unique per sub-account and pair
+  // among OCOs. While the OCO is active and for 60 seconds after both legs
+  // ended, retrying the create with the identical intent returns the same
+  // OCO, and a different intent with the same ID returns
+  // CONFLICT_DUPLICATE_CLIENT_TRIGGER_ID. 1 to 36 ASCII characters using
+  // letters, digits, period, underscore, colon, slash, or hyphen, as a
+  // client_order_id; other IDs are rejected with INVALID_ARGUMENT and
+  // ERROR_CODE_CLIENT_LIST_ID_INVALID.
+  string client_list_id = 5 [
+    (buf.validate.field).string.min_len = 1,
+    (buf.validate.field).string.max_len = 36,
+    (buf.validate.field).string.pattern = "^[A-Za-z0-9._:/-]+$",
+    (google.api.field_behavior) = REQUIRED
+  ];
+  // The take-profit leg. Its trigger price must be above the stop-loss's for
+  // a SELL OCO and below it for a BUY OCO. Required.
+  OcoLeg take_profit = 6 [
+    (buf.validate.field).required = true,
+    (google.api.field_behavior) = REQUIRED
+  ];
+  // The stop-loss leg. Required.
+  OcoLeg stop_loss = 7 [
+    (buf.validate.field).required = true,
+    (google.api.field_behavior) = REQUIRED
+  ];
+}
+
+// CreateOcoRequest submits one OCO for admission. An OCO whose trigger price
+// the last price has already reached is rejected with
+// TRIGGER_WOULD_TRIGGER_IMMEDIATELY on both legs, after the create is
+// acknowledged: read the legs for their status. A create sent but not
+// confirmed in time fails with TRIGGER_CREATE_OUTCOME_UNKNOWN: the OCO may
+// have been created, so list the triggers with its client_list_id
+// (ListTriggers client_list_id) before retrying.
+message CreateOcoRequest {
+  // Optional public subaccount ID. When omitted, subaccount-scoped API keys
+  // use their bound subaccount; other callers use their authenticated root
+  // account.
+  optional fixed64 subaccount_id = 1;
+  // OCO to admit. Required.
+  OcoIntent oco = 2 [
+    (buf.validate.field).required = true,
+    (google.api.field_behavior) = REQUIRED
+  ];
+}
+
+// CreateOcoResponse acknowledges the OCO's creation: its quantity is reserved
+// and both legs are created. Their status and orders are visible through the
+// trigger reads and events.
+message CreateOcoResponse {
+  // Assigned OCO ID, which both legs carry as order_list_id.
+  fixed64 order_list_id = 1;
+  // Echoed client OCO ID.
+  string client_list_id = 2;
+  // The take-profit leg's trigger ID.
+  fixed64 take_profit_trigger_id = 3;
+  // The stop-loss leg's trigger ID.
+  fixed64 stop_loss_trigger_id = 4;
+  // Time creation admission completed.
+  google.protobuf.Timestamp accepted_at = 5;
+  // Admission completion time in nanoseconds since epoch (UTC).
+  uint64 accepted_at_ts_ns = 6;
+}
+
+// CancelOcoRequest cancels both legs of an OCO.
+message CancelOcoRequest {
+  // OCO ID from CreateOco. An ID that is not an OCO of the account, such as
+  // a trigger ID or a leg's ID, is refused TRIGGER_NOT_FOUND and nothing is
+  // canceled.
+  fixed64 order_list_id = 1 [(buf.validate.field).fixed64.gt = 0];
+  // Optional public subaccount ID for authorization. When omitted,
+  // subaccount-scoped API keys use their bound subaccount; other callers use
+  // their authenticated root account.
+  optional fixed64 subaccount_id = 2;
+}
+
+// CancelOcoResponse confirms the cancellation: both legs end CANCELED, and
+// the OCO's reserved quantity is released.
+message CancelOcoResponse {
+  // OCO ID that was canceled.
+  fixed64 order_list_id = 1;
+  // Both legs' status after the cancel, which is always canceled.
+  TriggerStatus status = 2;
+  // Server timestamp.
+  google.protobuf.Timestamp ts = 3;
+  // Server timestamp in nanoseconds since epoch (UTC).
+  uint64 ts_ns = 4;
 }
 
 // =============================================================================
@@ -753,6 +1038,42 @@ message ListTriggersRequest {
   TriggerType trigger_type = 4 [(buf.validate.field).enum.defined_only = true];
   // Optional filter by attached parent order ID.
   optional fixed64 parent_order_id = 5;
+  // Optional filter by OCO: the take-profit and the stop-loss of the OCO with
+  // this order_list_id.
+  optional fixed64 order_list_id = 6;
+  // Optional filter by OCO client ID: the take-profit and the stop-loss of
+  // the OCO created with this client_list_id, which follows the same rule as
+  // OcoIntent.client_list_id: other IDs are rejected with INVALID_ARGUMENT and
+  // ERROR_CODE_CLIENT_LIST_ID_INVALID. Use it to find an OCO whose create
+  // failed with TRIGGER_CREATE_OUTCOME_UNKNOWN.
+  optional string client_list_id = 7 [
+    (buf.validate.field).string.min_len = 1,
+    (buf.validate.field).string.max_len = 36,
+    (buf.validate.field).string.pattern = "^[A-Za-z0-9._:/-]+$"
+  ];
+  // Optional filter by client trigger ID: the triggers created with this
+  // client_trigger_id, running or ended. Use it to find a trigger whose
+  // create failed with TRIGGER_CREATE_OUTCOME_UNKNOWN. An ID is unique per
+  // sub-account, pair and trigger type only while its trigger is active and
+  // for 60 seconds after it ends; then a new create can use it again. So the
+  // filter can match several triggers, newest first: add symbol_id and
+  // trigger_type to keep one ID's scope. The newest of them is the latest
+  // create with the ID, not necessarily the create being resolved, which may
+  // not have taken effect: compare its created_at with when that create was
+  // sent, or use a new client trigger ID for every create. An empty result
+  // says only that no trigger of the filters' scope was created with the ID
+  // before the read, or that it ended more than 24 hours ago: a create still
+  // in flight can take effect after the read. To settle a create of unknown
+  // outcome, retry the identical create with the same client trigger ID
+  // within its window, which returns the trigger it created, if any, instead
+  // of creating a second. An OCO's take-profit and stop-loss have no client
+  // trigger ID: find them by client_list_id. 1 to 36 bytes in UTF-8, as
+  // TriggerIntent.client_trigger_id: empty or longer IDs are rejected with
+  // INVALID_ARGUMENT and ERROR_CODE_CLIENT_TRIGGER_ID_INVALID.
+  optional string client_trigger_id = 8 [
+    (buf.validate.field).string.min_len = 1,
+    (buf.validate.field).string.max_bytes = 36
+  ];
   // Maximum number of triggers to return. Defaults to 100 when omitted;
   // maximum is 1000.
   uint32 limit = 10 [(buf.validate.field).uint32 = {
@@ -760,7 +1081,7 @@ message ListTriggersRequest {
   }];
   // Opaque keyset cursor from a previous response. The cursor is exclusive and
   // bound to the authenticated account, sub-account scope, filters, and newest
-  // first sort order.
+  // first sort order. At most 512 characters.
   string page_token = 12 [(buf.validate.field).string.max_len = 512];
 }
 
@@ -794,7 +1115,7 @@ message ListTriggerEventsRequest {
   TriggerEventType event_type = 4 [(buf.validate.field).enum.defined_only = true];
   // Opaque keyset cursor from a previous response. The cursor is exclusive and
   // bound to the authenticated account, trigger, sub-account scope, event
-  // filter, and newest-first sort order.
+  // filter, and newest-first sort order. At most 512 characters.
   string page_token = 5 [(buf.validate.field).string.max_len = 512];
 }
 
@@ -888,12 +1209,170 @@ message CancelTriggerResponse {
 }
 
 // =============================================================================
+// Batch Cancel Triggers
+// =============================================================================
+
+// BatchCancelTriggersRequest cancels up to 50 of the account's triggers in one
+// request. Each trigger is canceled as CancelTrigger cancels it and answered
+// on its own, in request order; one item's rejection does not stop the others.
+message BatchCancelTriggersRequest {
+  // Optional public subaccount ID. When omitted, subaccount-scoped API keys
+  // use their bound subaccount; other callers use their authenticated root
+  // account. An explicit zero is rejected with ERROR_CODE_INVALID_ARGUMENT
+  // and cancels nothing.
+  optional fixed64 subaccount_id = 1;
+  // Idempotency key (required). Retrying with the same request_id and the same
+  // trigger_ids within 2 minutes returns the original results and cancels
+  // nothing again. The same request_id with other trigger_ids rejects every
+  // item with ERROR_CODE_CONFLICT_IDEMPOTENCY_KEY_REUSE.
+  // 1 to 64 ASCII characters using letters, digits, period, underscore, colon,
+  // slash, or hyphen.
+  string request_id = 2 [
+    (buf.validate.field).string.min_len = 1,
+    (buf.validate.field).string.max_len = 64,
+    (buf.validate.field).string.pattern = "^[A-Za-z0-9._:/-]+$"
+  ];
+  // Triggers to cancel: 1 to 50 distinct trigger IDs. Results follow this
+  // order. Cancel more by sending further requests of up to 50.
+  repeated fixed64 trigger_ids = 3 [(buf.validate.field).repeated = {
+    min_items: 1
+    max_items: 50
+    unique: true
+    items: {
+      fixed64: {gt: 0}
+    }
+  }];
+}
+
+// BatchCancelTriggersResultItem is the outcome of one requested trigger cancel.
+message BatchCancelTriggersResultItem {
+  // Per-item cancellation outcome.
+  enum Status {
+    // Batch trigger cancellation outcome was not provided.
+    STATUS_UNSPECIFIED = 0;
+    // The cancellation was accepted; the trigger's events report when it is
+    // canceled.
+    ACCEPTED = 1;
+    // The cancellation was rejected; code says why.
+    REJECTED = 2;
+  }
+
+  // Per-item cancellation outcome.
+  Status status = 1 [(buf.validate.field).enum.defined_only = true];
+  // The requested trigger ID, echoed.
+  fixed64 trigger_id = 2;
+  // Error code when rejected, empty when accepted. TRIGGER_NOT_FOUND: no
+  // trigger of the account has this ID. TRIGGER_STATUS_INVALID: the trigger
+  // has already ended; treat it as done. RATE_LIMIT_EXCEEDED,
+  // PAIR_BACKLOGGED and TRIGGER_CONTROL_IN_PROGRESS: retry the item in a new
+  // request with a new request_id. Other codes are those CancelTrigger
+  // returns.
+  string code = 3;
+  // Structured rejection details, with rate-limit guidance when the item was
+  // rate limited.
+  orders.v1.ErrorDetail error = 4;
+}
+
+// BatchCancelTriggersResponse returns one result per requested trigger.
+message BatchCancelTriggersResponse {
+  // Per-item results, in the same order as trigger_ids.
+  repeated BatchCancelTriggersResultItem results = 1;
+  // Number of accepted cancellations.
+  uint32 accepted_count = 2;
+  // Number of rejected cancellations.
+  uint32 rejected_count = 3;
+  // Server timestamp.
+  google.protobuf.Timestamp ts = 4;
+  // Server timestamp in nanoseconds since epoch (UTC).
+  uint64 ts_ns = 5;
+}
+
+// =============================================================================
+// Cancel All Triggers
+// =============================================================================
+
+// CancelAllTriggersRequest cancels every matching trigger of an account in one
+// request and cancels no order: see CancelAllTriggers.
+message CancelAllTriggersRequest {
+  // Optional public subaccount ID. When omitted, subaccount-scoped API keys
+  // use their bound subaccount; other callers use their authenticated root
+  // account.
+  optional fixed64 subaccount_id = 1;
+  // Optional trading-pair IDs from GetSpotConfig. Empty matches all symbols.
+  // At most 100 positive IDs; duplicates are ignored and ordering is immaterial.
+  repeated uint32 symbol_ids = 2 [(buf.validate.field).repeated = {
+    max_items: 100
+    items: {uint32: {gt: 0}}
+  }];
+  // Side filter. When set, only triggers whose orders trade on this side
+  // match: a SELL stop-loss matches SELL.
+  orders.v1.Side side = 3 [(buf.validate.field).enum.defined_only = true];
+  // If true, return the matched count without canceling anything.
+  bool dry_run = 4;
+  // Idempotency key (required). Reuse the same key and criteria for retries.
+  // Completed results are retained for at least two minutes. Use a fresh key
+  // for a new cancellation; do not reuse a key after its replay window.
+  // 1 to 64 ASCII characters using letters, digits, period, underscore, colon,
+  // slash, or hyphen.
+  string request_id = 5 [
+    (buf.validate.field).string.min_len = 1,
+    (buf.validate.field).string.max_len = 64,
+    (buf.validate.field).string.pattern = "^[A-Za-z0-9._:/-]+$"
+  ];
+  // Trigger types to cancel, as ListTriggers' trigger_type reports them.
+  // Empty matches every type. At most 5 distinct types. An order's attached
+  // take-profit, stop-loss and trailing legs end together, and so do an
+  // OCO's two legs: when any of them matches, all of them are canceled and
+  // counted. For example, canceling STOP_LOSS also cancels the take-profit or
+  // trailing leg attached to the same order as a matching stop-loss, and the
+  // take-profit of an OCO whose stop-loss matches.
+  repeated TriggerType trigger_types = 6 [(buf.validate.field).repeated = {
+    max_items: 5
+    unique: true
+    items: {
+      enum: {
+        defined_only: true
+        not_in: [0]
+      }
+    }
+  }];
+}
+
+// CancelAllTriggersResponse returns the result of a cancel-all of triggers.
+// Each canceled trigger's final state is reported on its trigger events and
+// read paths.
+message CancelAllTriggersResponse {
+  // Cancel-all submission outcome.
+  enum Status {
+    // Cancel-all status was not provided.
+    STATUS_UNSPECIFIED = 0;
+    // Every matching trigger was stopped and its cancellation submitted.
+    SUBMITTED = 1;
+    // The request only counted matching triggers and canceled nothing.
+    DRY_RUN = 2;
+  }
+
+  // Cancel-all submission outcome.
+  Status status = 1 [(buf.validate.field).enum.defined_only = true];
+  // Number of the account's triggers that matched the filters when the
+  // request was accepted, each canceled unless `dry_run` is set. A retry with
+  // the same request_id and criteria returns the original count.
+  uint32 matched_triggers = 2;
+  // Server timestamp of the original acceptance.
+  google.protobuf.Timestamp ts = 3;
+  // Server timestamp as epoch nanoseconds (for bots).
+  uint64 ts_ns = 4;
+}
+
+// =============================================================================
 // Modify / Pause / Resume Trigger
 // =============================================================================
 
 // ModifyTriggerRequest applies a limited patch to an existing trigger.
-// Supported for stop-loss, take-profit and trailing-stop triggers; ladder and
-// TWAP triggers support only cancel and answer TRIGGER_NOT_MODIFIABLE.
+// Supported for stop-loss, take-profit and trailing-stop triggers; a running
+// ladder or TWAP supports only cancel and answers TRIGGER_NOT_MODIFIABLE. A
+// trigger of any type that has ended answers TRIGGER_STATUS_INVALID for at
+// least 60 s after it ends; after that it may answer TRIGGER_NOT_FOUND.
 message ModifyTriggerRequest {
   // Trigger ID to modify.
   fixed64 trigger_id = 1 [(buf.validate.field).fixed64.gt = 0];
@@ -905,13 +1384,15 @@ message ModifyTriggerRequest {
   // trigger's own pair. When set, it must be the trigger's pair: another
   // listed pair is rejected with ERROR_CODE_TRIGGER_SYMBOL_MISMATCH, and a
   // pair that is not listed with ERROR_CODE_UNKNOWN_SYMBOL; either leaves the
-  // trigger unchanged. An API key limited to specific markets must name the
-  // trigger's pair.
+  // trigger unchanged. An API key limited to specific markets may act only
+  // on a trigger whose pair is one of its markets, whether or not the
+  // request names it: any other trigger, or a named pair outside those
+  // markets, is rejected with ERROR_CODE_API_KEY_MARKET_DENY.
   uint32 symbol_id = 3;
 
   // Patch fields for safe price, trailing-distance, and slippage edits.
   // For stop/take-profit:
-  // Updated trigger price in quote units scaled by 1e9.
+  // Positive updated trigger price in quote units scaled by 1e9.
   optional int64 trigger_price_ticks = 10 [(buf.validate.field).int64.gt = 0];
   // Not modifiable: a trigger's child limit price is fixed at create. Setting
   // this field rejects the whole request with
@@ -922,9 +1403,11 @@ message ModifyTriggerRequest {
 
   // For trailing stop:
   oneof trailing_distance {
-    // Updated trailing distance as a price delta in 1e-9 quote-unit ticks.
+    // Positive updated trailing distance as a price delta in 1e-9 quote-unit
+    // ticks.
     int64 trailing_distance_ticks = 12 [(buf.validate.field).int64.gt = 0];
-    // Updated trailing distance in basis points (1 bp = 0.01%).
+    // Updated trailing distance in basis points (1 bp = 0.01%), from 1 to
+    // 10000.
     int32 trailing_distance_bps = 13 [(buf.validate.field).int32 = {
       gte: 1
       lte: 10000
@@ -932,17 +1415,29 @@ message ModifyTriggerRequest {
   }
   // Updated activation price in quote units scaled by 1e9. Set to zero to
   // clear an existing activation price; omit to leave it unchanged.
+  // Once trailing tracking has begun, a new or different nonzero value
+  // rejects the whole request with
+  // ERROR_CODE_TRIGGER_ACTIVATION_PRICE_NOT_MODIFIABLE and leaves the trigger
+  // unchanged. Clearing with zero and repeating the current value remain
+  // accepted, including while paused. Before tracking begins, the activation
+  // price remains editable.
   optional int64 activation_price_ticks = 14 [(buf.validate.field).int64.gte = 0];
-  // For a trailing stop, or a stop-loss or take-profit with a market child:
-  // Optional price protection. Select either field with a zero value to clear
-  // an existing max-slippage cap; omit the oneof to leave it unchanged. A
-  // cleared cap on a market child falls back to the pair's default market
-  // slippage. Changing the trigger price or the cap of a buy with a market
-  // child re-sizes its reserved funds; a change that needs more funds than
-  // are available is rejected and leaves the trigger unchanged.
+  // For a trailing stop, or a standalone stop-loss or take-profit with a
+  // market child: Optional price protection. Select either field with a zero
+  // value to clear an existing max-slippage cap; omit the oneof to leave it
+  // unchanged. A cleared cap on a market child falls back to the pair's
+  // default market slippage. Changing the trigger price or the cap of a buy
+  // with a market child re-sizes its reserved funds; a change that needs more
+  // funds than are available is rejected and leaves the trigger unchanged.
+  // A take-profit or stop-loss attached to an order, and either leg of an
+  // OCO, takes no cap: its market child always uses the pair's default
+  // market slippage. Setting either field for such a trigger rejects the
+  // whole request with ERROR_CODE_TRIGGER_NOT_MODIFIABLE and leaves the
+  // trigger unchanged; its trigger_price_ticks remains modifiable.
   oneof max_slippage {
-    // Non-negative maximum absolute price delta in Q9 execution-price ticks
-    // (1 tick = 1e-9 quote units). Set to zero to clear the cap.
+    // Non-negative maximum absolute price delta in quote units scaled by 1e9
+    // (1e-9 quote units, not the pair's tick size; the value need not be a
+    // multiple of the pair's tick size). Set to zero to clear the cap.
     int64 max_slippage_ticks = 15 [(buf.validate.field).int64.gte = 0];
     // Updated maximum allowed slippage in basis points (1 bp = 0.01%). Set to
     // zero to clear the cap. A buy stop-loss or take-profit with a market
@@ -971,8 +1466,10 @@ message ModifyTriggerResponse {
 }
 
 // PauseTriggerRequest pauses an active trigger by ID. Supported for
-// stop-loss, take-profit and trailing-stop triggers; ladder and TWAP triggers
-// support only cancel and answer TRIGGER_NOT_MODIFIABLE.
+// stop-loss, take-profit and trailing-stop triggers; a running ladder or TWAP
+// supports only cancel and answers TRIGGER_NOT_MODIFIABLE. A trigger of any
+// type that has ended answers TRIGGER_STATUS_INVALID for at least 60 s after
+// it ends; after that it may answer TRIGGER_NOT_FOUND.
 message PauseTriggerRequest {
   // Trigger ID to pause.
   fixed64 trigger_id = 1 [(buf.validate.field).fixed64.gt = 0];
@@ -995,8 +1492,10 @@ message PauseTriggerResponse {
 }
 
 // ResumeTriggerRequest resumes a paused trigger by ID. Supported for
-// stop-loss, take-profit and trailing-stop triggers; ladder and TWAP triggers
-// support only cancel and answer TRIGGER_NOT_MODIFIABLE.
+// stop-loss, take-profit and trailing-stop triggers; a running ladder or TWAP
+// supports only cancel and answers TRIGGER_NOT_MODIFIABLE. A trigger of any
+// type that has ended answers TRIGGER_STATUS_INVALID for at least 60 s after
+// it ends; after that it may answer TRIGGER_NOT_FOUND.
 message ResumeTriggerRequest {
   // Trigger ID to resume.
   fixed64 trigger_id = 1 [(buf.validate.field).fixed64.gt = 0];
@@ -1008,8 +1507,10 @@ message ResumeTriggerRequest {
   // trigger's own pair. When set, it must be the trigger's pair: another
   // listed pair is rejected with ERROR_CODE_TRIGGER_SYMBOL_MISMATCH, and a
   // pair that is not listed with ERROR_CODE_UNKNOWN_SYMBOL; either leaves the
-  // trigger unchanged. An API key limited to specific markets must name the
-  // trigger's pair.
+  // trigger unchanged. An API key limited to specific markets may act only
+  // on a trigger whose pair is one of its markets, whether or not the
+  // request names it: any other trigger, or a named pair outside those
+  // markets, is rejected with ERROR_CODE_API_KEY_MARKET_DENY.
   uint32 symbol_id = 3;
 }
 
@@ -1035,7 +1536,10 @@ message StopDetails {
   int64 trigger_price_ticks = 1;
   // Price source used for trigger evaluation.
   orders.v1.TriggerPriceSource trigger_price_source = 2;
-  // Direction the price must cross to fire the trigger.
+  // Direction in which the price must reach the trigger price to fire the
+  // trigger, inclusive: ABOVE fires at or above it, BELOW at or below it. Set
+  // from the strategy and side at create: BELOW for a SELL stop-loss or a BUY
+  // take-profit, ABOVE for a BUY stop-loss or a SELL take-profit.
   orders.v1.TriggerDirection trigger_direction = 3;
 }
 
@@ -1053,8 +1557,9 @@ message TrailingDetails {
   int64 trough_price_ticks = 4;
   // Trailing distance in basis points (1 bp = 0.01%).
   int32 trailing_distance_bps = 5;
-  // Non-negative maximum absolute price delta in Q9 execution-price ticks
-  // (1 tick = 1e-9 quote units). Zero means no absolute cap is configured.
+  // Non-negative maximum absolute price delta in quote units scaled by 1e9
+  // (1e-9 quote units, not the pair's tick size), as set. Zero means no
+  // absolute cap is configured.
   int64 max_slippage_ticks = 6;
   // Optional maximum allowed slippage in basis points (1 bp = 0.01%).
   int32 max_slippage_bps = 7;
@@ -1104,6 +1609,24 @@ message LadderDetails {
   // filled level counts once, including across replacement child orders.
   // This is not the number of fully filled levels.
   int32 executed_levels = 6;
+  // Number of child orders the ladder requested, one per level.
+  int32 requested_levels = 7;
+  // Number of child orders placed on the book, including those still open.
+  int32 placed_levels = 8;
+  // Number of child orders rejected before they were placed on the book.
+  // Each child order's own status states why.
+  int32 rejected_levels = 9;
+  // Number of placed child orders that were canceled or expired, whether
+  // partly filled or not. When the ladder itself ends, its open child orders
+  // are canceled with it and are counted here. A placed child order rejected
+  // after a partial fill counts as neither rejected nor canceled.
+  int32 canceled_levels = 10;
+  // How the ended ladder's child orders were placed; unspecified while it
+  // runs, and for a ladder rejected at its creation, before any child order
+  // (its failure reason states why). A completed ladder with MIXED_REJECTIONS
+  // completed with some levels rejected: placed_levels of requested_levels
+  // were placed.
+  LadderOutcome outcome = 11;
 }
 
 // Trigger represents current trigger configuration, lifecycle state, and
@@ -1120,6 +1643,10 @@ message Trigger {
   TriggerStatus status = 5;
   // Parent order ID for attached-risk triggers; empty for standalone triggers.
   optional fixed64 parent_order_id = 6;
+  // The OCO this take-profit or stop-loss belongs to: both triggers of an OCO
+  // created with CreateOco carry its order_list_id, and neither has a parent
+  // order. Empty for any other trigger.
+  optional fixed64 order_list_id = 9;
   // Terminal reason for canceled or failed triggers. Other statuses leave it unset.
   oneof terminal_reason {
     // Why an admitted trigger was canceled.
@@ -1129,6 +1656,12 @@ message Trigger {
   }
 
   // Child quantity scaled by the pair's base_quantity_scale from GetSpotConfig.
+  // An attached leg shows its parent order's quantity until a parent fill
+  // arms it, then the filled position it protects, rounded down to the
+  // pair's quantity step. A leg that ends with
+  // TRIGGER_FAILURE_REASON_MIN_NOTIONAL or TRIGGER_FAILURE_REASON_MIN_QUANTITY
+  // when its parent order ends shows that rounded filled quantity, the one
+  // it was checked at.
   int64 qty_scaled = 20;
   // Fee asset for BUY child orders.
   orders.v1.FeeAsset fee_asset = 21;
@@ -1139,9 +1672,13 @@ message Trigger {
   // modifications. The selected variant identifies the trigger category and
   // uses the same shape accepted by CreateTrigger.
   oneof configuration {
-    // Stop-loss configuration.
+    // Stop-loss configuration. A SELL stop-loss fires at or below its trigger
+    // price, a BUY stop-loss at or above it; stop.trigger_direction reports
+    // the direction.
     ConditionalTrigger stop_loss = 30;
-    // Take-profit configuration.
+    // Take-profit configuration. A SELL take-profit fires at or above its
+    // trigger price, a BUY take-profit at or below it; stop.trigger_direction
+    // reports the direction.
     ConditionalTrigger take_profit = 31;
     // Trailing-stop configuration.
     TrailingStopTrigger trailing_stop = 32;
@@ -1163,8 +1700,13 @@ message Trigger {
     LadderDetails ladder_state = 103;
   }
 
-  // Client-provided trigger ID for idempotency and correlation.
+  // Client-provided trigger ID for idempotency and correlation. Empty for an
+  // OCO's take-profit and stop-loss, which carry client_list_id instead.
   string client_trigger_id = 60;
+  // The client_list_id of the OCO this take-profit or stop-loss belongs to,
+  // as given to CreateOco; both triggers of the OCO carry it. Empty for any
+  // other trigger.
+  string client_list_id = 66;
   // Creation timestamp.
   google.protobuf.Timestamp created_at = 61;
   // Last update timestamp.
@@ -1211,7 +1753,47 @@ service TriggersService {
     };
   }
 
-  // Get a trigger by ID.
+  // Create an OCO: a take-profit and a stop-loss over a quantity the account
+  // already holds, which cancel each other.
+  rpc CreateOco(CreateOcoRequest) returns (CreateOcoResponse) {
+    option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.authentication_methods) = API_KEY;
+    option (google.api.http) = {
+      post: "/v1/triggers/oco"
+      body: "*"
+    };
+    option (gnostic.openapi.v3.operation) = {
+      summary: "Create OCO"
+      description:
+        "Create a one-cancels-the-other order list: a take-profit and a "
+        "stop-loss over a quantity the account already holds. The quantity "
+        "is reserved once for both legs. When one leg's order trades the "
+        "whole quantity, the other is canceled; a partly filled order's "
+        "rest stays protected by the other leg. Cancel All Triggers cancels "
+        "OCOs, and so do Cancel All Orders and the dead-man switch with "
+        "include_triggers; without it they cancel no OCO, but an OCO leg's "
+        "working order they cancel cancels the OCO."
+      tags: "Triggers Service"
+    };
+  }
+
+  // Cancel both legs of an OCO.
+  rpc CancelOco(CancelOcoRequest) returns (CancelOcoResponse) {
+    option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.authentication_methods) = API_KEY;
+    option (google.api.http) = {delete: "/v1/triggers/oco/{order_list_id}"};
+    option (gnostic.openapi.v3.operation) = {
+      summary: "Cancel OCO"
+      description:
+        "Cancel an OCO by its ID: both legs end CANCELED and the reserved "
+        "quantity is released. Cancelling either leg with Cancel Trigger "
+        "does the same. An ID that is not an OCO, such as a trigger ID or a "
+        "leg's ID, is refused TRIGGER_NOT_FOUND and nothing is canceled."
+      tags: "Triggers Service"
+    };
+  }
+
+  // Get a trigger by ID. Costs one unit of the account's trading read limit.
   rpc GetTrigger(GetTriggerRequest) returns (GetTriggerResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
@@ -1220,12 +1802,23 @@ service TriggersService {
       summary: "Get Trigger"
       description:
         "Retrieve a single trigger by trigger ID, including "
-        "lifecycle state and strategy-specific fields."
+        "lifecycle state and strategy-specific fields. Costs one unit of "
+        "the account's trading read limit."
       tags: "Triggers Service"
     };
   }
 
-  // List triggers for a sub-account with optional filters.
+  // List triggers for a sub-account with optional filters. A list shows every
+  // trigger request acknowledged before it, including a trigger that ended
+  // right after its create. While one of them is temporarily unreadable, the
+  // call fails with a retryable UNAVAILABLE rather than omitting the trigger
+  // or returning a stale state; retry the same request. An ended trigger
+  // stays listable for at least 24 hours after it ends. A list whose status
+  // filter names live statuses only (CREATED, ARMED, RUNNING, PAUSED) never
+  // reads ended-trigger history and is the cheapest to serve. To track
+  // triggers, follow realtime trigger updates and use ListTriggers to
+  // recover and reconcile, not to poll. Costs one unit of the account's
+  // trading read limit per 100 rows the limit asks for, rounded up.
   rpc ListTriggers(ListTriggersRequest) returns (ListTriggersResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
@@ -1234,7 +1827,11 @@ service TriggersService {
       summary: "List Triggers"
       description:
         "List triggers for an account with optional symbol, status, "
-        "and trigger-type filters."
+        "trigger-type and client trigger ID filters. Ended triggers stay "
+        "listable for at least 24 hours. Follow realtime trigger updates "
+        "and use this list to recover and reconcile, not to poll. Costs one "
+        "unit of the account's trading read limit per 100 rows the limit "
+        "asks for, rounded up."
       tags: "Triggers Service"
     };
   }
@@ -1242,7 +1839,9 @@ service TriggersService {
   // List trigger events (append-only history). A trigger the caller cannot
   // read (no such trigger, another account's, or one outside the selected
   // sub-account) answers NOT_FOUND, as GetTrigger does. A trigger the caller
-  // can read that has no event yet answers an empty list.
+  // can read that has no event yet answers an empty list. Costs two units of
+  // the account's trading read limit per 100 rows the limit asks for,
+  // rounded up.
   rpc ListTriggerEvents(ListTriggerEventsRequest) returns (ListTriggerEventsResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
@@ -1252,7 +1851,9 @@ service TriggersService {
       description:
         "List append-only trigger events for a trigger, including "
         "child-order actions, with optional event-category filtering "
-        "and reverse-time pagination."
+        "and reverse-time pagination. Costs two units of the "
+        "account's trading read limit per 100 rows the limit asks for, "
+        "rounded up."
       tags: "Triggers Service"
     };
   }
@@ -1260,11 +1861,25 @@ service TriggersService {
   // Cancel a trigger: a standalone stop-loss, take-profit, trailing stop,
   // TWAP or ladder, or an order's attached leg. Canceling a TWAP or a ladder
   // also cancels its open child orders.
-  // OrdersService.CancelAllOrders and the dead-man switch
-  // (OrdersService.CancelAllAfter) cancel open orders only, never triggers:
-  // after either, armed stops and running TWAPs can still place orders. To
-  // stop them, cancel each live trigger with this method; ListTriggers lists
-  // them.
+  // To cancel many triggers in one request, use CancelAllTriggers, which
+  // cancels every trigger matching symbols, side and trigger types and no
+  // order. OrdersService.CancelAllOrders and the dead-man switch
+  // (OrdersService.CancelAllAfter) cancel triggers only with
+  // `include_triggers`; without it, armed stops and running TWAPs can still
+  // place orders after either.
+  // A trigger that has ended (completed, canceled or failed) answers a
+  // cancel with ERROR_CODE_TRIGGER_STATUS_INVALID for at least 60 s after it
+  // ends, including a repeat of a cancel that succeeded and a cancel retried
+  // after a timeout: treat it as already done, and read the trigger to see
+  // how it ended. After that it may answer ERROR_CODE_TRIGGER_NOT_FOUND
+  // instead, which then means the same. Pausing, resuming or modifying an
+  // ended trigger answers the same way. A trigger ID that names none of the
+  // caller's triggers returns ERROR_CODE_TRIGGER_NOT_FOUND. Cancelling
+  // either leg of an OCO created with CreateOco, a trigger with an
+  // order_list_id, cancels both. Cancelling one attached take-profit or stop
+  // leg of an order, a trigger with a parent_order_id, ends only that leg,
+  // whether or not the order's legs are oco: the other leg stays active and
+  // keeps protecting the position.
   rpc CancelTrigger(CancelTriggerRequest) returns (CancelTriggerResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
@@ -1273,12 +1888,94 @@ service TriggersService {
       summary: "Cancel Trigger"
       description:
         "Cancel a trigger by trigger ID and release its reserved "
-        "quantity. Cancel All Orders and the dead-man switch cancel "
-        "open orders only, never triggers; use this method to stop "
-        "each trigger too."
+        "quantity. Use Cancel All Triggers to cancel every trigger "
+        "matching symbols, side and trigger types in one request; "
+        "Cancel All Orders and the dead-man switch cancel triggers "
+        "only with include_triggers. A trigger that has ended answers "
+        "TRIGGER_STATUS_INVALID for at least 60 s after it ends; after "
+        "that it may answer TRIGGER_NOT_FOUND. Treat either as already "
+        "done."
       tags: "Triggers Service"
     };
   }
+  // Cancel up to 50 of the account's triggers in one request, each canceled
+  // as CancelTrigger cancels it: a TWAP's or ladder's open child orders are
+  // canceled with it. Results come back per trigger, in request order: an
+  // accepted item's trigger events report when it is canceled;
+  // ERROR_CODE_TRIGGER_NOT_FOUND names an ID that is none of the account's
+  // triggers, and ERROR_CODE_TRIGGER_STATUS_INVALID a trigger that has
+  // already ended. Each trigger counts one against the account's cancel rate
+  // limit, as a CancelTrigger does. A request_id identifies the request for 2
+  // minutes: a retry with the same trigger_ids returns the original results,
+  // so retry a request that timed out unchanged.
+  rpc BatchCancelTriggers(BatchCancelTriggersRequest) returns (BatchCancelTriggersResponse) {
+    option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.authentication_methods) = API_KEY;
+    option (google.api.http) = {
+      post: "/v1/triggers/cancel-batch"
+      body: "*"
+    };
+    option (gnostic.openapi.v3.operation) = {
+      summary: "Batch Cancel Triggers"
+      description:
+        "Cancel up to 50 triggers by trigger ID in one request. Returns "
+        "per-trigger accept or reject results in request order with "
+        "aggregate counts. Each trigger counts one against the cancel "
+        "rate limit; a retry with the same request_id and trigger IDs "
+        "within 2 minutes returns the original results."
+      tags: "Triggers Service"
+    };
+  }
+
+  // Cancel all of the account's triggers that match the filters (symbols,
+  // side and trigger types) in one request, without canceling any order.
+  // Unless dry_run is set, what it cancels is fixed when its request_id is
+  // first accepted: every matching trigger created before that, and none
+  // created after it. Each ends canceled with reason
+  // TRIGGER_CANCEL_REASON_CANCEL_ALL and releases its reserved funds, and
+  // none places an order after the response. Its open orders are canceled
+  // with it, as CancelTrigger cancels them: a TWAP's working slice, a
+  // ladder's open levels, and the working exit of an attached take-profit,
+  // stop-loss or trailing leg. An order that a stop already placed when it
+  // fired is a plain order and stays open; so does the parent order of
+  // canceled attached legs, which then has no protection left. Use
+  // OrdersService.CancelAllOrders for orders; its `include_triggers` cancels
+  // orders and triggers in one request.
+  //
+  // Every request counts 10 against the account's cancel rate limit, as a
+  // CancelAllOrders does, however many triggers it cancels: a dry run and a
+  // retry with the same request_id count the same. A retry with the same
+  // request_id and criteria
+  // within two minutes returns the original outcome and cancels nothing
+  // again; the same request_id with other criteria is rejected with
+  // ERROR_CODE_CONFLICT_IDEMPOTENCY_KEY_REUSE. A rejected request, or one
+  // whose outcome is unknown, is no barrier: retry it with the same
+  // request_id, or list the triggers before relying on it.
+  rpc CancelAllTriggers(CancelAllTriggersRequest) returns (CancelAllTriggersResponse) {
+    option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.authentication_methods) = API_KEY;
+    option (google.api.http) = {
+      post: "/v1/triggers/cancel-all"
+      body: "*"
+    };
+    option (gnostic.openapi.v3.operation) = {
+      summary: "Cancel All Triggers"
+      description:
+        "Cancel all of the account's triggers that match an optional list of "
+        "symbols, a side and a list of trigger types in one request, with a "
+        "dry-run count. It cancels no order. Every matching trigger created "
+        "before the requestId was first accepted ends canceled with reason "
+        "TRIGGER_CANCEL_REASON_CANCEL_ALL, releases its reserved funds and "
+        "places no order after the response; a trigger created later keeps "
+        "running. An order's attached legs and an OCO's two legs end together "
+        "when any of them matches. Every request counts 10 against the cancel "
+        "rate limit, however many triggers match, a dry run and a retry "
+        "included. A retry with the same requestId and criteria within 2 "
+        "minutes returns the original count and cancels nothing again."
+      tags: "Triggers Service"
+    };
+  }
+
 
   // Modify a trigger (limited patch).
   rpc ModifyTrigger(ModifyTriggerRequest) returns (ModifyTriggerResponse) {
@@ -1293,8 +1990,11 @@ service TriggersService {
       description:
         "Modify a trigger by trigger ID using a limited patch for "
         "trigger pricing and trailing/slippage parameters. Supported for "
-        "stop-loss, take-profit and trailing-stop triggers; ladder and TWAP "
-        "triggers support only cancel and answer TRIGGER_NOT_MODIFIABLE."
+        "stop-loss, take-profit and trailing-stop triggers; a running "
+        "ladder or TWAP supports only cancel and answers "
+        "TRIGGER_NOT_MODIFIABLE. A trigger that has ended answers "
+        "TRIGGER_STATUS_INVALID for at least 60 s after it ends; after "
+        "that it may answer TRIGGER_NOT_FOUND."
       tags: "Triggers Service"
     };
   }
@@ -1309,7 +2009,7 @@ service TriggersService {
     };
     option (gnostic.openapi.v3.operation) = {
       summary: "Pause Trigger"
-      description: "Pause a trigger by trigger ID without deleting it. Supported for stop-loss, take-profit and trailing-stop triggers; ladder and TWAP triggers support only cancel and answer TRIGGER_NOT_MODIFIABLE."
+      description: "Pause a trigger by trigger ID without deleting it. Supported for stop-loss, take-profit and trailing-stop triggers; a running ladder or TWAP supports only cancel and answers TRIGGER_NOT_MODIFIABLE. A trigger that has ended answers TRIGGER_STATUS_INVALID for at least 60 s after it ends; after that it may answer TRIGGER_NOT_FOUND."
       tags: "Triggers Service"
     };
   }
@@ -1324,7 +2024,7 @@ service TriggersService {
     };
     option (gnostic.openapi.v3.operation) = {
       summary: "Resume Trigger"
-      description: "Resume a paused trigger by trigger ID. Supported for stop-loss, take-profit and trailing-stop triggers; ladder and TWAP triggers support only cancel and answer TRIGGER_NOT_MODIFIABLE."
+      description: "Resume a paused trigger by trigger ID. Supported for stop-loss, take-profit and trailing-stop triggers; a running ladder or TWAP supports only cancel and answers TRIGGER_NOT_MODIFIABLE. A trigger that has ended answers TRIGGER_STATUS_INVALID for at least 60 s after it ends; after that it may answer TRIGGER_NOT_FOUND."
       tags: "Triggers Service"
     };
   }

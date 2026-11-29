@@ -56,6 +56,13 @@ enum ErrorCode {
   // (1,000), so an update with a new key is refused. Updates without a key,
   // and repeats of a stored key, still work; or create a new alert.
   ALERT_UPDATE_LIMIT_REACHED = 12;
+  // The alert asks for TELEGRAM, but no Telegram account is linked to the
+  // caller's account. Link Telegram in the account settings first, or choose
+  // IN_APP only.
+  TELEGRAM_NOT_LINKED = 13;
+  // The alert asks for TELEGRAM, but Telegram delivery is not available in
+  // this environment. Choose IN_APP only.
+  TELEGRAM_UNAVAILABLE = 14;
 }
 
 // ErrorDetail is attached to Price Alert API errors as an error detail of
@@ -123,7 +130,13 @@ enum AlertChannel {
   // The notification inbox on the website and in the app.
   IN_APP = 1;
   // A direct message from the Polyester Telegram bot to the Telegram account
-  // linked to the caller's account.
+  // linked to the caller's account. Creating or changing an alert that asks
+  // for it needs Telegram delivery to be available in the environment
+  // (TELEGRAM_UNAVAILABLE otherwise) and a linked Telegram account
+  // (TELEGRAM_NOT_LINKED otherwise).
+  // When a Telegram message cannot be delivered, for example because Telegram
+  // was unlinked after the alert was set, the fired alert is shown in the
+  // notification inbox instead.
   TELEGRAM = 2;
 }
 
@@ -177,10 +190,10 @@ message CreateAlertRequest {
   // Numeric spot market identifier; resolve it with GetSpotConfig.
   uint32 symbol_id = 1 [(buf.validate.field).uint32.gt = 0];
   // Price crossing to wait for.
-  AlertDirection direction = 2 [(buf.validate.field).enum = {
-    defined_only: true
-    not_in: [0]
-  }];
+  AlertDirection direction = 2 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).enum.defined_only = true
+  ];
   // Price to watch. Unspecified means INDEX_PRICE on a market that has an
   // index price, which is harder to move on a thin market, and LAST_PRICE
   // otherwise; the returned alert states the price it watches.
@@ -301,7 +314,9 @@ message CancelAlertResponse {
 // PriceAlertService manages the caller's price alerts. An alert belongs to
 // the caller's root account, the person, not to a trading account: a session
 // and the root account's API keys see the same alerts, and an API key scoped
-// to a subaccount is refused (PERMISSION_DENIED, SUBACCOUNT_KEY_REFUSED). No
+// to a subaccount is refused (PERMISSION_DENIED, SUBACCOUNT_KEY_REFUSED). An
+// API key also needs its policy to grant the call's permission: READ_PRICE_ALERTS
+// to list alerts, MANAGE_PRICE_ALERTS to create, update or cancel them. No
 // call changes balances, orders or account settings.
 service PriceAlertService {
   option (polyester.api.docs_group) = "account";
@@ -313,18 +328,22 @@ service PriceAlertService {
   // Errors:
   // - INVALID_ARGUMENT: malformed request, or UNKNOWN_SYMBOL.
   // - FAILED_PRECONDITION: PRICE_SOURCE_UNSUPPORTED (INDEX_PRICE requested on
-  //   a market without one), or ALERT_LIMIT_REACHED.
+  //   a market without one), ALERT_LIMIT_REACHED, TELEGRAM_UNAVAILABLE
+  //   (TELEGRAM requested where Telegram delivery is not available), or
+  //   TELEGRAM_NOT_LINKED (TELEGRAM requested without a linked Telegram
+  //   account).
   // - ALREADY_EXISTS: IDEMPOTENCY_CONFLICT; the original alert stands.
   // - UNAVAILABLE: PRICE_UNAVAILABLE or SERVICE_UNAVAILABLE; retry the same
   //   request.
-  // - PERMISSION_DENIED: SUBACCOUNT_KEY_REFUSED.
+  // - PERMISSION_DENIED: SUBACCOUNT_KEY_REFUSED, or AUTH_API_KEY_ACCESS_DENIED
+  //   when the API key's policy does not grant MANAGE_PRICE_ALERTS.
   // - UNAUTHENTICATED: missing or invalid credentials.
   rpc CreateAlert(CreateAlertRequest) returns (CreateAlertResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
     option (gnostic.openapi.v3.operation) = {
       summary: "Create Alert"
-      description: "Create a price alert that fires once when the market's price crosses the alert price."
+      description: "Create a price alert that fires once when the market's price crosses the alert price. An API key needs MANAGE_PRICE_ALERTS and must be scoped to the main account."
       tags: "Price Alert Service"
     };
   }
@@ -334,7 +353,8 @@ service PriceAlertService {
   // Errors:
   // - INVALID_ARGUMENT: malformed request or page token.
   // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry.
-  // - PERMISSION_DENIED: SUBACCOUNT_KEY_REFUSED.
+  // - PERMISSION_DENIED: SUBACCOUNT_KEY_REFUSED, or AUTH_API_KEY_ACCESS_DENIED
+  //   when the API key's policy does not grant READ_PRICE_ALERTS.
   // - UNAUTHENTICATED: missing or invalid credentials.
   rpc ListAlerts(ListAlertsRequest) returns (ListAlertsResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
@@ -342,7 +362,7 @@ service PriceAlertService {
     option (polyester.api.authentication_methods) = API_KEY;
     option (gnostic.openapi.v3.operation) = {
       summary: "List Alerts"
-      description: "List the caller's price alerts, newest first."
+      description: "List the caller's price alerts, newest first. An API key needs READ_PRICE_ALERTS and must be scoped to the main account."
       tags: "Price Alert Service"
     };
   }
@@ -355,6 +375,10 @@ service PriceAlertService {
   // unchanged. With an idempotency_key
   // already used for the same request, it returns the alert as it is now and
   // changes nothing: a retried or replayed update never sets the alert again.
+  // An update that changes an alert whose channels then include TELEGRAM needs
+  // Telegram delivery to be available and a linked Telegram account, so
+  // without them, change such an alert's channels to IN_APP to change it
+  // further.
   //
   // Errors:
   // - INVALID_ARGUMENT: malformed request or update_mask.
@@ -362,16 +386,18 @@ service PriceAlertService {
   // - ALREADY_EXISTS: IDEMPOTENCY_CONFLICT.
   // - ABORTED: REVISION_CONFLICT.
   // - FAILED_PRECONDITION: ALERT_CANCELLED, PRICE_SOURCE_UNSUPPORTED,
-  //   ALERT_LIMIT_REACHED or ALERT_UPDATE_LIMIT_REACHED.
+  //   ALERT_LIMIT_REACHED, ALERT_UPDATE_LIMIT_REACHED, TELEGRAM_UNAVAILABLE or
+  //   TELEGRAM_NOT_LINKED.
   // - UNAVAILABLE: PRICE_UNAVAILABLE or SERVICE_UNAVAILABLE; retry.
-  // - PERMISSION_DENIED: SUBACCOUNT_KEY_REFUSED.
+  // - PERMISSION_DENIED: SUBACCOUNT_KEY_REFUSED, or AUTH_API_KEY_ACCESS_DENIED
+  //   when the API key's policy does not grant MANAGE_PRICE_ALERTS.
   // - UNAUTHENTICATED: missing or invalid credentials.
   rpc UpdateAlert(UpdateAlertRequest) returns (UpdateAlertResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
     option (gnostic.openapi.v3.operation) = {
       summary: "Update Alert"
-      description: "Change a price alert's direction, price or channels, or set a fired alert again."
+      description: "Change a price alert's direction, price or channels, or set a fired alert again. An API key needs MANAGE_PRICE_ALERTS and must be scoped to the main account."
       tags: "Price Alert Service"
     };
   }
@@ -384,7 +410,8 @@ service PriceAlertService {
   // - NOT_FOUND: ALERT_NOT_FOUND.
   // - FAILED_PRECONDITION: ALERT_TRIGGERED; the alert already fired.
   // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry.
-  // - PERMISSION_DENIED: SUBACCOUNT_KEY_REFUSED.
+  // - PERMISSION_DENIED: SUBACCOUNT_KEY_REFUSED, or AUTH_API_KEY_ACCESS_DENIED
+  //   when the API key's policy does not grant MANAGE_PRICE_ALERTS.
   // - UNAUTHENTICATED: missing or invalid credentials.
   rpc CancelAlert(CancelAlertRequest) returns (CancelAlertResponse) {
     option idempotency_level = IDEMPOTENT;
@@ -392,7 +419,7 @@ service PriceAlertService {
     option (polyester.api.authentication_methods) = API_KEY;
     option (gnostic.openapi.v3.operation) = {
       summary: "Cancel Alert"
-      description: "Cancel an active price alert."
+      description: "Cancel an active price alert. An API key needs MANAGE_PRICE_ALERTS and must be scoped to the main account."
       tags: "Price Alert Service"
     };
   }

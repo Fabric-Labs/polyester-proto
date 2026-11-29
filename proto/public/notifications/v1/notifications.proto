@@ -1,0 +1,535 @@
+syntax = "proto3";
+
+package notifications.v1;
+
+import "alerts/v1/price_alerts.proto";
+import "buf/validate/validate.proto";
+import "gnostic/openapi/v3/annotations.proto";
+import "google/protobuf/timestamp.proto";
+import "polyester/api/options.proto";
+
+option go_package = "github.com/Fabric-Labs/polyester-sdk-go/gen/notifications/v1;notificationsv1";
+// Document-level OpenAPI metadata for the Notification API.
+option (gnostic.openapi.v3.document) = {
+  tags: [
+    {
+      name: "Notification Service"
+      description: "The caller's notification center: what happened on the account, newest first, with read state."
+    }
+  ]
+};
+
+// ErrorCode identifies a Notification API error.
+enum ErrorCode {
+  // No code.
+  ERROR_UNSPECIFIED = 0;
+  // No notification of the caller has this ID. Another account's
+  // notification is reported the same way.
+  NOTIFICATION_NOT_FOUND = 1;
+  // A required service is temporarily unavailable; retry the same request.
+  SERVICE_UNAVAILABLE = 2;
+}
+
+// ErrorDetail is attached to Notification API errors as an error detail of
+// type notifications.v1.ErrorDetail.
+message ErrorDetail {
+  // Stable error code.
+  ErrorCode code = 1;
+}
+
+// NotificationType is what a notification reports. Each type belongs to one
+// category, and its detail is the matching field of Notification.detail.
+enum NotificationType {
+  // Not set. Never returned.
+  TYPE_UNSPECIFIED = 0;
+  // A price alert of the caller fired. Category ALERTS; detail price_alert.
+  PRICE_ALERT = 1;
+  // An action was approved from the Telegram account linked to the caller's
+  // account. Category SECURITY; detail telegram_approval. If the caller did
+  // not approve it, the linked Telegram account may be in someone else's
+  // hands: unlink it and review the account's sessions.
+  TELEGRAM_APPROVAL = 2;
+  // A payout address of a QuickSwap broker vault the caller is an Owner or
+  // Finance member of was requested to be added or removed, or the change
+  // was applied or not. Category SECURITY; detail broker_allowlist. If no
+  // member of the broker requested it, act before the address becomes
+  // payable: an added address is payable 24 hours after it is listed.
+  BROKER_ALLOWLIST_CHANGE = 3;
+  // A Telegram account was linked to the caller's account. Category SECURITY;
+  // detail telegram_link. The linked Telegram account also receives it. If the
+  // caller did not link it, unlink it and review the account's sessions.
+  TELEGRAM_LINKED = 4;
+  // An admin API key of the caller's main account created, changed or
+  // revoked an API key, or changed an API key or sub-account policy.
+  // Category SECURITY; detail admin_key_action. If nobody on the account
+  // made the change, revoke the admin key and review the account's API keys.
+  ADMIN_KEY_ACTION = 5;
+}
+
+// NotificationCategory groups notification types for filtering and counts.
+enum NotificationCategory {
+  // Not set. Rejected in requests and never returned.
+  CATEGORY_UNSPECIFIED = 0;
+  // Alerts the caller set, such as price alerts.
+  ALERTS = 1;
+  // Security of the account, such as actions approved from a linked
+  // Telegram account.
+  SECURITY = 2;
+}
+
+// ReadState filters notifications by whether the caller has read them.
+enum ReadState {
+  // Read and unread notifications.
+  READ_STATE_UNSPECIFIED = 0;
+  // Only notifications the caller has not read.
+  UNREAD = 1;
+  // Only notifications the caller has read.
+  READ = 2;
+}
+
+// Notification is one notification of the caller.
+message Notification {
+  // Public notification ID.
+  fixed64 notification_id = 1;
+  // What the notification reports.
+  NotificationType type = 2;
+  // Category of the type.
+  NotificationCategory category = 3;
+  // Short plain-text title, the same for every notification of a type, for
+  // example "Price alert".
+  string title = 4;
+  // Plain-text summary of what happened, at most 4096 bytes. It may span
+  // several lines.
+  string text = 5;
+  // When the notification was created.
+  google.protobuf.Timestamp created_at = 6;
+  // When the caller marked it read. Omitted while it is unread.
+  google.protobuf.Timestamp read_at = 7;
+  // What happened, as typed values. Exactly one is set, the one type names.
+  // A client that does not recognize the type, for example one added after
+  // it was built, shows the title and text only.
+  oneof detail {
+    // The price alert that fired.
+    PriceAlertNotice price_alert = 10;
+    // The action approved from the linked Telegram account.
+    TelegramApprovalNotice telegram_approval = 11;
+    // The broker vault payout address change.
+    BrokerAllowlistNotice broker_allowlist = 12;
+    // The Telegram account linked.
+    TelegramLinkNotice telegram_link = 13;
+    // The admin API key's change.
+    AdminKeyActionNotice admin_key_action = 14;
+  }
+}
+
+// PriceAlertNotice is a price alert that fired, as it was when it fired.
+message PriceAlertNotice {
+  // Public alert ID, as the Price Alert API returns it.
+  fixed64 alert_id = 1;
+  // Numeric spot market identifier; resolve its symbol with GetSpotConfig.
+  uint32 symbol_id = 2;
+  // Price crossing the alert waited for.
+  alerts.v1.AlertDirection direction = 3;
+  // Price the alert watched.
+  alerts.v1.AlertPriceSource price_source = 4;
+  // Alert price in quote units scaled by 1e9.
+  int64 price_ticks = 5;
+  // Price that fired the alert, in quote units scaled by 1e9.
+  int64 triggered_price_ticks = 6;
+  // When the alert fired.
+  google.protobuf.Timestamp triggered_at = 7;
+}
+
+// TelegramApprovalAction is what an approval from Telegram approved.
+enum TelegramApprovalAction {
+  // Not set. Never returned.
+  ACTION_UNSPECIFIED = 0;
+  // Place one order.
+  PLACE_ORDER = 1;
+  // Place several limit orders together.
+  PLACE_ORDERS = 2;
+  // Change open limit orders.
+  MODIFY_ORDERS = 3;
+  // Cancel an order or a trigger.
+  CANCEL_ORDER = 4;
+  // Cancel every open order of a market or of the account.
+  CANCEL_ALL_ORDERS = 5;
+  // Change a trigger.
+  MODIFY_TRIGGER = 6;
+  // Pause a trigger.
+  PAUSE_TRIGGER = 7;
+  // Resume a paused trigger.
+  RESUME_TRIGGER = 8;
+  // Swap between assets within the trading account.
+  SWAP = 9;
+  // Convert dust, balances too small to trade, into one asset within the
+  // trading account.
+  CONVERT_DUST = 10;
+}
+
+// NoticeField is one labelled value of a notice, for example "Market" and
+// "BTC/USDT".
+message NoticeField {
+  // Short label, in plain words: 1 to 64 bytes.
+  string label = 1 [(buf.validate.field).string = {
+    min_bytes: 1
+    max_bytes: 64
+  }];
+  // The value, in plain words, with its unit or asset when it has one: 1 to
+  // 256 bytes.
+  string value = 2 [(buf.validate.field).string = {
+    min_bytes: 1
+    max_bytes: 256
+  }];
+}
+
+// TelegramApprovalNotice is an action approved from the Telegram account
+// linked to the caller's account, as the approval recorded it.
+message TelegramApprovalNotice {
+  // The approval's ID, as the Assistant API returns it.
+  fixed64 approval_id = 1 [(buf.validate.field).fixed64.gt = 0];
+  // What the approval approved.
+  TelegramApprovalAction action = 2 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).enum.defined_only = true
+  ];
+  // Public ID of the trading account (sub-account) the action acted on.
+  fixed64 account_id = 3 [(buf.validate.field).fixed64.gt = 0];
+  // What approving did, written from the exact action: 1 to 512 bytes.
+  string summary = 4 [(buf.validate.field).string = {
+    min_bytes: 1
+    max_bytes: 512
+  }];
+  // The action's key parameters in display order, such as the market, side,
+  // quantity and prices, from the same exact action: at most 16.
+  repeated NoticeField parameters = 5 [(buf.validate.field).repeated.max_items = 16];
+  // When the approval was given.
+  google.protobuf.Timestamp approved_at = 6 [(buf.validate.field).required = true];
+}
+
+// BrokerAllowlistEvent is what happened to a broker vault payout address
+// change.
+enum BrokerAllowlistEvent {
+  // Not set. Never returned.
+  BROKER_ALLOWLIST_EVENT_UNSPECIFIED = 0;
+  // A member requested the change.
+  CHANGE_REQUESTED = 1;
+  // The change was applied.
+  CHANGE_APPLIED = 2;
+  // The change was not applied, and never will be; nothing changed.
+  CHANGE_NOT_APPLIED = 3;
+}
+
+// BrokerAllowlistAction is what a broker vault payout address change does.
+enum BrokerAllowlistAction {
+  // Not set. Never returned.
+  BROKER_ALLOWLIST_ACTION_UNSPECIFIED = 0;
+  // Adds the address to the vault's payout address allowlist.
+  ADD_DESTINATION = 1;
+  // Removes the address from the vault's payout address allowlist.
+  REMOVE_DESTINATION = 2;
+}
+
+// BrokerAllowlistNotice is a change of a QuickSwap broker vault's payout
+// address allowlist, as the broker's records show it. Read the change with
+// QuickSwapBrokerService.ListVaultAllowlistChanges.
+message BrokerAllowlistNotice {
+  // Broker name.
+  string broker = 1;
+  // Public sub-account ID of the vault.
+  fixed64 vault_account_id = 2;
+  // Public ID of the change, as ListVaultAllowlistChanges returns it.
+  fixed64 change_id = 3;
+  // What happened to the change.
+  BrokerAllowlistEvent event = 4;
+  // What the change does.
+  BrokerAllowlistAction action = 5;
+  // Destination chain identifier of the address.
+  uint64 destination_chain_id = 6;
+  // The address, in canonical form.
+  string destination_address = 7;
+  // The requesting member's name for an added address; empty when none.
+  string label = 8;
+  // Public account ID of the member who requested the change.
+  fixed64 requested_by_account_id = 9;
+}
+
+// AdminKeyAction is what an admin API key changed.
+enum AdminKeyAction {
+  // Not set. Never returned.
+  ADMIN_KEY_ACTION_UNSPECIFIED = 0;
+  // Created an API key (CreateApiKey).
+  CREATE_API_KEY = 1;
+  // Updated an API key (UpdateApiKey).
+  UPDATE_API_KEY = 2;
+  // Revoked an API key (DeleteApiKey).
+  DELETE_API_KEY = 3;
+  // Attached or cleared an API key's policy (SetApiKeyPolicy).
+  SET_API_KEY_POLICY = 4;
+  // Attached or cleared a sub-account's policy (SetSubaccountPolicy).
+  SET_SUBACCOUNT_POLICY = 5;
+  // Updated a sub-account policy (UpdateSubaccountPolicy).
+  UPDATE_SUBACCOUNT_POLICY = 6;
+}
+
+// AdminKeyActionNotice is one change an admin API key of the main account
+// made. The account's activity shows the same change.
+message AdminKeyActionNotice {
+  // Opaque identifier of the admin API key that made the change, formatted
+  // as "ak_" followed by 32 lowercase hex characters.
+  string admin_key_id = 1;
+  // What the admin key changed.
+  AdminKeyAction action = 2;
+  // Opaque identifier of the API key changed; empty for a sub-account policy
+  // change.
+  string key_id = 3;
+  // Public ID of the sub-account the change applies to; 0 for the main
+  // account, or for an update of a sub-account policy, which applies to
+  // every sub-account it is attached to.
+  fixed64 subaccount_id = 4;
+  // Public ID of the policy attached or updated; 0 when the change cleared a
+  // policy or attached none.
+  fixed64 policy_id = 5;
+  // Source IP address of the admin key's request.
+  string source_ip = 6;
+  // When the change was made.
+  google.protobuf.Timestamp changed_at = 7;
+}
+
+// ListNotificationsRequest lists the caller's notifications.
+message ListNotificationsRequest {
+  // Return only notifications in these categories. Empty returns every
+  // category.
+  repeated NotificationCategory categories = 1 [(buf.validate.field).repeated = {
+    max_items: 8
+    unique: true
+    items: {
+      enum: {
+        defined_only: true
+        not_in: [0]
+      }
+    }
+  }];
+  // Return only read or only unread notifications. Unspecified returns both.
+  ReadState read_state = 2 [(buf.validate.field).enum.defined_only = true];
+  // Return only notifications created at or after this time. Omitted means
+  // no lower bound.
+  google.protobuf.Timestamp start_time = 3;
+  // Return only notifications created before this time. Omitted means no
+  // upper bound. Must be after start_time when both are set.
+  google.protobuf.Timestamp end_time = 4;
+  // Maximum number of notifications to return: default 25, max 100.
+  uint32 limit = 5 [(buf.validate.field).uint32.lte = 100];
+  // Opaque, keyset-backed and exclusive cursor from a previous response's
+  // next_page_token. It is bound to the caller, categories, read_state,
+  // start_time and end_time; reuse it only with the same values.
+  string page_token = 6 [(buf.validate.field).string.max_len = 256];
+}
+
+// ListNotificationsResponse returns one page of the caller's notifications.
+message ListNotificationsResponse {
+  // Notifications, newest first.
+  repeated Notification notifications = 1;
+  // Cursor for the next page. Empty when no more results exist.
+  string next_page_token = 2;
+}
+
+// GetNotificationRequest reads one notification of the caller.
+message GetNotificationRequest {
+  // Public notification ID.
+  fixed64 notification_id = 1 [(buf.validate.field).fixed64.gt = 0];
+}
+
+// GetNotificationResponse returns the notification.
+message GetNotificationResponse {
+  // The notification.
+  Notification notification = 1;
+}
+
+// GetNotificationCountsRequest counts the caller's notifications.
+message GetNotificationCountsRequest {}
+
+// TypeCount counts the caller's notifications of one type.
+message TypeCount {
+  // The type.
+  NotificationType type = 1;
+  // Category of the type.
+  NotificationCategory category = 2;
+  // Number of notifications of the type.
+  uint64 total = 3;
+  // Number of those the caller has not read.
+  uint64 unread = 4;
+}
+
+// GetNotificationCountsResponse returns exact counts of the caller's
+// notifications, as of one moment.
+message GetNotificationCountsResponse {
+  // Number of notifications.
+  uint64 total = 1;
+  // Number of notifications the caller has not read.
+  uint64 unread = 2;
+  // Counts of every type, in ascending enum order, including types with no
+  // notification.
+  repeated TypeCount types = 3;
+}
+
+// MarkNotificationsReadRequest marks notifications of the caller read.
+message MarkNotificationsReadRequest {
+  // Public notification IDs: one to 100, distinct.
+  repeated fixed64 notification_ids = 1 [(buf.validate.field).repeated = {
+    min_items: 1
+    max_items: 100
+    unique: true
+    items: {
+      fixed64: {gt: 0}
+    }
+  }];
+}
+
+// MarkNotificationsReadResponse reports what MarkNotificationsRead changed.
+message MarkNotificationsReadResponse {
+  // Number of notifications this call marked read. Notifications already
+  // read are not counted.
+  uint32 changed = 1;
+}
+
+// MarkNotificationsUnreadRequest marks notifications of the caller unread.
+message MarkNotificationsUnreadRequest {
+  // Public notification IDs: one to 100, distinct.
+  repeated fixed64 notification_ids = 1 [(buf.validate.field).repeated = {
+    min_items: 1
+    max_items: 100
+    unique: true
+    items: {
+      fixed64: {gt: 0}
+    }
+  }];
+}
+
+// MarkNotificationsUnreadResponse reports what MarkNotificationsUnread
+// changed.
+message MarkNotificationsUnreadResponse {
+  // Number of notifications this call marked unread. Notifications already
+  // unread are not counted.
+  uint32 changed = 1;
+}
+
+// MarkAllNotificationsReadRequest marks every unread notification of the
+// caller read, within the given categories.
+message MarkAllNotificationsReadRequest {
+  // Mark only notifications in these categories. Empty marks every category.
+  repeated NotificationCategory categories = 1 [(buf.validate.field).repeated = {
+    max_items: 8
+    unique: true
+    items: {
+      enum: {
+        defined_only: true
+        not_in: [0]
+      }
+    }
+  }];
+  // Mark only this notification and older ones: pass the newest notification
+  // the caller has shown, so one that arrives later stays unread. Zero marks
+  // every notification that exists when the call is processed.
+  fixed64 through_notification_id = 2;
+}
+
+// MarkAllNotificationsReadResponse reports what MarkAllNotificationsRead
+// changed.
+message MarkAllNotificationsReadResponse {
+  // Number of notifications this call marked read.
+  uint64 changed = 1;
+}
+
+// NotificationService serves the caller's notification center: the
+// notifications of the caller's main account. ListNotifications,
+// GetNotification and GetNotificationCounts also take an API key of the main
+// account whose policy grants READ_NOTIFICATIONS; a key scoped to a
+// sub-account is refused with PERMISSION_DENIED (AUTH_API_KEY_ACCESS_DENIED),
+// since notifications belong to the main account. Marking notifications read
+// or unread takes a session token only.
+service NotificationService {
+  option (polyester.api.docs_group) = "account";
+
+  // ListNotifications lists the caller's notifications, newest first.
+  rpc ListNotifications(ListNotificationsRequest) returns (ListNotificationsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.authentication_methods) = API_KEY;
+    option (gnostic.openapi.v3.operation) = {
+      summary: "List Notifications"
+      description: "List the caller's notifications, newest first. An API key needs READ_NOTIFICATIONS and must be scoped to the main account."
+      tags: "Notification Service"
+    };
+  }
+
+  // GetNotification reads one notification of the caller.
+  rpc GetNotification(GetNotificationRequest) returns (GetNotificationResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.authentication_methods) = API_KEY;
+    option (gnostic.openapi.v3.operation) = {
+      summary: "Get Notification"
+      description: "Read one notification of the caller. An API key needs READ_NOTIFICATIONS and must be scoped to the main account."
+      tags: "Notification Service"
+    };
+  }
+
+  // GetNotificationCounts counts the caller's notifications and unread
+  // notifications, by type.
+  rpc GetNotificationCounts(GetNotificationCountsRequest) returns (GetNotificationCountsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.authentication_methods) = API_KEY;
+    option (gnostic.openapi.v3.operation) = {
+      summary: "Get Notification Counts"
+      description: "Count the caller's notifications and unread notifications, by type. An API key needs READ_NOTIFICATIONS and must be scoped to the main account."
+      tags: "Notification Service"
+    };
+  }
+
+  // MarkNotificationsRead marks notifications of the caller read. Either
+  // every ID is the caller's and each is marked, or nothing changes and the
+  // call fails with NOTIFICATION_NOT_FOUND.
+  rpc MarkNotificationsRead(MarkNotificationsReadRequest) returns (MarkNotificationsReadResponse) {
+    option idempotency_level = IDEMPOTENT;
+    option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (gnostic.openapi.v3.operation) = {
+      summary: "Mark Notifications Read"
+      description: "Mark notifications of the caller read."
+      tags: "Notification Service"
+    };
+  }
+
+  // MarkNotificationsUnread marks notifications of the caller unread. Either
+  // every ID is the caller's and each is marked, or nothing changes and the
+  // call fails with NOTIFICATION_NOT_FOUND.
+  rpc MarkNotificationsUnread(MarkNotificationsUnreadRequest) returns (MarkNotificationsUnreadResponse) {
+    option idempotency_level = IDEMPOTENT;
+    option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (gnostic.openapi.v3.operation) = {
+      summary: "Mark Notifications Unread"
+      description: "Mark notifications of the caller unread."
+      tags: "Notification Service"
+    };
+  }
+
+  // MarkAllNotificationsRead marks every unread notification of the caller
+  // read, within the given categories and up to the given notification.
+  rpc MarkAllNotificationsRead(MarkAllNotificationsReadRequest) returns (MarkAllNotificationsReadResponse) {
+    option idempotency_level = IDEMPOTENT;
+    option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (gnostic.openapi.v3.operation) = {
+      summary: "Mark All Notifications Read"
+      description: "Mark every unread notification of the caller read."
+      tags: "Notification Service"
+    };
+  }
+}
+
+// TelegramLinkNotice is a Telegram account linked to the caller's account, as
+// the link was confirmed.
+message TelegramLinkNotice {
+  // When the caller confirmed the link.
+  google.protobuf.Timestamp linked_at = 1;
+}

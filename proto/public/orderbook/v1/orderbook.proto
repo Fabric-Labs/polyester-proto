@@ -6,6 +6,7 @@ import "buf/validate/validate.proto";
 import "gnostic/openapi/v3/annotations.proto";
 import "google/protobuf/timestamp.proto";
 import "polyester/api/options.proto";
+import "polyester/type/v1/depth_tier.proto";
 
 option go_package = "github.com/Fabric-Labs/polyester-sdk-go/gen/orderbook/v1;orderbookv1";
 // Document-level OpenAPI metadata for Orderbook API
@@ -18,37 +19,15 @@ option (gnostic.openapi.v3.document) = {
   ]
 };
 
-// Depth specifies the number of price levels per side.
-enum Depth {
-  // Default depth (50 levels per side).
-  DEPTH_UNSPECIFIED = 0;
-  // 1 level per side (top of book / best bid-ask).
-  DEPTH_1 = 1;
-  // 5 levels per side.
-  DEPTH_5 = 2;
-  // 10 levels per side.
-  DEPTH_10 = 3;
-  // 20 levels per side.
-  DEPTH_20 = 4;
-  // 50 levels per side.
-  DEPTH_50 = 5;
-  // 100 levels per side.
-  DEPTH_100 = 6;
-  // 200 levels per side.
-  DEPTH_200 = 7;
-  // 500 levels per side.
-  DEPTH_500 = 8;
-  // 1000 levels per side.
-  DEPTH_1000 = 9;
-}
-
 // GetOrderBookRequest describes a ConnectRPC snapshot request.
 message GetOrderBookRequest {
   // Stable numeric pair ID from GetSpotConfig.
   uint32 symbol_id = 1 [(buf.validate.field).uint32.gt = 0];
 
-  // Requested depth per side (number of price levels). Default is 50.
-  Depth depth = 2 [(buf.validate.field).enum.defined_only = true];
+  // Price levels per side. Every tier is served; DEPTH_UNSPECIFIED selects
+  // DEPTH_50. To follow the book in real time, subscribe to the order book
+  // stream at a streamed tier, then fetch this snapshot at exactly that tier.
+  polyester.type.v1.DepthTier depth = 2 [(buf.validate.field).enum.defined_only = true];
 }
 
 // PriceLevel uses scaled integers for the binary (protobuf) API (low-latency).
@@ -68,7 +47,8 @@ message PriceLevel {
 message GetOrderBookResponse {
   // Numeric symbol identifier (client resolves to symbol string).
   uint32 symbol_id = 1;
-  // Monotonic book sequence for this symbol.
+  // Book sequence of this snapshot within book_epoch. Monotonic within one
+  // epoch; compare it only with sequences of the same epoch.
   uint64 book_seq = 2;
   // Best bid first; descending price. When available is true, empty means no
   // current liquidity; when it is false, always empty.
@@ -83,29 +63,46 @@ message GetOrderBookResponse {
   // was invalidated: its levels are unknown, not empty, and the response
   // carries none. Request the snapshot again later.
   bool available = 6;
+  // Epoch of book_seq. Order snapshots by (book_epoch, book_seq): a higher
+  // epoch is newer whatever its book_seq, and a new epoch may restart
+  // book_seq. Discard a snapshot whose epoch is older than the newest one
+  // seen for the symbol. 0 while available is false.
+  uint64 book_epoch = 7;
+  // Tier this snapshot was served at: the request's depth, or DEPTH_50 when
+  // the request left it unset. Set in every response, available or not.
+  polyester.type.v1.DepthTier depth = 9;
 }
 
-// OrderBookDelta is an incremental update to the orderbook state.
-// Uses scaled integers (binary protobuf) for realtime streaming performance.
+// OrderBookDelta is an incremental update to the orderbook state of one depth
+// tier: the difference between two published views of the tier's top levels
+// per side. Uses scaled integers (binary protobuf) for realtime streaming
+// performance.
 //
 // Semantics:
 // - For each side, each [price_ticks] entry is a SET at that price:
 //   - qty_scaled > 0 => set/replace that level quantity
-//   - qty_scaled == 0 => delete that level
+//   - qty_scaled == 0 => remove that level from the tier's view
 // - reset=true indicates the book should be cleared before applying any levels.
+//   A reset carrying the full view is sent periodically, currently about every
+//   30 seconds, and after a sequence gap.
 //
-// Clients are expected to initialize from GetOrderBook (snapshot) and then
-// apply deltas in order. If a gap is detected, clients should refetch a
-// snapshot.
+// To start, subscribe at a streamed tier, then fetch GetOrderBook at exactly
+// that tier. Drop
+// deltas whose book_seq_end is at most the snapshot's book_seq, and apply the
+// first delta only when its book_seq_start equals that book_seq; then apply
+// each delta only when its book_seq_start equals the previous book_seq_end.
+// Otherwise, or after a gap, wait for the next reset.
 message OrderBookDelta {
   // Numeric symbol identifier.
   uint32 symbol_id = 1;
 
-  // Monotonic book sequence range covered by this update.
-  // When reset=true, book_seq_start may be 0.
+  // Book sequence of the view this update applies to: the previous update's
+  // book_seq_end. Apply it only to a book at exactly this sequence. 0 when
+  // reset=true.
   uint64 book_seq_start = 2;
-  // Monotonic book sequence at the end of this update's range. Consumers can
-  // retain it as the last applied sequence and ignore updates that do not advance it.
+  // Book sequence of the view after this update. It can advance without any
+  // change to the book. Consumers can retain it as the last applied sequence
+  // and ignore updates that do not advance it.
   uint64 book_seq_end = 3;
 
   // Bid-side updates (SET semantics at price_ticks).
@@ -125,14 +122,16 @@ service OrderbookService {
   option (polyester.api.docs_group) = "marketdata";
 
   // Retrieve a spot order book depth snapshot for a symbol.
-  // Supports selectable depth per side and returns best bid/ask levels.
+  // Supports a selectable depth tier per side, up to 5000 levels, and returns
+  // best bid/ask levels.
   rpc GetOrderBook(GetOrderBookRequest) returns (GetOrderBookResponse) {
     option (polyester.api.public) = true;
     option (gnostic.openapi.v3.operation) = {
       summary: "Get Order Book"
       description:
         "Retrieve a spot order book depth snapshot for a symbol. "
-        "Supports selectable depth per side and returns best bid/ask levels."
+        "Supports a selectable depth tier per side, up to 5000 levels, and "
+        "returns best bid/ask levels."
       tags: "Orderbook Service"
     };
   }

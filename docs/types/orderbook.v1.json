@@ -1,60 +1,6 @@
 {
   "types": [
     {
-      "name": "orderbook.v1.Depth",
-      "kind": "enum",
-      "doc": "Depth specifies the number of price levels per side.",
-      "enum": {
-        "values": [
-          {
-            "name": "DEPTH_1",
-            "number": 1,
-            "doc": "1 level per side (top of book / best bid-ask)."
-          },
-          {
-            "name": "DEPTH_5",
-            "number": 2,
-            "doc": "5 levels per side."
-          },
-          {
-            "name": "DEPTH_10",
-            "number": 3,
-            "doc": "10 levels per side."
-          },
-          {
-            "name": "DEPTH_20",
-            "number": 4,
-            "doc": "20 levels per side."
-          },
-          {
-            "name": "DEPTH_50",
-            "number": 5,
-            "doc": "50 levels per side."
-          },
-          {
-            "name": "DEPTH_100",
-            "number": 6,
-            "doc": "100 levels per side."
-          },
-          {
-            "name": "DEPTH_200",
-            "number": 7,
-            "doc": "200 levels per side."
-          },
-          {
-            "name": "DEPTH_500",
-            "number": 8,
-            "doc": "500 levels per side."
-          },
-          {
-            "name": "DEPTH_1000",
-            "number": 9,
-            "doc": "1000 levels per side."
-          }
-        ]
-      }
-    },
-    {
       "name": "orderbook.v1.GetOrderBookRequest",
       "kind": "message",
       "doc": "GetOrderBookRequest describes a ConnectRPC snapshot request.",
@@ -78,8 +24,8 @@
             "name": "depth",
             "jsonName": "depth",
             "number": 2,
-            "doc": "Requested depth per side (number of price levels). Default is 50.",
-            "protoRef": "orderbook.v1.Depth",
+            "doc": "Price levels per side. Every tier is served; DEPTH_UNSPECIFIED selects\n DEPTH_50. To follow the book in real time, subscribe to the order book\n stream at a streamed tier, then fetch this snapshot at exactly that tier.",
+            "protoRef": "polyester.type.v1.DepthTier",
             "validate": {
               "enum": {
                 "definedOnly": true
@@ -108,7 +54,7 @@
             "name": "book_seq",
             "jsonName": "bookSeq",
             "number": 2,
-            "doc": "Monotonic book sequence for this symbol.",
+            "doc": "Book sequence of this snapshot within book_epoch. Monotonic within one\n epoch; compare it only with sequences of the same epoch.",
             "protoScalar": "uint64",
             "jsonType": "string",
             "format": "uint64"
@@ -145,6 +91,22 @@
             "doc": "True when the book is current: bids and asks are its levels, and empty\n sides mean no liquidity. False while the book is being built or after it\n was invalidated: its levels are unknown, not empty, and the response\n carries none. Request the snapshot again later.",
             "protoScalar": "bool",
             "jsonType": "boolean"
+          },
+          {
+            "name": "book_epoch",
+            "jsonName": "bookEpoch",
+            "number": 7,
+            "doc": "Epoch of book_seq. Order snapshots by (book_epoch, book_seq): a higher\n epoch is newer whatever its book_seq, and a new epoch may restart\n book_seq. Discard a snapshot whose epoch is older than the newest one\n seen for the symbol. 0 while available is false.",
+            "protoScalar": "uint64",
+            "jsonType": "string",
+            "format": "uint64"
+          },
+          {
+            "name": "depth",
+            "jsonName": "depth",
+            "number": 9,
+            "doc": "Tier this snapshot was served at: the request's depth, or DEPTH_50 when\n the request left it unset. Set in every response, available or not.",
+            "protoRef": "polyester.type.v1.DepthTier"
           }
         ]
       }
@@ -152,7 +114,7 @@
     {
       "name": "orderbook.v1.OrderBookDelta",
       "kind": "message",
-      "doc": "OrderBookDelta is an incremental update to the orderbook state.\n Uses scaled integers (binary protobuf) for realtime streaming performance.\n\n Semantics:\n - For each side, each [price_ticks] entry is a SET at that price:\n   - qty_scaled \u003e 0 =\u003e set/replace that level quantity\n   - qty_scaled == 0 =\u003e delete that level\n - reset=true indicates the book should be cleared before applying any levels.\n\n Clients are expected to initialize from GetOrderBook (snapshot) and then\n apply deltas in order. If a gap is detected, clients should refetch a\n snapshot.",
+      "doc": "OrderBookDelta is an incremental update to the orderbook state of one depth\n tier: the difference between two published views of the tier's top levels\n per side. Uses scaled integers (binary protobuf) for realtime streaming\n performance.\n\n Semantics:\n - For each side, each [price_ticks] entry is a SET at that price:\n   - qty_scaled \u003e 0 =\u003e set/replace that level quantity\n   - qty_scaled == 0 =\u003e remove that level from the tier's view\n - reset=true indicates the book should be cleared before applying any levels.\n   A reset carrying the full view is sent periodically, currently about every\n   30 seconds, and after a sequence gap.\n\n To start, subscribe at a streamed tier, then fetch GetOrderBook at exactly\n that tier. Drop\n deltas whose book_seq_end is at most the snapshot's book_seq, and apply the\n first delta only when its book_seq_start equals that book_seq; then apply\n each delta only when its book_seq_start equals the previous book_seq_end.\n Otherwise, or after a gap, wait for the next reset.",
       "message": {
         "fields": [
           {
@@ -168,7 +130,7 @@
             "name": "book_seq_start",
             "jsonName": "bookSeqStart",
             "number": 2,
-            "doc": "Monotonic book sequence range covered by this update.\n When reset=true, book_seq_start may be 0.",
+            "doc": "Book sequence of the view this update applies to: the previous update's\n book_seq_end. Apply it only to a book at exactly this sequence. 0 when\n reset=true.",
             "protoScalar": "uint64",
             "jsonType": "string",
             "format": "uint64"
@@ -177,7 +139,7 @@
             "name": "book_seq_end",
             "jsonName": "bookSeqEnd",
             "number": 3,
-            "doc": "Monotonic book sequence at the end of this update's range. Consumers can\n retain it as the last applied sequence and ignore updates that do not advance it.",
+            "doc": "Book sequence of the view after this update. It can advance without any\n change to the book. Consumers can retain it as the last applied sequence\n and ignore updates that do not advance it.",
             "protoScalar": "uint64",
             "jsonType": "string",
             "format": "uint64"

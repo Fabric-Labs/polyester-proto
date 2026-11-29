@@ -144,10 +144,10 @@ message QuickSwapTerms {
   // this network.
   uint32 destination_zipped_asset_id = 2 [(buf.validate.field).uint32.gt = 0];
   // Side of the swap that amount denominates.
-  QuoteBasis basis = 3 [(buf.validate.field).enum = {
-    defined_only: true
-    not_in: [0]
-  }];
+  QuoteBasis basis = 3 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).enum.defined_only = true
+  ];
   // Positive amount in the token units of the route selected by basis: source
   // route for SOURCE_AMOUNT, destination route for DESTINATION_AMOUNT.
   TokenAmount amount = 4 [
@@ -169,9 +169,11 @@ message QuickSwapTerms {
 enum FeeKind {
   // No kind; never returned.
   FEE_UNSPECIFIED = 0;
-  // Service fee of one trading leg: the leg's pair fee in basis points of
-  // what the leg receives. A two-leg route has one per leg. On a bridge, the
-  // one bridge fee in basis points of the credited amount, charged at payout.
+  // Service fee of one trading leg, credited to Polyester, in basis points
+  // of what the leg receives: the leg's pair fee, capped by any fee ceiling
+  // agreed with the broker. A two-leg route has one per leg. On a bridge,
+  // the one bridge fee, capped the same way, in basis points of the credited
+  // amount, charged at payout.
   SERVICE = 1;
   // Broker fee of one trading leg, the request's broker_bps of what the leg
   // receives, credited to the broker's default vault. A two-leg route has one
@@ -183,7 +185,7 @@ enum FeeKind {
   AFFILIATE = 3;
   // Network fee withheld from the deposit before it is credited. A quote
   // shows an estimate; the fee withheld is the network's fee when the
-  // deposit arrives.
+  // deposit arrives; Deposit.network_fee reports the fee recorded.
   DEPOSIT_NETWORK = 4;
   // Estimated network fee for a withdrawal. The actual fee is charged at
   // withdrawal time and reported on the withdrawal.
@@ -195,6 +197,13 @@ enum FeeKind {
   // appears with AFFILIATE fees. On a bridge one, on the credited amount,
   // charged at payout.
   REFERRAL = 6;
+  // Estimated network fee withheld from a RETURN of untraded source funds
+  // on the source route. Contingent: charged only if funds are returned.
+  RETURN_NETWORK = 7;
+  // Estimated network fee withheld from a REFUND of unconverted intermediate
+  // asset on the refund route (refund_zipped_asset_id). Contingent: charged
+  // only if intermediate funds are refunded.
+  REFUND_NETWORK = 8;
 }
 
 // QuoteFee is one fee component of a quote. Trading fees (SERVICE, BROKER,
@@ -217,10 +226,13 @@ message QuoteFee {
   // trading fee of the first leg of a two-leg route, which is charged in the
   // intermediate asset (intermediate_asset_id).
   uint32 zipped_asset_id = 2;
-  // Fee in zipped_asset_id's token units; for a fee charged in the
-  // intermediate asset, in the intermediate asset at its trading precision
-  // (amount.decimals). An estimate for deposit_amount at the quoted prices,
-  // with trading fees rounded up; the fee charged can be higher or lower.
+  // Fee in zipped_asset_id's token units; for a trading fee of the first leg
+  // of a two-leg route, in the intermediate asset at its trading precision
+  // (amount.decimals). A REFUND_NETWORK fee, though paid in the intermediate
+  // asset, is in the refund route's token units and precision (0.72 USDT on
+  // a 6-decimal route is 720000 with decimals 6). An estimate for
+  // deposit_amount at the quoted prices, with trading fees rounded up; the
+  // fee charged can be higher or lower.
   TokenAmount amount = 3;
   // Rate of a trading fee in basis points of what the leg receives; zero for
   // a network fee. The rate, not amount, is what is charged: bps of what the
@@ -292,13 +304,23 @@ message QuickSwapQuote {
   // quote.
   string min_rate = 4;
   // Published minimum deposit, in source token units, compared with the
-  // deposit before its network fee. A smaller deposit is returned to
-  // return_address (DEPOSIT_BELOW_MINIMUM). It is never below the source
-  // network's minimum
-  // (AssetChainVariant.deposit_min_amount in the config), and differs from
+  // deposit before its network fee. Send at least this amount. It is never
+  // below the source network's minimum deposit
+  // (AssetChainVariant.deposit_min_amount in the config, for
+  // DepositInstructions.zipped_asset_id). A smaller deposit is returned to
+  // return_address (DEPOSIT_BELOW_MINIMUM) only if it reaches the source
+  // network's minimum deposit; a deposit below that minimum is not detected,
+  // recorded or returned, and is lost. For a bridge, min_deposit_amount
+  // often equals the source network's minimum deposit; when they are equal,
+  // any smaller deposit is lost. It differs from
   // ErrorDetail.min_deposit_amount, the smallest deposit that currently
   // quotes. For a TWAP it is the slice count times the smallest deposit one
-  // slice takes, and at least a market execution's minimum.
+  // slice takes, and at least a market execution's minimum. The deposit
+  // network fee is charged on the actual deposit and can exceed the quoted
+  // one: a bridge deposit of at least this amount whose credit after that
+  // fee is below one base unit of the destination token is also not
+  // executed (DEPOSIT_BELOW_MINIMUM, see that reason for how its return
+  // ends).
   TokenAmount min_deposit_amount = 5;
   // Largest deposit that is eligible to execute, in source token units,
   // compared with the deposit before its network fee. Fixed when the
@@ -317,8 +339,9 @@ message QuickSwapQuote {
   // route order (a bridge has one set, charged at payout), then network fees.
   // Affiliates are in ascending account_id order. Zero fees are omitted. The fees charged
   // are each rate applied to the actual execution and can differ from these
-  // amounts; QuickSwap.charged_fees reports the broker and affiliate fees as
-  // charged.
+  // amounts; QuickSwap.charged_fees reports the service, broker, affiliate
+  // and referral fees as charged, and Deposit.network_fee and
+  // Withdrawal.network_fee the network fees.
   repeated QuoteFee fees = 8;
   // When the quote was priced.
   google.protobuf.Timestamp quoted_at = 9;
@@ -332,14 +355,23 @@ message QuickSwapQuote {
   // referral_code. A QuickSwap's quote keeps the referral fixed at creation:
   // later changes to the referral program or partner never change it.
   ReferralPricing referral = 11;
+  // Estimated network fees charged only if funds are not delivered:
+  // RETURN_NETWORK, then REFUND_NETWORK when the refund route is known. Not
+  // part of fees or expected_amount_out. A partly traded two-leg QuickSwap can
+  // be charged both. The fee withheld is the network's fee at payout time.
+  // Unlike fees, an entry is never omitted: a known fee of zero is listed
+  // with amount "0".
+  repeated QuoteFee contingent_fees = 12;
 }
 
-// Screening is the risk screening of a QuickSwap. Deposits are screened on
-// arrival; the outcome shows in the status, its reason and each deposit's
-// disposition and reason.
+// Screening is the risk screening of a QuickSwap. A source wallet supplied
+// in the request is screened before the deposit address is issued: a
+// rejected wallet makes the QuickSwap REJECTED with
+// SOURCE_WALLET_SCREENING_FAILED.
+// Every deposit is still screened on arrival, whoever sent it; that outcome
+// shows in the status, its reason and each deposit's disposition and reason.
 message Screening {
   // Source wallet supplied in the request; empty when none was supplied.
-  // Recorded and shown; not used to accept or reject a deposit.
   string source_wallet = 2;
 }
 
@@ -375,14 +407,20 @@ message DepositInstructions {
   // days after issued_at). A deposit can execute only if Polyester detects it
   // before this time; detection time counts, not block time, and
   // confirmations may finish later. A deposit detected at or after this time
-  // never executes. A deposit observed on a retired address is
-  // MANUAL_RECOVERY and is not returned automatically; other late deposits
-  // are RETURN_ONLY. For an unfunded address, address_retires_at equals this
-  // time, so there is no separate scheduled return period. Send deposits well
-  // before this time. Never changes.
+  // never executes; it is RETURN_ONLY, and so is a deposit observed after
+  // the address retired. For an unfunded address, address_retires_at equals
+  // this time, so there is no separate scheduled return period. Send
+  // deposits well before this time. Never changes.
   google.protobuf.Timestamp funding_expires_at = 5;
-  // After this time the deposit address is retired and funds sent to it may
-  // not be recoverable. For an unfunded address it equals funding_expires_at.
+  // After this time the deposit address is retired, and a deposit sent to
+  // it later never executes. One that Polyester records on this QuickSwap
+  // is listed in deposits as RETURN_ONLY (DEPOSIT_ADDRESS_RETIRED): it is
+  // returned to return_address when it can be, and its direct_return
+  // reports whether it was. One the network refuses before Polyester
+  // records it is not listed in deposits, and nothing on any QuickSwap
+  // reports it or its return; report its transaction to Polyester broker
+  // support with the swap_id. For an unfunded address it equals
+  // funding_expires_at.
   // After a deposit is accepted it is provisional, a lower bound, until
   // Polyester releases the deposit address, which can be shortly after the
   // QuickSwap becomes terminal; from then on it is at least 7 days after all
@@ -391,13 +429,14 @@ message DepositInstructions {
   google.protobuf.Timestamp address_retires_at = 6;
   // Current lifecycle state of the address.
   DepositAddressState address_state = 7;
-  // Recommended gas limit, in gas units, for native-coin deposits on EVM
-  // networks: 250000. Polyester does not enforce this limit. On some networks,
-  // depositing to an address that has never received funds requires far more
-  // than 21000 gas. If the limit is too low, the transaction fails on chain
-  // without depositing funds, and the network fee is still charged. Use at
-  // least the recommended limit. Unused gas is not charged. Zero for token
-  // deposits and non-EVM networks.
+  // Recommended gas limit, in gas units, for a native-coin deposit on EVM
+  // networks to succeed reliably: 250000. Polyester does not enforce it; the
+  // sender's wallet or exchange sets the gas limit. A gas estimate from the
+  // network of at least 50000 also works, but confirms more slowly. The gas
+  // a plain transfer needs differs by network: several layer-2 networks and
+  // EVM forks do not use 21000. If the limit is too low, the transfer fails
+  // on chain without depositing, and the network fee is still charged. Zero
+  // for token deposits and non-EVM networks.
   uint64 min_native_gas_limit = 8;
 }
 
@@ -413,21 +452,21 @@ enum DepositDisposition {
   ELIGIBLE = 2;
   // Not accepted: it is returned to return_address and never executes. A
   // deposit found ineligible after it was credited, such as a late deposit
-  // (LATE_DEPOSIT), one below min_deposit_amount (DEPOSIT_BELOW_MINIMUM) or
-  // above max_deposit_amount (DEPOSIT_ABOVE_MAXIMUM), or one of the wrong
+  // (LATE_DEPOSIT), one below min_deposit_amount but at least the source
+  // network's minimum deposit (DEPOSIT_BELOW_MINIMUM) or above
+  // max_deposit_amount (DEPOSIT_ABOVE_MAXIMUM), or one of the wrong
   // asset or network (WRONG_ASSET), keeps credited_at and is returned from its
-  // credit.
+  // credit. One never credited, such as one that reached the address after
+  // its one eligible deposit (DEPOSIT_ADDRESS_ALREADY_USED) or after it
+  // retired (DEPOSIT_ADDRESS_RETIRED), is returned directly, and
+  // direct_return reports that return; RETURN_ONLY alone does not confirm
+  // that the return completed.
   RETURN_ONLY = 3;
   // Held for review; it neither executes nor returns until released. A
   // deposit blocked by its risk screen (SOURCE_SCREENING_BLOCKED) keeps this
   // disposition after Zipper's compliance team transferred its funds out
   // (QuickSwap CLOSED).
   ON_HOLD = 4;
-  // Observed on an address that was already retired (DEPOSIT_ADDRESS_RETIRED).
-  // It never executes and is not returned automatically. It is handled only
-  // through support-assisted recovery, and it is potentially unrecoverable.
-  // The broker contacts Polyester broker support with the swap_id.
-  MANUAL_RECOVERY = 5;
 }
 
 // QuickSwapReason explains a notable status or deposit disposition.
@@ -456,8 +495,15 @@ enum QuickSwapReason {
   LATE_DEPOSIT = 9;
   // The deposit is below the published min_deposit_amount, or its credit after
   // the deposit network fee is below the smallest order the route's market
-  // accepts. It is not executed: it is returned to return_address, and the
-  // QuickSwap shows RETURNING and RETURNED with this reason. A deposit that
+  // accepts or, for a bridge, below one base unit of the destination token.
+  // It is not executed: it is returned to return_address, and the
+  // QuickSwap shows RETURNING and RETURNED with this reason. When that
+  // return is below the withdrawal minimum of its asset and network, no
+  // withdrawal is made: the QuickSwap ends RETURNED with
+  // REFUND_BELOW_MINIMUM, its return withdrawal NOT_SENT, and the deposit
+  // keeps this reason. Only a deposit that reaches the source network's
+  // minimum deposit (AssetChainVariant.deposit_min_amount) is returned; one
+  // below it is not detected and never appears on the QuickSwap. A deposit that
   // cannot be returned on the network it was received on is held (HELD with
   // this reason); the broker contacts Polyester broker support with the
   // swap_id.
@@ -504,8 +550,8 @@ enum QuickSwapReason {
   // returned to return_address and never executes.
   DEPOSIT_ADDRESS_ALREADY_USED = 23;
   // The address was retired when this deposit was observed. The deposit is
-  // MANUAL_RECOVERY: it never executes, is not returned automatically, and is
-  // potentially unrecoverable.
+  // RETURN_ONLY: it never executes and is returned directly to
+  // return_address when it can be; direct_return reports the return.
   DEPOSIT_ADDRESS_RETIRED = 24;
   // The address had not been issued when this deposit was observed; it never executes.
   DEPOSIT_ADDRESS_NOT_ISSUED = 25;
@@ -520,11 +566,33 @@ enum QuickSwapReason {
   // the deposit is returned to return_address, and the QuickSwap shows
   // RETURNING and RETURNED with this reason.
   MARKET_CLOSED = 27;
+  // The source wallet supplied in the request failed risk screening. The
+  // QuickSwap is REJECTED: it never gets a deposit address, and nothing can
+  // be deposited to it.
+  SOURCE_WALLET_SCREENING_FAILED = 28;
+  // Available liquidity did not fill an order at its protected price; untraded
+  // input or intermediate funds are returned or refunded. Shown on the payout
+  // statuses that follow, including COMPLETED when a partly traded swap
+  // refunded the rest. A trade failure reason (this one or ORDER_REJECTED)
+  // is used only when the execution ended without another reason, such as
+  // EXECUTION_DEADLINE_REACHED or PROTECTION_NOT_MET; it is then the first
+  // slice in schedule order whose reason or carry_reason is
+  // INSUFFICIENT_LIQUIDITY or ORDER_REJECTED, the reason before the
+  // carry_reason within a slice.
+  INSUFFICIENT_LIQUIDITY = 29;
+  // An order was refused; untraded input or intermediate funds are returned
+  // or refunded. Shown on the payout statuses that follow, chosen as for
+  // INSUFFICIENT_LIQUIDITY.
+  ORDER_REJECTED = 30;
 }
 
 // Deposit is one deposit detected on the QuickSwap's deposit address.
 message Deposit {
-  // Zero-based position in detection order; stable for the QuickSwap's life.
+  // Zero-based position in deposits, which lists deposits oldest first. Not
+  // stable: a deposit detected earlier can appear later, for example a
+  // dropped or replaced deposit that confirms after all, and then shifts the
+  // index of every deposit after it. Identify a deposit by tx_hash with
+  // tx_occurrence_index, not by index.
   uint32 index = 1;
   // Source-network transaction identifier in the network's native text form.
   string tx_hash = 2;
@@ -539,9 +607,9 @@ message Deposit {
   TokenAmount amount = 5;
   // What this deposit may do.
   DepositDisposition disposition = 8;
-  // Why the disposition is RETURN_ONLY, ON_HOLD or MANUAL_RECOVERY;
-  // REASON_UNSPECIFIED otherwise, and for a deposit ON_HOLD for review
-  // without a more specific reason.
+  // Why the disposition is RETURN_ONLY or ON_HOLD; REASON_UNSPECIFIED
+  // otherwise, and for a deposit ON_HOLD for review without a more specific
+  // reason.
   QuickSwapReason reason = 9;
   // Current source-network confirmations; zero until the source network
   // reports any. Never decreases.
@@ -560,6 +628,49 @@ message Deposit {
   // GET /v1/chain/flows/{flow_id}; empty until the flow exists. Lifecycle flow
   // amounts are 18-decimal unified units (amount_e18), not token base units.
   string flow_id = 14;
+  // Direct return to return_address of a deposit that was never credited: a
+  // RETURN_ONLY deposit that reached the address after its one eligible
+  // deposit, after its funding window or after the address retired. Unset
+  // until a direct return is recorded, and on every other deposit, which is
+  // returned through withdrawals.
+  DepositReturn direct_return = 15;
+  // Deposit network fee that Zipper withheld from this deposit when it
+  // took the deposit in, in zipped_asset_id's token units; zero when it
+  // charged none. Unset until Zipper has taken the deposit in, and on a
+  // deposit it never takes in: a deposit returned or transferred out
+  // without being credited, whose deductions are not reported.
+  TokenAmount network_fee = 16;
+}
+
+// DepositReturnState is the progress of a deposit's direct return.
+enum DepositReturnState {
+  // No state; never returned.
+  RETURN_UNSPECIFIED = 0;
+  // The return is queued or being sent. Its transaction may still be
+  // replaced, so none is reported yet.
+  RETURN_PENDING = 1;
+  // The return reached return_address and is final on its network; tx_hash
+  // is its transaction. Terminal: the return never changes state again.
+  RETURN_COMPLETED = 2;
+  // The return is held and is not sent automatically: it was not possible
+  // (for example no return address, or the funds are no longer at the
+  // deposit address), awaits review, or was settled with support's help.
+  // Review can release it, and it then becomes RETURN_PENDING. The broker
+  // contacts Polyester broker support with the swap_id.
+  RETURN_HELD = 3;
+}
+
+// DepositReturn is a deposit's direct return to return_address. It pays the
+// return address only, never the deposit's sender, in the asset and on the
+// network the deposit was received in.
+message DepositReturn {
+  // Return progress. Accept state values added later.
+  DepositReturnState state = 1;
+  // Return transaction on the deposit's network, in the network's native
+  // text form; set only once RETURN_COMPLETED, and then never changes.
+  string tx_hash = 2;
+  // When the return last changed state.
+  google.protobuf.Timestamp updated_at = 3;
 }
 
 // ExecutionProgress is the trading progress of a QuickSwap.
@@ -585,15 +696,138 @@ message ExecutionProgress {
   // has its slice count, duration_ms over slice_interval_ms rounded up. Zero
   // until then, and for a bridge, which trades nothing.
   uint32 total_slices = 6;
-  // When execution started.
+  // When the first slice was submitted for execution. Unset while all slices
+  // remain unsent, including an execution refused during planning. Planned
+  // slice times and the execution deadline do not imply a slice was sent.
   google.protobuf.Timestamp started_at = 7;
-  // Execution deadline: started_at plus the TWAP duration, or plus the market
-  // execution window. Funds not converted by then are refunded or returned.
+  // Execution deadline frozen during planning: the planned start plus the TWAP
+  // duration or market execution window. A later first submission does not move
+  // this deadline. Funds not converted by then are refunded or returned.
   // Independent of the quote validity and the funding window. Unset until
   // the execution is planned, and for a bridge, which trades nothing.
   google.protobuf.Timestamp deadline = 8;
   // When execution finished; unset while executing.
   google.protobuf.Timestamp finished_at = 9;
+  // Planned slices in increasing index order, at most 50. Includes future and
+  // active slices. Empty for a bridge, or when slices_unavailable_reason is set.
+  // When available and not truncated, input_traded and
+  // output_received sum to executed_input and output_amount respectively;
+  // completed entries count to completed_slices and the list has total_slices
+  // entries. Amounts are rounded cumulatively in index order.
+  repeated ExecutionSlice slices = 10;
+  // True when more than 50 slices exist; only the first 50 are listed.
+  // Totals and completed_slices still cover the entire execution.
+  bool slices_truncated = 11;
+  // Why slice history is unavailable. When set, slices is empty and
+  // slices_truncated is false. Counts, execution status and withdrawals
+  // remain available, and so do the aggregate amounts, except that with
+  // PRECISION_UNAVAILABLE an amount in a token whose precision is
+  // unavailable is unset. Unspecified when history is available.
+  SlicesUnavailableReason slices_unavailable_reason = 12;
+
+  // SlicesUnavailableReason explains why slice details cannot be shown.
+  enum SlicesUnavailableReason {
+    // Slice history is available, or the execution has no slices.
+    UNAVAILABLE_REASON_UNSPECIFIED = 0;
+    // Recorded slice data is inconsistent; no slice amounts are fabricated.
+    ACCOUNTING_INCONSISTENCY = 1;
+    // The precision of one or more execution assets is unavailable, so slice
+    // amounts cannot be shown accurately. Aggregate amounts in those assets
+    // are unset; the others remain available.
+    PRECISION_UNAVAILABLE = 2;
+  }
+}
+
+// ExecutionSlice is one planned execution slot, including a slot that trades
+// nothing. Its index and planned_at never change.
+message ExecutionSlice {
+  // State distinguishes pending work from a final slice outcome.
+  enum State {
+    // No state; never returned.
+    STATE_UNSPECIFIED = 0;
+    // Scheduled; no order has been sent yet.
+    PLANNED = 1;
+    // An order has been sent and the outcome is not final.
+    EXECUTING = 2;
+    // The slice traded its planned orders in full.
+    TRADED = 3;
+    // The slice traded some input but left an order partly unfilled or
+    // intermediate funds unconverted.
+    PARTLY_TRADED = 4;
+    // No input traded because the slot was not used or no order could fill.
+    SKIPPED = 5;
+    // No input traded because an order or its execution failed.
+    FAILED = 6;
+  }
+  // Reason explains a slice outcome or why intermediate funds were carried.
+  enum Reason {
+    // No reason is needed while pending or after a fully traded slice.
+    REASON_UNSPECIFIED = 0;
+    // The slot ended before an order could be sent.
+    SLOT_MISSED = 1;
+    // The execution deadline ended this slice.
+    DEADLINE_REACHED = 2;
+    // The required market was closed.
+    MARKET_CLOSED = 3;
+    // The amount was below the market's minimum order size.
+    BELOW_MINIMUM = 4;
+    // The amount exceeded the market's maximum order size.
+    ABOVE_MAXIMUM = 5;
+    // No order could satisfy the swap's price protection.
+    PROTECTION_NOT_MET = 6;
+    // An order was refused.
+    ORDER_REJECTED = 7;
+    // Available liquidity did not fill the whole order at its protected price.
+    INSUFFICIENT_LIQUIDITY = 8;
+    // The execution ended before this slot was used.
+    EXECUTION_ENDED = 9;
+  }
+  // SecondLeg is the intermediate-to-destination conversion in this slot.
+  // It may spend intermediate funds carried from earlier slots as well.
+  message SecondLeg {
+    // Intermediate amount traded, in the refund route's token units.
+    TokenAmount input_traded = 1;
+    // Destination amount received after all trading fees, in destination units.
+    TokenAmount output_received = 2;
+    // Net destination tokens per intermediate token, rounded down to 18
+    // decimal places; empty when no intermediate amount traded.
+    string average_price = 3;
+  }
+  // Zero-based position in the execution's frozen schedule.
+  uint32 index = 1;
+  // Frozen scheduled start time of this slot.
+  google.protobuf.Timestamp planned_at = 2;
+  // When its first order was sent; unset for an unsent slice.
+  google.protobuf.Timestamp executed_at = 3;
+  // When its outcome became final; unset while planned or executing.
+  google.protobuf.Timestamp finished_at = 4;
+  // Current slice state.
+  State state = 5;
+  // Why a final slice did not trade in full; unspecified after full trading.
+  Reason reason = 6;
+  // Whether this slice contributes to completed_slices. A final market slice
+  // completes even if it traded nothing; a TWAP slice completes only if it
+  // traded source input and is over.
+  bool completed = 7;
+  // Source input traded, in source token units, counting only the first leg.
+  TokenAmount input_traded = 8;
+  // Destination received after all trading fees, in destination token units.
+  // On a two-leg route this is the second leg's output in this slot, which
+  // can include conversion of intermediate funds from earlier slots.
+  TokenAmount output_received = 9;
+  // Net destination tokens per source token for this slot, rounded down to
+  // 18 decimal places; empty when no source input traded. A two-leg slot's
+  // output can include conversion of funds carried from previous slots.
+  string average_price = 10;
+  // Second-leg conversion; unset on a direct route or a bridge.
+  SecondLeg second_leg = 11;
+  // Intermediate balance after this slot's recorded fills, including earlier
+  // carried funds, in the refund route's token units; unset on a direct route.
+  // It passes to later slots while executing, or to refund when execution ends.
+  TokenAmount intermediate_carried = 12;
+  // Why intermediate funds could not be converted in this slot; unspecified
+  // when no conversion was refused.
+  Reason carry_reason = 13;
 }
 
 // WithdrawalRole is why a withdrawal pays its recipient.
@@ -650,7 +884,8 @@ message Withdrawal {
   uint32 index = 1;
   // Why this withdrawal pays its recipient.
   WithdrawalRole role = 2;
-  // Deposit whose funds this withdrawal moves.
+  // Index (Deposit.index), in the same response, of the deposit whose funds
+  // this withdrawal moves. Not stable across reads, like Deposit.index.
   uint32 deposit_index = 3;
   // Asset and network paid, as a zipped_asset_id.
   uint32 zipped_asset_id = 4;
@@ -711,14 +946,27 @@ message Withdrawal {
 // PREPARING_DEPOSIT | CONFIRMING) → CREDITED → EXECUTING (skipped for a
 // bridge) → PAYING_OUT | REFUNDING | RETURNING → a terminal status. A
 // QuickSwap that cannot be issued a deposit address goes from ALLOCATING
-// straight to EXPIRED (DEPOSIT_ADDRESS_CONFLICT). HELD can be entered from
-// any non-terminal status and is not terminal; a QuickSwap HELD with
-// SOURCE_SCREENING_BLOCKED can end CLOSED. The terminal statuses are
-// COMPLETED, REFUNDED, RETURNED, EXPIRED and CLOSED; a terminal status never
-// changes. Accept status values added later; is_terminal is authoritative.
+// straight to EXPIRED (DEPOSIT_ADDRESS_CONFLICT). A QuickSwap whose source
+// wallet failed risk screening is REJECTED from creation and never gets a
+// deposit address. A deposit that is dropped
+// or replaced on its network before it confirms brings no funds: the
+// QuickSwap goes back from PREPARING_DEPOSIT or WAITING_FOR_CAPACITY to
+// AWAITING_DEPOSIT, the only status that moves back, and no longer shows
+// that deposit. HELD can be
+// entered from any non-terminal status and is not terminal; a QuickSwap HELD
+// with SOURCE_SCREENING_BLOCKED can end CLOSED. The terminal statuses are
+// REJECTED, COMPLETED, REFUNDED, RETURNED, EXPIRED and CLOSED; a terminal status never
+// changes, except that EXPIRED becomes HELD when a dropped or replaced
+// deposit confirms after all (see EXPIRED). Accept status values added
+// later; is_terminal is authoritative.
 enum QuickSwapStatus {
   // No status; never returned.
   STATUS_UNSPECIFIED = 0;
+  // Terminal: the source wallet supplied in the request failed risk
+  // screening (SOURCE_WALLET_SCREENING_FAILED). The QuickSwap never gets a
+  // deposit address, and every repeat of its create request returns
+  // SOURCE_WALLET_REJECTED with its swap_id.
+  REJECTED = 1;
   // The quote is fixed and the deposit address is being allocated. After
   // ADDRESS_UNAVAILABLE, allocation continues automatically until an address
   // frees up; the wait has no fixed bound.
@@ -765,7 +1013,11 @@ enum QuickSwapStatus {
   RETURNED = 15;
   // Terminal: the funding window ended without an eligible deposit
   // (FUNDING_WINDOW_ENDED), or the QuickSwap never got a deposit address
-  // (DEPOSIT_ADDRESS_CONFLICT).
+  // (DEPOSIT_ADDRESS_CONFLICT). With FUNDING_WINDOW_ENDED, terminal_at is
+  // funding_expires_at, also after a dropped or replaced deposit. If such a
+  // deposit confirms after all, its funds are held for review: the QuickSwap
+  // becomes HELD, with that deposit ON_HOLD, the one change of a terminal
+  // status.
   EXPIRED = 16;
   // Terminal: the deposit was blocked by its risk screen
   // (SOURCE_SCREENING_BLOCKED), and Zipper's compliance team transferred the
@@ -795,12 +1047,13 @@ message QuickSwap {
   // added later. Polling can stop at a terminal status. A terminal status
   // never changes. Shortly after it, address_retires_at can still move later,
   // and withdrawal details can be corrected as documented on Withdrawal;
-  // another deposit reaching the address also shows as RETURN_ONLY, and
-  // another deposit observed on an already retired address shows as
-  // MANUAL_RECOVERY. Returns made directly for such deposits are not yet
-  // reported in withdrawals; RETURN_ONLY does not confirm a completed return.
-  // Read again if the end user reports such a deposit or needs the final
-  // retirement time.
+  // another deposit reaching the address, before or after it retired, also
+  // shows as RETURN_ONLY. Such a deposit is returned directly, not through
+  // withdrawals: its direct_return reports the return, and RETURN_ONLY alone
+  // does not confirm a completed return.
+  // An EXPIRED QuickSwap whose dropped or replaced deposit confirms after all
+  // becomes HELD (see QuickSwapStatus.EXPIRED). Read again if the end user
+  // reports such a deposit or needs the final retirement time.
   bool is_terminal = 5;
   // Accepted economic terms.
   QuickSwapTerms terms = 6;
@@ -828,12 +1081,13 @@ message QuickSwap {
   // actual output and fees.
   QuickSwapQuote quote = 14;
   // Where and until when to deposit; absent while ALLOCATING and on a
-  // QuickSwap that never got an address (EXPIRED with
+  // QuickSwap that never got an address (REJECTED, or EXPIRED with
   // DEPOSIT_ADDRESS_CONFLICT).
   DepositInstructions deposit_instructions = 15;
   // Risk screening.
   Screening screening = 16;
-  // Detected deposits, oldest first, at most 50.
+  // Detected deposits, oldest first, at most 50. A deposit detected earlier
+  // can appear later and shift the others' index (see Deposit.index).
   repeated Deposit deposits = 17;
   // True when more than 50 deposits were detected; only the first 50 are
   // listed.
@@ -851,24 +1105,44 @@ message QuickSwap {
   // When status became terminal; unset while not terminal.
   google.protobuf.Timestamp terminal_at = 25;
   // Monotonic state version: a snapshot with a lower version is older. Zero
-  // while ALLOCATING; 1 once the deposit address is issued (AWAITING_DEPOSIT)
-  // or allocation ends without one (EXPIRED with DEPOSIT_ADDRESS_CONFLICT);
-  // every later change increments it.
+  // while ALLOCATING; 1 once the deposit address is issued (AWAITING_DEPOSIT),
+  // allocation ends without one (EXPIRED with DEPOSIT_ADDRESS_CONFLICT) or
+  // the QuickSwap is REJECTED; every later change increments it.
   uint64 version = 26;
   // Fee schedule version fixed at creation. Every execution or bridge payout
-  // of this QuickSwap is charged that version's service fees, whatever later
-  // versions change.
+  // of this QuickSwap is charged that version's service fees, capped by the
+  // broker's fee ceiling in force at creation if one applies, whatever later
+  // versions or ceiling changes make.
   uint64 fee_schedule_version = 28;
   // Broker and affiliate fees as requested, fixed at creation. With a
   // referral (quote.referral), the broker fee charged is broker_bps less the
   // referral's discount and commission.
   RequestedFees fees = 29;
-  // Broker and affiliate fees charged so far, as settled: one entry per fee
-  // kind, credited vault and asset, in kind, then account_id, then asset_id
-  // order. Grows while the QuickSwap executes or pays out a bridge. Each is
-  // the requested rate applied to the actual execution, so it can differ
-  // from the quote's fee lines.
+  // Service, broker, affiliate and referral fees charged so far, as
+  // settled: one entry per fee kind, credited account and asset, SERVICE
+  // first, then BROKER, then AFFILIATE and REFERRAL by account_id, each
+  // kind and account by asset_id. Grows while the QuickSwap executes or
+  // pays out a bridge. Each is the rate applied to the actual execution, so
+  // it can differ from the quote's fee lines. The SERVICE entries are
+  // Polyester's fee, not an amount credited to the broker: the broker's
+  // earnings are its BROKER and AFFILIATE entries.
   repeated ChargedFee charged_fees = 30;
+  // USD value of the credited deposit taken into execution
+  // (execution.input_amount), at the source asset's USD price when it was
+  // taken in, in base units of 18 decimals, rounded down. Set once, within
+  // minutes of that moment, and never repriced. Unset until then, and for
+  // good when no current price valued it in time or the QuickSwap predates
+  // USD values; never zero for unknown.
+  // Setting it increments version.
+  TokenAmount deposited_value_usd = 31;
+  // USD value of what the destination is paid (the DESTINATION withdrawal's
+  // amount: after service, broker and affiliate fees, before its network
+  // fee), at the destination asset's USD price when that payout was
+  // requested, in base units of 18 decimals, rounded down. Set only once
+  // that withdrawal is FINALIZED; unset for good when no current price
+  // valued the payout within minutes of its request or the QuickSwap
+  // predates USD values; never zero for unknown.
+  TokenAmount delivered_value_usd = 32;
 }
 
 // RequestedFees are the broker and affiliate fees a QuickSwap request set,
@@ -881,37 +1155,77 @@ message RequestedFees {
   repeated AffiliateShare affiliates = 2;
 }
 
-// ChargedFee is what one vault has been credited with for a QuickSwap in
-// one asset, from settled fills and bridge payouts.
+// ChargedFee is a fee charged on a QuickSwap in one asset, from settled
+// fills and bridge payouts, summed per kind and credited account.
 message ChargedFee {
-  // BROKER, AFFILIATE or REFERRAL.
+  // SERVICE, BROKER, AFFILIATE or REFERRAL.
   FeeKind kind = 1;
   // Public sub-account ID of the credited vault: the default vault for
-  // BROKER, the affiliate vault for AFFILIATE; zero for REFERRAL.
+  // BROKER, the affiliate vault for AFFILIATE; zero for SERVICE, credited
+  // to Polyester, and for REFERRAL.
   fixed64 account_id = 2;
   // Asset credited, as an AssetConfig.ledger_id from
   // GET /v1/chain/deposit-withdraw/config.
   uint32 asset_id = 3;
-  // Amount credited, in base units of 18 decimals.
+  // Amount charged, in base units of 18 decimals.
   TokenAmount amount = 4;
+  // USD value of amount, each fee summed in it valued at its asset's USD
+  // price when it was charged, in base units of 18 decimals, rounded down.
+  // Each fee is valued once, within minutes of being charged, and never
+  // repriced. Unset while any fee summed in amount has no USD value: one
+  // charged in the last few minutes, one no current price valued in time,
+  // or one charged before USD values existed; never zero for unknown.
+  TokenAmount value_usd = 5;
 }
 
 // QuoteQuickSwapRequest prices terms, with the broker and affiliate fees,
 // without reserving anything.
 message QuoteQuickSwapRequest {
+  option (buf.validate.message).cel = {
+    id: "quote_quickswap_request.fees_total"
+    message: "broker_bps and the affiliates' bps must total at most 300"
+    expression: "this.broker_bps + (this.affiliates.size() > 0 ? this.affiliates[0].bps : 0u) + (this.affiliates.size() > 1 ? this.affiliates[1].bps : 0u) + (this.affiliates.size() > 2 ? this.affiliates[2].bps : 0u) <= 300u"
+  };
+  option (buf.validate.message).cel = {
+    id: "quote_quickswap_request.referral_without_affiliates"
+    message: "referral_code cannot be combined with affiliates"
+    expression: "this.referral_code == '' || this.affiliates.size() == 0"
+  };
+
   // Terms to price.
   QuickSwapTerms terms = 1 [(buf.validate.field).required = true];
   // Broker fee in basis points of what each leg receives, charged on top of
-  // the service fee and credited to the broker's default vault; 0 for none.
-  // broker_bps and the affiliates' bps total at most 300. Fees outside these
-  // rules fail with FEES_INVALID.
-  uint32 broker_bps = 2;
+  // the service fee and credited to the broker's default vault; 0 for none,
+  // at most 300. broker_bps and the affiliates' bps total at most 300.
+  uint32 broker_bps = 2 [(buf.validate.field).uint32.lte = 300];
   // Affiliate fees, each charged on top and credited to its affiliate vault:
   // at most three distinct vaults.
-  repeated AffiliateShare affiliates = 3;
+  repeated AffiliateShare affiliates = 3 [
+    (buf.validate.field).repeated.max_items = 3,
+    (buf.validate.field).cel = {
+      id: "affiliates.distinct_vaults"
+      message: "each affiliate vault may be named once"
+      expression: "this.map(a, a.account_id).unique()"
+    }
+  ];
   // Optional referral partner code, as CreateQuickSwapRequest.referral_code:
   // at most 64 bytes.
   string referral_code = 4 [(buf.validate.field).string.max_bytes = 64];
+  // Optional source wallet the end user will deposit from, as
+  // CreateQuickSwapRequest.source_wallet: a valid address on the source
+  // network, at most 256 UTF-8 bytes. When supplied, it is risk screened
+  // before the quote is returned, and a wallet that fails screening is
+  // refused with SOURCE_WALLET_REJECTED. Source wallets are screened in
+  // advance on Bitcoin, Solana and most EVM networks. Wallets on other
+  // networks, including the Bitcoin and Solana test networks, and wallets
+  // whose screening is unavailable at the time, are quoted without it; their
+  // deposits are still screened on arrival.
+  string source_wallet = 5 [(buf.validate.field).string.max_bytes = 256];
+  // Optional refund route, as CreateQuickSwapRequest.refund_zipped_asset_id
+  // and validated the same way. On a two-leg route it fixes the intermediate
+  // asset, as create does, and adds REFUND_NETWORK to contingent_fees. It is
+  // unused on a direct route or a bridge.
+  uint32 refund_zipped_asset_id = 6;
 }
 
 // QuoteQuickSwapResponse is an indicative quote.
@@ -928,10 +1242,14 @@ message AffiliateShare {
   // Public sub-account ID of an active affiliate vault of the broker
   // (QuickSwapBrokerService.CreateAffiliateVault). Create the vault first: an
   // unknown, disabled or other broker's vault, or the default vault, fails
-  // with AFFILIATE_VAULT_UNKNOWN.
-  fixed64 account_id = 1;
+  // with AFFILIATE_VAULT_UNKNOWN; an ID that is not a public sub-account ID
+  // fails with FEES_INVALID.
+  fixed64 account_id = 1 [(buf.validate.field).fixed64.gt = 0];
   // Fee in basis points of what each leg receives, from 1 to 300.
-  uint32 bps = 2;
+  uint32 bps = 2 [(buf.validate.field).uint32 = {
+    gte: 1
+    lte: 300
+  }];
 }
 
 // CreateQuickSwapRequest creates, or returns, the QuickSwap for one
@@ -941,6 +1259,16 @@ message CreateQuickSwapRequest {
     id: "create_quickswap_request.refund_target"
     message: "refund_zipped_asset_id and refund_address must be set together, and refund_memo requires refund_address"
     expression: "(this.refund_address == '') == (this.refund_zipped_asset_id == 0u) && (this.refund_memo == '' || this.refund_address != '')"
+  };
+  option (buf.validate.message).cel = {
+    id: "create_quickswap_request.fees_total"
+    message: "broker_bps and the affiliates' bps must total at most 300"
+    expression: "this.broker_bps + (this.affiliates.size() > 0 ? this.affiliates[0].bps : 0u) + (this.affiliates.size() > 1 ? this.affiliates[1].bps : 0u) + (this.affiliates.size() > 2 ? this.affiliates[2].bps : 0u) <= 300u"
+  };
+  option (buf.validate.message).cel = {
+    id: "create_quickswap_request.referral_without_affiliates"
+    message: "referral_code cannot be combined with affiliates"
+    expression: "this.referral_code == '' || this.affiliates.size() == 0"
   };
 
   // Broker-chosen idempotency key, 1 to 128 characters of letters, digits,
@@ -992,22 +1320,38 @@ message CreateQuickSwapRequest {
   string refund_memo = 9 [(buf.validate.field).string.max_bytes = 128];
   // Optional source wallet the end user will deposit from, for brokers that
   // know it in advance. It must be a valid address on the source network, at
-  // most 256 UTF-8 bytes, and is shown on the QuickSwap.
+  // most 256 UTF-8 bytes, and is shown on the QuickSwap. It is risk screened
+  // before the deposit address is issued: a wallet that fails screening
+  // makes the QuickSwap REJECTED, bound to the key, without a deposit
+  // address, and the request and every repeat of it fail with
+  // SOURCE_WALLET_REJECTED. Source wallets are screened in advance on
+  // Bitcoin, Solana and most EVM networks. Wallets on other networks,
+  // including the Bitcoin and Solana test networks, and wallets whose
+  // screening is unavailable at the time, get their address without it.
+  // Every deposit is still screened on arrival, so a deposit sent from
+  // another wallet is judged on its own sender.
   string source_wallet = 10 [(buf.validate.field).string.max_bytes = 256];
   // Affiliate fees, each charged on top and credited to its affiliate vault:
   // at most three distinct vaults. Fixed at creation with broker_bps.
-  repeated AffiliateShare affiliates = 11;
+  repeated AffiliateShare affiliates = 11 [
+    (buf.validate.field).repeated.max_items = 3,
+    (buf.validate.field).cel = {
+      id: "affiliates.distinct_vaults"
+      message: "each affiliate vault may be named once"
+      expression: "this.map(a, a.account_id).unique()"
+    }
+  ];
   // Broker fee in basis points of what each leg receives, charged on top of
-  // the service fee and credited to the broker's default vault; 0 for none.
-  // broker_bps and the affiliates' bps total at most 300. Fees outside these
-  // rules fail with FEES_INVALID.
-  uint32 broker_bps = 12;
+  // the service fee and credited to the broker's default vault; 0 for none,
+  // at most 300. broker_bps and the affiliates' bps total at most 300.
+  uint32 broker_bps = 12 [(buf.validate.field).uint32.lte = 300];
   // Optional referral partner code from a referral link, case-insensitive,
   // at most 64 bytes; empty for none. Only a broker with a referral program may send one
-  // (REFERRAL_NOT_SUPPORTED otherwise), never with affiliates (FEES_INVALID).
+  // (REFERRAL_NOT_SUPPORTED otherwise), never with affiliates.
   // It must be a valid code (REFERRAL_CODE_INVALID) that is a partner's
-  // current code (REFERRAL_CODE_UNKNOWN), and the partner must be active
-  // (REFERRAL_PARTNER_INACTIVE). The program's rates
+  // code (REFERRAL_CODE_UNKNOWN), and the partner must be active
+  // (REFERRAL_PARTNER_INACTIVE). A code the partner has since replaced with
+  // SetReferralCode keeps crediting that partner. The program's current rates
   // for the route are applied (quote.referral) and fixed at creation. It is
   // part of the request: the same idempotency_key with another code, or with
   // and without one, is IDEMPOTENCY_CONFLICT.
@@ -1053,14 +1397,20 @@ enum ErrorCode {
   // An amount's decimals do not match its route's token decimals.
   DECIMALS_MISMATCH = 3;
   // destination_address or destination_memo is not valid on the destination
-  // network.
+  // network, or names a QuickSwap deposit address, which never receives a
+  // payout. A Polyester account's own deposit address is a valid
+  // destination.
   DESTINATION_ADDRESS_INVALID = 4;
-  // return_address or return_memo is not valid on the source network.
+  // return_address or return_memo is not valid on the source network, or
+  // names a deposit address on Polyester (a QuickSwap deposit address or an
+  // account's own deposit address), which never receives a return.
   RETURN_ADDRESS_INVALID = 5;
   // The route has an intermediate asset and no refund address was supplied.
   REFUND_ADDRESS_REQUIRED = 6;
   // refund_zipped_asset_id is not a withdraw route of the intermediate asset,
-  // or refund_address or refund_memo is not valid on its network.
+  // or refund_address or refund_memo is not valid on its network, or names a
+  // deposit address on Polyester (a QuickSwap deposit address or an
+  // account's own deposit address), which never receives a refund.
   REFUND_ADDRESS_INVALID = 7;
   // source_wallet is not valid on the source network.
   SOURCE_WALLET_INVALID = 8;
@@ -1085,10 +1435,11 @@ enum ErrorCode {
   // QuickSwaps already created continue.
   BROKER_DISABLED = 18;
   // A broker limit was reached: the unfunded QuickSwaps held at once, the
-  // QuickSwaps created per hour, the request rate of the API key, or the
-  // affiliate vaults the broker may create. Nothing is bound to the key. A
-  // funded or expired QuickSwap frees an unfunded slot; when the response
-  // carries a Retry-After header, retry after that many seconds.
+  // QuickSwaps created per hour, the request rate of the API key or of a
+  // member's account, or the affiliate vaults the broker may create. Nothing
+  // is bound to the key. A funded or expired QuickSwap frees an unfunded
+  // slot; when the response carries a Retry-After header, retry after that
+  // many seconds.
   BROKER_LIMIT = 19;
   // An affiliate names a vault that is not an active affiliate vault of the
   // broker: unknown, not yet created, disabled, another broker's, or the
@@ -1104,7 +1455,9 @@ enum ErrorCode {
   // expired. Complete an MFA challenge for fresh step-up and repeat the
   // request with the new proof.
   STEP_UP_REQUIRED = 23;
-  // The broker has no affiliate vault with this ID.
+  // The ID names no vault of the broker: neither its default vault nor one
+  // of its affiliate vaults. GetVault and SetVaultStatus take affiliate
+  // vaults only, so they also return it for the default vault.
   VAULT_NOT_FOUND = 24;
   // The broker has no API key with this ID, or it no longer works.
   KEY_NOT_FOUND = 25;
@@ -1123,13 +1476,17 @@ enum ErrorCode {
   OWNER_IMMUTABLE = 30;
   // No pending invite with this ID is addressed to the caller.
   INVITE_NOT_FOUND = 31;
-  // The fees are not valid: more than three affiliates, an affiliate without
-  // a valid account_id or with bps outside 1 to 300, a vault named twice, or
-  // broker_bps and the affiliates' bps totalling more than 300.
+  // The fees are not valid in a way the request rules cannot check: an
+  // affiliate account_id that is not a public sub-account ID, or a
+  // referral_code whose discount and commission for the route exceed
+  // broker_bps. Fees that break the request rules (at most three distinct
+  // affiliates of 1 to 300 bps, broker_bps at most 300, all together at most
+  // 300, no affiliates with a referral_code) fail with INVALID_ARGUMENT
+  // before this check.
   FEES_INVALID = 32;
-  // The broker stats cannot be read: a QuickSwap in the window, named by
-  // ErrorDetail.swap_id, is missing a record they need. Contact Polyester
-  // broker support with the swap_id.
+  // The broker stats, or the public QuickSwap statistics, cannot be read: a
+  // QuickSwap in the window, named by ErrorDetail.swap_id, is missing a
+  // record they need. Contact Polyester support with the swap_id.
   STATS_INCOMPLETE = 33;
   // The QuickSwap (swap_id in the error) cannot be issued a deposit address
   // and never gets one, so nothing can be deposited to it; it is EXPIRED with
@@ -1161,8 +1518,8 @@ enum ErrorCode {
   // The request has a referral_code, but the broker has no referral program.
   // Repeat it without the code.
   REFERRAL_NOT_SUPPORTED = 43;
-  // The referral_code is not a referral partner's current code: unknown, or
-  // replaced by the partner. Repeat the request without the code.
+  // The referral_code is not a referral partner's code, current or replaced.
+  // Repeat the request without the code.
   REFERRAL_CODE_UNKNOWN = 44;
   // The referral_code's partner is not active: not yet approved, disabled, or
   // without an account its commission can be credited to. Repeat the
@@ -1170,6 +1527,44 @@ enum ErrorCode {
   REFERRAL_PARTNER_INACTIVE = 45;
   // No payout run of the broker's vaults has this ID.
   PAYOUT_NOT_FOUND = 46;
+  // The destination address is not a valid address on the destination
+  // chain, or the chain takes no external payouts.
+  ALLOWLIST_DESTINATION_INVALID = 47;
+  // The destination is already on the vault's payout address allowlist.
+  ALLOWLIST_DESTINATION_EXISTS = 48;
+  // The vault's payout address allowlist already holds 50 destinations on
+  // the destination chain; remove one first.
+  ALLOWLIST_FULL = 49;
+  // The destination is not on the vault's payout address allowlist.
+  ALLOWLIST_DESTINATION_NOT_LISTED = 50;
+  // The vault's payout rule pays the destination, enabled or paused; change
+  // the rule before removing the destination.
+  ALLOWLIST_DESTINATION_IN_USE = 51;
+  // The vault already has a pending payout address allowlist change; wait
+  // until ListVaultAllowlistChanges shows it APPLIED or NOT_APPLIED.
+  ALLOWLIST_CHANGE_PENDING = 52;
+  // The vault's payout address allowlist cannot be changed yet: its
+  // on-chain protection is still being set up. Retry in a few minutes.
+  VAULT_ALLOWLIST_NOT_READY = 53;
+  // The route is temporarily suspended: deposits on the source network or
+  // withdrawals on the destination network, as AssetChainVariant
+  // deposit_status and withdrawal_status SUSPENDED show. Quotes and creates
+  // are refused and nothing is bound to the key; QuickSwaps already created
+  // continue. Repeat the request once both are NORMAL again.
+  ROUTE_SUSPENDED = 54;
+  // The invite is void: the member who sent it has left the broker or may no
+  // longer grant its role. Accepting it granted nothing and cancelled it; ask
+  // a member who may grant the role for a new invite. Invites voided by a
+  // member change are cancelled by that change and answer INVITE_NOT_FOUND.
+  INVITE_VOID = 55;
+  // The source_wallet failed risk screening. On QuoteQuickSwap nothing is
+  // bound. On CreateQuickSwap the QuickSwap (swap_id in the error) is
+  // REJECTED and never gets a deposit address, and every repeat of the
+  // request returns this error; the end user cannot swap from this wallet.
+  SOURCE_WALLET_REJECTED = 56;
+  // The page_token is malformed or was returned for other filters. Start
+  // again from the first page with an empty page_token.
+  PAGE_TOKEN_INVALID = 57;
 }
 
 // ErrorDetail is attached to QuickSwap errors. ConnectRPC clients receive it
@@ -1216,30 +1611,51 @@ message ErrorDetail {
 // REST errors are application/problem+json (see ErrorDetail) with these HTTP
 // statuses: 400 for INVALID_ARGUMENT and FAILED_PRECONDITION, 401 for
 // UNAUTHENTICATED, 403 for PERMISSION_DENIED, 404 for NOT_FOUND, 409 for
-// IDEMPOTENCY_CONFLICT, 413 when a request body is too large, 429 for
-// RESOURCE_EXHAUSTED (with a Retry-After header when the request rate was
-// exceeded), 500 for an internal error, 503 for UNAVAILABLE and 504 for
-// DEADLINE_EXCEEDED.
+// ALREADY_EXISTS (IDEMPOTENCY_CONFLICT) and ABORTED (ADDRESS_CONFLICT), 413
+// when a request body is too large, 429 for RESOURCE_EXHAUSTED (with a
+// Retry-After header when the request rate was exceeded), 500 for an
+// internal error, and 503 for UNAVAILABLE and DEADLINE_EXCEEDED.
 service QuickSwapService {
   option (polyester.api.docs_group) = "quickswap";
 
-  // QuoteQuickSwap prices terms without creating a QuickSwap or reserving a
-  // deposit address. The quote's output and fees are estimates: the fees
+  // QuoteQuickSwap prices terms without reserving a deposit address.
+  //
+  // Nothing is created. The quote's output and fees are estimates: the fees
   // charged are their rates applied to the actual execution once the
   // deposit is credited. The quote states whether the route needs a refund
-  // address.
+  // address. A declared source_wallet is risk screened before the quote is
+  // returned.
   //
   // Errors:
   // - INVALID_ARGUMENT: malformed request, AMOUNT_OUT_OF_RANGE,
-  //   DECIMALS_MISMATCH or FEES_INVALID.
-  // - FAILED_PRECONDITION: ROUTE_UNSUPPORTED, PROTECTION_UNACHIEVABLE or
-  //   AFFILIATE_VAULT_UNKNOWN.
+  //   DECIMALS_MISMATCH, SOURCE_WALLET_INVALID, FEES_INVALID,
+  //   REFERRAL_CODE_INVALID or REFERRAL_NOT_SUPPORTED.
+  // - FAILED_PRECONDITION: ROUTE_UNSUPPORTED, ROUTE_SUSPENDED,
+  //   PROTECTION_UNACHIEVABLE, AFFILIATE_VAULT_UNKNOWN, REFERRAL_CODE_UNKNOWN
+  //   or REFERRAL_PARTNER_INACTIVE.
   // - UNAVAILABLE: QUOTE_UNAVAILABLE; retry later.
-  // - PERMISSION_DENIED: BROKER_DISABLED.
+  // - PERMISSION_DENIED: BROKER_DISABLED, or SOURCE_WALLET_REJECTED when the
+  //   source_wallet failed risk screening; nothing is bound.
   // - RESOURCE_EXHAUSTED: BROKER_LIMIT, the quote request rate of the key.
   // - UNAUTHENTICATED: missing or invalid broker API key.
   rpc QuoteQuickSwap(QuoteQuickSwapRequest) returns (QuoteQuickSwapResponse) {
     option (polyester.api.authentication_methods) = BROKER_API_KEY;
+    option (polyester.api.error_codes) = "AFFILIATE_VAULT_UNKNOWN";
+    option (polyester.api.error_codes) = "AMOUNT_OUT_OF_RANGE";
+    option (polyester.api.error_codes) = "BROKER_DISABLED";
+    option (polyester.api.error_codes) = "BROKER_LIMIT";
+    option (polyester.api.error_codes) = "DECIMALS_MISMATCH";
+    option (polyester.api.error_codes) = "FEES_INVALID";
+    option (polyester.api.error_codes) = "PROTECTION_UNACHIEVABLE";
+    option (polyester.api.error_codes) = "QUOTE_UNAVAILABLE";
+    option (polyester.api.error_codes) = "REFERRAL_CODE_INVALID";
+    option (polyester.api.error_codes) = "REFERRAL_CODE_UNKNOWN";
+    option (polyester.api.error_codes) = "REFERRAL_NOT_SUPPORTED";
+    option (polyester.api.error_codes) = "REFERRAL_PARTNER_INACTIVE";
+    option (polyester.api.error_codes) = "ROUTE_SUSPENDED";
+    option (polyester.api.error_codes) = "ROUTE_UNSUPPORTED";
+    option (polyester.api.error_codes) = "SOURCE_WALLET_INVALID";
+    option (polyester.api.error_codes) = "SOURCE_WALLET_REJECTED";
     option (gnostic.openapi.v3.operation) = {
       summary: "Quote QuickSwap"
       description: "Price QuickSwap terms, with estimated output and fees, without reserving a deposit address."
@@ -1253,19 +1669,24 @@ service QuickSwapService {
     };
   }
 
-  // CreateQuickSwap creates the QuickSwap for idempotency_key, prices it and
-  // allocates its deposit address. It is idempotent per broker and key: a
-  // repeated or concurrent request with the same body returns the same
-  // QuickSwap, quote and address, so every unknown outcome is resolved by
-  // repeating the request unchanged.
+  // CreateQuickSwap creates or returns the QuickSwap for an idempotency key.
+  //
+  // A new QuickSwap is priced and gets its deposit address. The call is
+  // idempotent per broker and key: a repeated or concurrent request with the
+  // same body returns the same QuickSwap, quote and address, so every
+  // unknown outcome is resolved by repeating the request unchanged. A
+  // declared source_wallet is risk screened before the deposit address is
+  // issued.
   //
   // Errors:
   // - INVALID_ARGUMENT: malformed request, AMOUNT_OUT_OF_RANGE,
   //   DECIMALS_MISMATCH, DESTINATION_ADDRESS_INVALID, RETURN_ADDRESS_INVALID,
-  //   REFUND_ADDRESS_INVALID, SOURCE_WALLET_INVALID or FEES_INVALID.
-  // - FAILED_PRECONDITION: ROUTE_UNSUPPORTED, PROTECTION_UNACHIEVABLE,
-  //   REFUND_ADDRESS_REQUIRED or AFFILIATE_VAULT_UNKNOWN; nothing is bound to
-  //   the key.
+  //   REFUND_ADDRESS_INVALID, SOURCE_WALLET_INVALID, FEES_INVALID,
+  //   REFERRAL_CODE_INVALID or REFERRAL_NOT_SUPPORTED.
+  // - FAILED_PRECONDITION: ROUTE_UNSUPPORTED, ROUTE_SUSPENDED,
+  //   PROTECTION_UNACHIEVABLE, REFUND_ADDRESS_REQUIRED,
+  //   AFFILIATE_VAULT_UNKNOWN, REFERRAL_CODE_UNKNOWN or
+  //   REFERRAL_PARTNER_INACTIVE; nothing is bound to the key.
   // - ALREADY_EXISTS: IDEMPOTENCY_CONFLICT; the original QuickSwap stands.
   // - UNAVAILABLE: ADDRESS_UNAVAILABLE; the QuickSwap is kept and gets its
   //   address automatically; follow it with GetQuickSwap or the same request.
@@ -1275,10 +1696,36 @@ service QuickSwapService {
   // - UNAVAILABLE, DEADLINE_EXCEEDED: unknown outcome or QUOTE_UNAVAILABLE;
   //   retry the same request.
   // - PERMISSION_DENIED: BROKER_DISABLED; nothing is bound to the key.
+  // - PERMISSION_DENIED: SOURCE_WALLET_REJECTED when the source_wallet failed
+  //   risk screening; the QuickSwap (swap_id in the error) is REJECTED
+  //   without a deposit address, and every repeat returns this error.
   // - RESOURCE_EXHAUSTED: BROKER_LIMIT; nothing is bound to the key.
   // - UNAUTHENTICATED: missing or invalid broker API key.
   rpc CreateQuickSwap(CreateQuickSwapRequest) returns (CreateQuickSwapResponse) {
     option (polyester.api.authentication_methods) = BROKER_API_KEY;
+    option (polyester.api.error_codes) = "ADDRESS_CONFLICT";
+    option (polyester.api.error_codes) = "ADDRESS_UNAVAILABLE";
+    option (polyester.api.error_codes) = "AFFILIATE_VAULT_UNKNOWN";
+    option (polyester.api.error_codes) = "AMOUNT_OUT_OF_RANGE";
+    option (polyester.api.error_codes) = "BROKER_DISABLED";
+    option (polyester.api.error_codes) = "BROKER_LIMIT";
+    option (polyester.api.error_codes) = "DECIMALS_MISMATCH";
+    option (polyester.api.error_codes) = "DESTINATION_ADDRESS_INVALID";
+    option (polyester.api.error_codes) = "FEES_INVALID";
+    option (polyester.api.error_codes) = "IDEMPOTENCY_CONFLICT";
+    option (polyester.api.error_codes) = "PROTECTION_UNACHIEVABLE";
+    option (polyester.api.error_codes) = "QUOTE_UNAVAILABLE";
+    option (polyester.api.error_codes) = "REFERRAL_CODE_INVALID";
+    option (polyester.api.error_codes) = "REFERRAL_CODE_UNKNOWN";
+    option (polyester.api.error_codes) = "REFERRAL_NOT_SUPPORTED";
+    option (polyester.api.error_codes) = "REFERRAL_PARTNER_INACTIVE";
+    option (polyester.api.error_codes) = "REFUND_ADDRESS_INVALID";
+    option (polyester.api.error_codes) = "REFUND_ADDRESS_REQUIRED";
+    option (polyester.api.error_codes) = "RETURN_ADDRESS_INVALID";
+    option (polyester.api.error_codes) = "ROUTE_SUSPENDED";
+    option (polyester.api.error_codes) = "ROUTE_UNSUPPORTED";
+    option (polyester.api.error_codes) = "SOURCE_WALLET_INVALID";
+    option (polyester.api.error_codes) = "SOURCE_WALLET_REJECTED";
     option (gnostic.openapi.v3.operation) = {
       summary: "Create QuickSwap"
       description: "Create or return the QuickSwap and deposit address for an idempotency key."
@@ -1302,6 +1749,8 @@ service QuickSwapService {
   // - UNAUTHENTICATED: missing or invalid broker API key.
   rpc GetQuickSwap(GetQuickSwapRequest) returns (GetQuickSwapResponse) {
     option (polyester.api.authentication_methods) = BROKER_API_KEY;
+    option (polyester.api.error_codes) = "BROKER_LIMIT";
+    option (polyester.api.error_codes) = "SWAP_NOT_FOUND";
     option (gnostic.openapi.v3.operation) = {
       summary: "Get QuickSwap"
       description: "Get one QuickSwap by identifier or by idempotency key."

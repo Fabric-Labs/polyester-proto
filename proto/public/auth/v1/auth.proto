@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package auth.v1;
 
+import "auth/v1/account_scope.proto";
 import "auth/v1/mfa.proto";
 import "buf/validate/validate.proto";
 import "gnostic/openapi/v3/annotations.proto";
@@ -51,7 +52,8 @@ message CreateWalletChallengeRequest {
   ];
   // Operation for which the challenge may be consumed. Must be LOGIN.
   WalletChallengePurpose purpose = 4 [
-    (buf.validate.field).enum = {defined_only: true, not_in: [0]},
+    (buf.validate.field).required = true,
+    (buf.validate.field).enum.defined_only = true,
     (google.api.field_behavior) = REQUIRED
   ];
 }
@@ -138,6 +140,16 @@ message MeResponse {
   // Root smart-account EVM address, formatted as 0x plus 40 hex characters.
   // Empty if not set.
   string root_smart_account_address = 12;
+  // Account scope of the API key that authenticated this request: SCOPE_ROOT
+  // for a key of the main account, SCOPE_SUBACCOUNT for a key bound to one
+  // sub-account. SCOPE_UNSPECIFIED when the request was not authenticated with
+  // an API key.
+  AccountScopeType api_key_scope = 13;
+  // Sub-account the API key is bound to (opaque ID). Present only when
+  // api_key_scope is SCOPE_SUBACCOUNT. The key's private realtime channels
+  // and account reads name this sub-account, for example
+  // private:ledger:balances:<subaccount_id>.
+  optional fixed64 subaccount_id = 14;
   // Session assurance details for the presented access token, if any.
   SessionInfo session = 20;
 }
@@ -225,7 +237,7 @@ enum AuthErrorCode {
   AUTH_MFA_ELEVATION_REQUIRED = 38;
   // At least one active MFA factor must remain enrolled.
   AUTH_MFA_LAST_FACTOR_REQUIRED = 39;
-  // An unexpected internal failure prevented the auth mutation from completing.
+  // An unexpected server error stopped the request from completing.
   AUTH_INTERNAL_ERROR = 40;
   // The caller has not accepted the terms required for this action.
   AUTH_TERMS_NOT_ACCEPTED = 41;
@@ -249,8 +261,11 @@ enum AuthErrorCode {
   AUTH_SIGNATURE_INVALID = 48;
   // The API key request timestamp is malformed, more than 1 second ahead of the server
   // clock, or older than the request's receive window (X-API-RECV-WINDOW, 5 seconds when
-  // omitted) when the request arrived. The request was not processed. Sync the clock, then
-  // sign the request again with a fresh timestamp. The REST problem code is TIMESTAMP_SKEW.
+  // omitted) when the request arrived. The request was not processed. The detail's
+  // timestamp_window carries the server time and the window the timestamp was checked
+  // against; the REST problem carries the same as its timestampWindow member. Sync the
+  // clock, for example with the server time from GET /v1/time or this refusal, then sign
+  // the request again with a fresh timestamp. The REST problem code is TIMESTAMP_SKEW.
   AUTH_TIMESTAMP_SKEW = 49;
   // The API key request lacks its timestamp or signature header, or a signed
   // WebSocket login lacks a valid X-API-NONCE. The REST problem code is
@@ -260,8 +275,9 @@ enum AuthErrorCode {
   AUTH_KEY_EXPIRED = 51;
   // The API key is disabled or revoked. The REST problem code is KEY_DISABLED.
   AUTH_KEY_DISABLED = 52;
-  // The API key's IP allowlist does not include the request's source address. The REST
-  // problem code is IP_NOT_ALLOWED.
+  // The API key's IP allowlist, an admin key's included, does not include the request's
+  // source address. ConnectRPC answers unauthenticated with this code in the
+  // AuthErrorDetail; the REST problem code is the short IP_NOT_ALLOWED, with HTTP 401.
   AUTH_IP_NOT_ALLOWED = 53;
   // This API does not accept API keys; authenticate with a session token. The REST problem
   // code is API_KEY_NOT_ACCEPTED.
@@ -289,17 +305,79 @@ enum AuthErrorCode {
   AUTH_ASSISTANT_KEY_ACTION_NOT_ALLOWED = 59;
   // A new assistant key's registration proof is missing or does not verify
   // for its account, public key and registration deadline. The REST problem
-  // code is ASSISTANT_KEY_PROOF_INVALID.
+  // code is AUTH_ASSISTANT_KEY_PROOF_INVALID.
   AUTH_ASSISTANT_KEY_PROOF_INVALID = 60;
   // A new assistant key's registration deadline has passed; prepare the key
-  // again. The REST problem code is ASSISTANT_KEY_REGISTRATION_EXPIRED.
+  // again. The REST problem code is AUTH_ASSISTANT_KEY_REGISTRATION_EXPIRED.
   AUTH_ASSISTANT_KEY_REGISTRATION_EXPIRED = 61;
   // A new assistant key's registration deadline is more than 15 minutes
-  // ahead. The REST problem code is ASSISTANT_KEY_DEADLINE_TOO_FAR.
+  // ahead. The REST problem code is AUTH_ASSISTANT_KEY_DEADLINE_TOO_FAR.
   AUTH_ASSISTANT_KEY_DEADLINE_TOO_FAR = 62;
   // The signed WebSocket login nonce has already been used. Create a new login
   // with a fresh random nonce and signature. HTTP 401, REPLAY_DETECTED.
   AUTH_REPLAY_DETECTED = 63;
+  // The X/Twitter or Discord account was unlinked from another Polyester
+  // account less than 30 days ago, and can be linked to a different account
+  // only after that. The account that unlinked it may link it again at once.
+  // retry_after says when. HTTP 412, AUTH_SOCIAL_ACCOUNT_COOLDOWN.
+  AUTH_SOCIAL_ACCOUNT_COOLDOWN = 64;
+  // The account already changed or unlinked its X/Twitter or Discord account
+  // less than 30 days ago: one change per provider every 30 days. retry_after
+  // says when the next one is allowed. HTTP 412, AUTH_SOCIAL_CHANGE_LIMIT_REACHED.
+  AUTH_SOCIAL_CHANGE_LIMIT_REACHED = 65;
+  // Only an admin API key may call this with an API key; the key that signed
+  // the request is not one. HTTP 403, AUTH_ADMIN_KEY_REQUIRED.
+  AUTH_ADMIN_KEY_REQUIRED = 67;
+  // The request would create, promote or change an admin key, or attach an
+  // admin permission, by API key. Only the main account's owner may, in a
+  // signed-in session with a fresh step-up proof. HTTP 403,
+  // AUTH_ADMIN_KEY_ESCALATION_DENIED.
+  AUTH_ADMIN_KEY_ESCALATION_DENIED = 68;
+  // The admin API key's change would give a key more than the admin key's own
+  // scope allows: an IP allowlist entry outside the admin key's allowlist, or
+  // on a sub-account key more actions or markets than the sub-account's
+  // policy. HTTP 403, AUTH_ADMIN_KEY_SCOPE_EXCEEDED.
+  AUTH_ADMIN_KEY_SCOPE_EXCEEDED = 69;
+  // An admin API key can never reach this target: an assistant key, a key or
+  // policy that allows a money-out action, a locked sub-account policy, or a
+  // sub-account the main account does not own. HTTP 403,
+  // AUTH_ADMIN_KEY_FORBIDDEN_TARGET.
+  AUTH_ADMIN_KEY_FORBIDDEN_TARGET = 70;
+  // An admin key's IP allowlist is empty, or has an entry broader than /24
+  // (IPv4) or /48 (IPv6), or an IPv4-mapped IPv6 entry. HTTP 400,
+  // AUTH_ADMIN_KEY_ALLOWLIST_INVALID.
+  AUTH_ADMIN_KEY_ALLOWLIST_INVALID = 71;
+  // An admin API key can never be allowed an action that moves value out of
+  // the account or manages where it goes: EXTERNAL_WITHDRAW,
+  // INTERNAL_TRANSFER, MANAGE_ADDRESS_BOOK or MANAGE_AUTO_WITHDRAW. HTTP 412,
+  // AUTH_ADMIN_KEY_ACTION_NOT_ALLOWED.
+  AUTH_ADMIN_KEY_ACTION_NOT_ALLOWED = 72;
+  // The account already has the most connected apps it may have. Disconnect
+  // an app before connecting another. FailedPrecondition.
+  AUTH_CONNECTED_APP_LIMIT_REACHED = 73;
+  // A strategy bot manages this API key, policy or sub-account: until
+  // EndStrategyBotAccess ends the bot's access, no other call changes the
+  // bot's key or its policy, or the sub-account's policy, keys, members or
+  // invites, or enables the sub-account again. Disabling the sub-account,
+  // renaming it and removing its members stay available. After the bot's
+  // access ends, its sub-account keeps its trading-only policy: no call
+  // attaches another policy to it or edits the one it holds, and its policy
+  // can only be cleared. HTTP 412, AUTH_STRATEGY_BOT_MANAGED.
+  AUTH_STRATEGY_BOT_MANAGED = 74;
+  // The sub-account cannot be given to a strategy bot: it is disabled,
+  // already a bot's or a QuickSwap broker vault, or has a policy, an API key
+  // that is not revoked, a member or a pending invite. HTTP 412,
+  // AUTH_STRATEGY_BOT_SUBACCOUNT_INELIGIBLE.
+  AUTH_STRATEGY_BOT_SUBACCOUNT_INELIGIBLE = 75;
+  // The deploy operation identifier names a different strategy bot access
+  // request, or an operation that already ended. HTTP 409,
+  // AUTH_STRATEGY_BOT_OPERATION_CONFLICT.
+  AUTH_STRATEGY_BOT_OPERATION_CONFLICT = 76;
+  // The CreateSubaccount idempotency_key was already used for a different
+  // request under this root account. Read ListSubaccounts to find the
+  // sub-account carrying it. HTTP 409,
+  // AUTH_SUBACCOUNT_IDEMPOTENCY_CONFLICT.
+  AUTH_SUBACCOUNT_IDEMPOTENCY_CONFLICT = 77;
 }
 
 // AuthErrorDetail describes an authentication or account-domain failure.
@@ -308,6 +386,31 @@ message AuthErrorDetail {
   AuthErrorCode code = 1;
   // Human-readable error message.
   string message = 2;
+  // Time in UTC from which the same request may succeed. Set for
+  // AUTH_SOCIAL_ACCOUNT_COOLDOWN and AUTH_SOCIAL_CHANGE_LIMIT_REACHED; empty
+  // otherwise.
+  google.protobuf.Timestamp retry_after = 3;
+  // The server time and the window a signed request's timestamp must fall in.
+  // Set for AUTH_TIMESTAMP_SKEW; empty otherwise.
+  TimestampWindow timestamp_window = 4;
+}
+
+// TimestampWindow is the window in which the server accepts the timestamp of
+// a request signed with an API key: from server_time_ms minus recv_window_ms
+// to server_time_ms plus max_future_ms, both inclusive. Compare
+// server_time_ms with the clock that signed the request to correct its
+// offset.
+message TimestampWindow {
+  // Server time when the request was refused, in milliseconds since the Unix
+  // epoch (UTC).
+  int64 server_time_ms = 1;
+  // Receive window the timestamp was checked against, in milliseconds: the
+  // request's X-API-RECV-WINDOW, from 1 to 60000, or 5000 when the header is
+  // omitted.
+  uint32 recv_window_ms = 2;
+  // How far a timestamp may run ahead of the server time, in milliseconds:
+  // 1000, whatever the receive window.
+  uint32 max_future_ms = 3;
 }
 
 // AcceptTermsRequest records explicit consent to the terms that apply to the caller's root account.

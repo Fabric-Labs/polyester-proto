@@ -70,19 +70,10 @@
             "protoRef": "polyester.type.v1.U128"
           },
           {
-            "name": "trading_revision",
-            "jsonName": "tradingRevision",
-            "number": 6,
-            "doc": "Opaque monotonic revision for the atomic trading, reserved, and available\n values. Higher means newer; zero means no trading state has been observed.",
-            "protoScalar": "uint64",
-            "jsonType": "string",
-            "format": "uint64"
-          },
-          {
             "name": "funding_revision",
             "jsonName": "fundingRevision",
             "number": 7,
-            "doc": "Opaque monotonic revision for the funding value. Higher means newer; zero\n means no funding state has been observed.",
+            "doc": "Opaque monotonic revision for the funding value. Higher means newer; zero\n means no funding state has been observed. Trading values have no\n revision: their position is (trading_epoch, trading_sequence).",
             "protoScalar": "uint64",
             "jsonType": "string",
             "format": "uint64"
@@ -158,7 +149,7 @@
     {
       "name": "ledger.read.v1.BalanceSeries",
       "kind": "message",
-      "doc": "Columnar balance series payload (scaled integers).\n REST renders decimal strings from these values.",
+      "doc": "Columnar balance series payload.\n REST renders decimal strings from these values.",
       "message": {
         "fields": [
           {
@@ -178,14 +169,226 @@
             "protoRef": "ledger.v1.AccountCode"
           },
           {
-            "name": "balance_q",
-            "jsonName": "balanceQ",
-            "number": 3,
-            "doc": "Chart balance in asset units scaled by 1e7 (7 decimals).\n Values are downscaled from 18-decimal ledger balances for compact charting\n and align 1:1 with implicit timestamps.",
+            "name": "balance",
+            "jsonName": "balance",
+            "number": 4,
+            "doc": "Exact balance at each point at fixed 18-decimal ledger scale. Values align\n 1:1 with implicit timestamps.",
             "repeated": true,
+            "protoRef": "polyester.type.v1.U128"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ledger.read.v1.BalanceUpdate",
+      "kind": "message",
+      "doc": "BalanceUpdate is one publication on an account's balance stream.\n\n A TRADING update is one step of the account's Trading balances, at a\n position (trading_epoch, trading_sequence). Within an epoch the sequence\n runs 1, 2, 3 with no gap. A new epoch starts again at 1, and its updates\n up to its first complete one carry every asset the account holds in\n Trading.\n\n A FUNDING update carries one asset's Funding balance. It is not sequenced:\n a higher funding_revision is newer. Its trading_epoch and trading_sequence\n are unset: tell the two kinds apart by account, never by a zero epoch.\n\n Keep the balances exact as follows:\n\n 1. Subscribe to the stream and buffer its updates.\n 2. Call GetBalances and apply its balances. Its position (E, Q) is\n    (trading_epoch, trading_sequence). If it answers unavailable, retry it\n    with a backoff.\n 3. Drop buffered and later TRADING updates of epoch E with a sequence at or\n    below Q; a reconnect can repeat one. Apply E's sequences Q + 1, Q + 2,\n    and so on, in order.\n 4. Keep a dropped set of epochs: every epoch you held before E, and every\n    epoch other than E of an update received before the GetBalances call\n    that answered E began. GetBalances never answers a dropped epoch again,\n    so drop a TRADING update of a dropped epoch without reloading: after a\n    move, the earlier epoch's late updates can still arrive. Reload, from\n    step 2, when:\n    - a TRADING update's epoch is neither E nor dropped, including one\n      buffered while the call ran: the numbering restarted;\n    - its sequence skips a number: an update was missed;\n    - after an incomplete update of E, E's next sequence does not arrive\n      within 2 seconds. FUNDING updates, repeats and updates of dropped\n      epochs do not stop the timer;\n    - the subscription reports that missed publications could not be\n      recovered.\n 5. Apply a FUNDING update when its funding_revision is higher than the one\n    held for its asset.\n\n GetBalances reflects every balance update published before the call began,\n so a reload covers anything the subscription missed in the answer's epoch,\n even a final update of an idle account, and an earlier epoch's Trading\n transfers as below. Show Trading values after an update with complete set:\n in between, the same step continues in the next update.\n\n After a move, a new epoch's Trading values can be older than the previous\n epoch's last ones: its owner may not have applied the latest transfers yet.\n Until its trading_applied_through_ts_ns reaches the last one you saw, the\n epoch is catching up, and its later updates apply those transfers.\n GetBalances waits, or fails with UNAVAILABLE, rather than answer such a\n cut below a Trading transfer the stream published in an earlier epoch,\n including one you never received. Right after a server restart it may not\n know every such transfer, so still count a transfer as applied only by a\n receipt in the current epoch: its leg, or a trading_applied_through_ts_ns\n at or past its ts_ns.",
+      "message": {
+        "fields": [
+          {
+            "name": "account",
+            "jsonName": "account",
+            "number": 1,
+            "doc": "TRADING or FUNDING: which balances this update carries.",
+            "protoRef": "ledger.v1.AccountCode"
+          },
+          {
+            "name": "trading_epoch",
+            "jsonName": "tradingEpoch",
+            "number": 2,
+            "doc": "TRADING only. The Trading numbering this update is in, as GetBalances\n returns it. It changes when the numbering restarts: drop an update of a\n dropped epoch, and reload on any other epoch than the current one\n (step 4). Compare it only for equality; its value has no order.",
             "protoScalar": "uint64",
             "jsonType": "string",
             "format": "uint64"
+          },
+          {
+            "name": "trading_sequence",
+            "jsonName": "tradingSequence",
+            "number": 3,
+            "doc": "TRADING only. This update's place in its epoch, from 1, with no gap.",
+            "protoScalar": "uint64",
+            "jsonType": "string",
+            "format": "uint64"
+          },
+          {
+            "name": "complete",
+            "jsonName": "complete",
+            "number": 4,
+            "doc": "TRADING only. True when the account's Trading values are a consistent\n snapshot after this update; false while the same step continues in the\n next update.",
+            "protoScalar": "bool",
+            "jsonType": "boolean"
+          },
+          {
+            "name": "balances",
+            "jsonName": "balances",
+            "number": 5,
+            "doc": "The assets this update changed, each at most once. A TRADING update sets\n trading, reserved and available; a FUNDING update sets funding and\n funding_revision. The other kind's fields are unset.",
+            "repeated": true,
+            "protoRef": "ledger.read.v1.AssetBalance"
+          },
+          {
+            "name": "transfers",
+            "jsonName": "transfers",
+            "number": 6,
+            "doc": "TRADING only. The Trading transfer legs this update applied, oldest\n first. Each sets asset_id, amount_e18, transfer_code, account_code,\n ts_us, ts_ns, balance_after_e18, is_debit and transfer_id; link_id,\n flow_id, source and destination are unset here and are published on the\n transfer stream and by ListTransfers. After a move, a transfer's legs\n can arrive again in the new epoch: (transfer_id, is_debit) identifies a\n leg.",
+            "repeated": true,
+            "protoRef": "ledger.read.v1.TransferRow"
+          },
+          {
+            "name": "trading_applied_through_ts_ns",
+            "jsonName": "tradingAppliedThroughTsNs",
+            "number": 7,
+            "doc": "TRADING only. Every Trading transfer of the account whose ts_ns is at or\n below this value is applied in this update's balances, whether or not its\n leg was received. It is a receipt within trading_epoch. While a transfer\n of the account could not be applied, this value stays below it, until a\n later balance of that asset includes it; it never passes a transfer that\n is not applied. Nanoseconds since epoch (UTC).",
+            "protoScalar": "uint64",
+            "jsonType": "string",
+            "format": "uint64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ledger.read.v1.CancelStatementExportRequest",
+      "kind": "message",
+      "doc": "CancelStatementExportRequest names the export to cancel.",
+      "message": {
+        "fields": [
+          {
+            "name": "export_id",
+            "jsonName": "exportId",
+            "number": 1,
+            "doc": "Public ID of the export.\n\nPublic ID. ConnectRPC carries it as fixed64 (a decimal string in JSON).",
+            "protoScalar": "fixed64",
+            "jsonType": "string",
+            "format": "fixed64",
+            "validate": {
+              "number": {
+                "gt": "0"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "ledger.read.v1.CancelStatementExportResponse",
+      "kind": "message",
+      "doc": "CancelStatementExportResponse is the canceled export.",
+      "message": {
+        "fields": [
+          {
+            "name": "export",
+            "jsonName": "export",
+            "number": 1,
+            "doc": "The export, CANCELED.",
+            "protoRef": "ledger.read.v1.StatementExport"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ledger.read.v1.CreateStatementExportRequest",
+      "kind": "message",
+      "doc": "CreateStatementExportRequest asks for a whole-period account statement,\n ledger or balances file of one account. The period is at most 366 days long; a longer or empty\n period is INVALID_ARGUMENT.",
+      "message": {
+        "cel": [
+          {
+            "id": "create_statement_export.period_valid",
+            "message": "end_time must be after start_time and at most 366 days after it",
+            "expression": "this.end_time \u003e this.start_time \u0026\u0026 this.end_time - this.start_time \u003c= duration('8784h')"
+          }
+        ],
+        "fields": [
+          {
+            "name": "subaccount_id",
+            "jsonName": "subaccountId",
+            "number": 1,
+            "doc": "Optional public subaccount ID. When omitted, subaccount-scoped API keys\n use their bound subaccount; other callers use their authenticated root\n account. The statement covers that one account only.\n\nPublic ID. ConnectRPC carries it as fixed64 (a decimal string in JSON).",
+            "protoScalar": "fixed64",
+            "jsonType": "string",
+            "format": "fixed64",
+            "validate": {
+              "number": {
+                "gt": "0"
+              }
+            }
+          },
+          {
+            "name": "start_time",
+            "jsonName": "startTime",
+            "number": 2,
+            "doc": "Start of the statement period (UTC), inclusive: after\n 1970-01-01T00:00:00Z and no later than the request.",
+            "protoRef": "google.protobuf.Timestamp",
+            "jsonType": "string",
+            "format": "date-time",
+            "validate": {
+              "required": true
+            }
+          },
+          {
+            "name": "end_time",
+            "jsonName": "endTime",
+            "number": 3,
+            "doc": "End of the statement period (UTC), exclusive, by\n 2262-04-11T23:47:16Z. A period still open when the export is created\n ends at that instant; see StatementExport.complete_through.",
+            "protoRef": "google.protobuf.Timestamp",
+            "jsonType": "string",
+            "format": "date-time",
+            "validate": {
+              "required": true
+            }
+          },
+          {
+            "name": "asset_id",
+            "jsonName": "assetId",
+            "number": 4,
+            "doc": "Optional public unified asset ID. When unset/0, the statement covers\n every asset; an ID that names no asset is refused.",
+            "protoScalar": "uint32",
+            "jsonType": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "idempotency_key",
+            "jsonName": "idempotencyKey",
+            "number": 5,
+            "doc": "Client-chosen key, 1 to 64 characters of letters, digits and `.`, `_`,\n `:` or `-`, unique per root account. Repeating a request with the same\n key returns the same export; the same key with different request fields\n is refused.",
+            "protoScalar": "string",
+            "jsonType": "string",
+            "validate": {
+              "required": true,
+              "string": {
+                "minLen": 1,
+                "maxLen": 64,
+                "pattern": "^[A-Za-z0-9._:-]+$"
+              }
+            }
+          },
+          {
+            "name": "type",
+            "jsonName": "type",
+            "number": 6,
+            "doc": "Kind of file to produce; required. Every type has the same period,\n asset filter, limits and lifecycle; a BALANCES period must also start\n inside the account history.",
+            "protoRef": "ledger.read.v1.StatementExportType",
+            "validate": {
+              "required": true,
+              "enum": {
+                "definedOnly": true
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "ledger.read.v1.CreateStatementExportResponse",
+      "kind": "message",
+      "doc": "CreateStatementExportResponse is the created or existing export.",
+      "message": {
+        "fields": [
+          {
+            "name": "export",
+            "jsonName": "export",
+            "number": 1,
+            "doc": "The export.",
+            "protoRef": "ledger.read.v1.StatementExport"
           }
         ]
       }
@@ -309,12 +512,52 @@
           {
             "name": "ERROR_CODE_UPSTREAM_ERROR",
             "number": 10,
-            "doc": "Upstream dependency error (e.g., transfers store, wallet resolver)."
+            "doc": "Ledger data needed to answer the request is temporarily unavailable.\n Retry later."
           },
           {
             "name": "ERROR_CODE_INVALID_SUBACCOUNT_ID",
             "number": 11,
             "doc": "subaccount_id is zero or not an encoded public subaccount identifier."
+          },
+          {
+            "name": "ERROR_CODE_IDEMPOTENCY_KEY_REUSED",
+            "number": 12,
+            "doc": "The idempotency key was used for a request with other fields."
+          },
+          {
+            "name": "ERROR_CODE_STATEMENT_EXPORT_LIMIT_REACHED",
+            "number": 13,
+            "doc": "The root account already has the most statement exports queued or being\n produced; wait for one to finish."
+          },
+          {
+            "name": "ERROR_CODE_STATEMENT_EXPORT_NOT_READY",
+            "number": 14,
+            "doc": "The statement export's file is not ready yet."
+          },
+          {
+            "name": "ERROR_CODE_STATEMENT_EXPORT_EXPIRED",
+            "number": 15,
+            "doc": "The statement export's file has expired and was deleted."
+          },
+          {
+            "name": "ERROR_CODE_STATEMENT_EXPORT_FAILED",
+            "number": 16,
+            "doc": "The statement export failed and has no file."
+          },
+          {
+            "name": "ERROR_CODE_STATEMENT_EXPORT_NOT_CANCELABLE",
+            "number": 17,
+            "doc": "The statement export already finished, READY, FAILED or EXPIRED, so it\n can no longer be canceled."
+          },
+          {
+            "name": "ERROR_CODE_STATEMENT_EXPORT_CANCELED",
+            "number": 18,
+            "doc": "The statement export was canceled and has no file."
+          },
+          {
+            "name": "ERROR_CODE_STATEMENT_HISTORY_UNAVAILABLE",
+            "number": 19,
+            "doc": "A balances statement's period starts before the earliest instant whose\n balances the account history holds; ErrorDetail.history_available_from\n is that instant."
           }
         ]
       }
@@ -331,6 +574,15 @@
             "number": 1,
             "doc": "Stable error code matching the REST problem+json \"code\" field.",
             "protoRef": "ledger.read.v1.ErrorCode"
+          },
+          {
+            "name": "history_available_from",
+            "jsonName": "historyAvailableFrom",
+            "number": 2,
+            "doc": "Earliest instant whose balances the account history holds. Set only\n with ERROR_CODE_STATEMENT_HISTORY_UNAVAILABLE; REST sends it as the\n problem's `historyAvailableFrom` member.",
+            "protoRef": "google.protobuf.Timestamp",
+            "jsonType": "string",
+            "format": "date-time"
           }
         ]
       }
@@ -460,6 +712,7 @@
     {
       "name": "ledger.read.v1.GetBalancesResponse",
       "kind": "message",
+      "doc": "GetBalancesResponse is the account's balances with the position of its\n Trading values.\n\n The Trading values of every asset are one atomic cut: all are taken at the\n single position (trading_epoch, trading_sequence) the response names, never\n a mix of two positions, and never at a position older than one the balance\n stream already published. The Funding values carry their own\n funding_revision and are not part of that position.",
       "message": {
         "fields": [
           {
@@ -469,6 +722,33 @@
             "doc": "One entry for every supported unified asset, including assets with zero\n balances. Sorted by available trading amount (highest first), then by\n asset symbol alphabetically.",
             "repeated": true,
             "protoRef": "ledger.read.v1.AssetBalance"
+          },
+          {
+            "name": "trading_epoch",
+            "jsonName": "tradingEpoch",
+            "number": 2,
+            "doc": "The Trading numbering the balances' Trading values are in. It changes\n when the numbering restarts: then reload. Compare it only for equality;\n its value has no order. Zero, with trading_sequence zero, when the\n account has no Trading balances yet.",
+            "protoScalar": "uint64",
+            "jsonType": "string",
+            "format": "uint64"
+          },
+          {
+            "name": "trading_sequence",
+            "jsonName": "tradingSequence",
+            "number": 3,
+            "doc": "The Trading sequence the balances' Trading values are at, within\n trading_epoch: apply the balance stream's Trading updates from\n trading_sequence + 1 on (see BalanceUpdate).",
+            "protoScalar": "uint64",
+            "jsonType": "string",
+            "format": "uint64"
+          },
+          {
+            "name": "trading_applied_through_ts_ns",
+            "jsonName": "tradingAppliedThroughTsNs",
+            "number": 4,
+            "doc": "Every Trading transfer of the account whose ts_ns is at or below this\n value is applied in these balances, a receipt within trading_epoch.\n While a transfer of the account could not be applied, this value stays\n below it, until a later balance of that asset includes it; it never\n passes a transfer that is not applied. Nanoseconds since epoch (UTC).",
+            "protoScalar": "uint64",
+            "jsonType": "string",
+            "format": "uint64"
           }
         ]
       }
@@ -753,6 +1033,200 @@
       }
     },
     {
+      "name": "ledger.read.v1.GetStatementExportDownloadUrlRequest",
+      "kind": "message",
+      "doc": "GetStatementExportDownloadUrlRequest names the export whose file to\n download.",
+      "message": {
+        "fields": [
+          {
+            "name": "export_id",
+            "jsonName": "exportId",
+            "number": 1,
+            "doc": "Public ID of the export.\n\nPublic ID. ConnectRPC carries it as fixed64 (a decimal string in JSON).",
+            "protoScalar": "fixed64",
+            "jsonType": "string",
+            "format": "fixed64",
+            "validate": {
+              "number": {
+                "gt": "0"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "ledger.read.v1.GetStatementExportDownloadUrlResponse",
+      "kind": "message",
+      "doc": "GetStatementExportDownloadUrlResponse is a short-lived link to a READY\n export's file.",
+      "message": {
+        "fields": [
+          {
+            "name": "url",
+            "jsonName": "url",
+            "number": 1,
+            "doc": "URL of the file, valid until expires_at. It carries its own\n authorization and needs no credentials, so a browser can open it to save\n the file. Anyone who holds it can download the file until expires_at:\n do not share, store or log it.",
+            "protoScalar": "string",
+            "jsonType": "string"
+          },
+          {
+            "name": "expires_at",
+            "jsonName": "expiresAt",
+            "number": 2,
+            "doc": "When the URL stops working: the exact end of its signature, 60 seconds\n after it was signed for this request, or when the file expires if that\n is sooner. Request a new URL after it.",
+            "protoRef": "google.protobuf.Timestamp",
+            "jsonType": "string",
+            "format": "date-time"
+          },
+          {
+            "name": "filename",
+            "jsonName": "filename",
+            "number": 3,
+            "doc": "Name the download saves the file as, `account-statement-\u003cexportId\u003e.csv`,\n `ledger-\u003cexportId\u003e.csv` or `balances-\u003cexportId\u003e.csv`, by the export's\n type.",
+            "protoScalar": "string",
+            "jsonType": "string"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ledger.read.v1.GetStatementExportRequest",
+      "kind": "message",
+      "doc": "GetStatementExportRequest names one export.",
+      "message": {
+        "fields": [
+          {
+            "name": "export_id",
+            "jsonName": "exportId",
+            "number": 1,
+            "doc": "Public ID of the export.\n\nPublic ID. ConnectRPC carries it as fixed64 (a decimal string in JSON).",
+            "protoScalar": "fixed64",
+            "jsonType": "string",
+            "format": "fixed64",
+            "validate": {
+              "number": {
+                "gt": "0"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "ledger.read.v1.GetStatementExportResponse",
+      "kind": "message",
+      "doc": "GetStatementExportResponse is one export.",
+      "message": {
+        "fields": [
+          {
+            "name": "export",
+            "jsonName": "export",
+            "number": 1,
+            "doc": "The export.",
+            "protoRef": "ledger.read.v1.StatementExport"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ledger.read.v1.ListStatementExportsRequest",
+      "kind": "message",
+      "doc": "ListStatementExportsRequest selects one account's exports.",
+      "message": {
+        "fields": [
+          {
+            "name": "subaccount_id",
+            "jsonName": "subaccountId",
+            "number": 1,
+            "doc": "Optional public subaccount ID, selected as for\n CreateStatementExportRequest.subaccount_id.\n\nPublic ID. ConnectRPC carries it as fixed64 (a decimal string in JSON).",
+            "protoScalar": "fixed64",
+            "jsonType": "string",
+            "format": "fixed64",
+            "validate": {
+              "number": {
+                "gt": "0"
+              }
+            }
+          },
+          {
+            "name": "limit",
+            "jsonName": "limit",
+            "number": 2,
+            "doc": "Maximum exports to return; 0 means 20. At most 100.",
+            "protoScalar": "uint32",
+            "jsonType": "integer",
+            "format": "int32",
+            "validate": {
+              "number": {
+                "lte": "100"
+              }
+            }
+          },
+          {
+            "name": "page_token",
+            "jsonName": "pageToken",
+            "number": 3,
+            "doc": "Opaque keyset cursor from a previous response. The cursor is exclusive and\n bound to the authenticated account and sub-account scope.",
+            "protoScalar": "string",
+            "jsonType": "string",
+            "validate": {
+              "string": {
+                "maxLen": 512
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "ledger.read.v1.ListStatementExportsResponse",
+      "kind": "message",
+      "doc": "ListStatementExportsResponse is a page of exports, newest first.",
+      "message": {
+        "fields": [
+          {
+            "name": "exports",
+            "jsonName": "exports",
+            "number": 1,
+            "doc": "Exports, newest first.",
+            "repeated": true,
+            "protoRef": "ledger.read.v1.StatementExport"
+          },
+          {
+            "name": "next_page_token",
+            "jsonName": "nextPageToken",
+            "number": 2,
+            "doc": "Opaque cursor for the next page. Empty when no more results exist.",
+            "protoScalar": "string",
+            "jsonType": "string",
+            "validate": {
+              "string": {
+                "maxLen": 512
+              }
+            }
+          },
+          {
+            "name": "in_progress_exports",
+            "jsonName": "inProgressExports",
+            "number": 3,
+            "doc": "Exports QUEUED or PROCESSING across the whole root account, its\n subaccounts included, whichever account the list selects: the number a\n new CreateStatementExport counts against max_in_progress_exports.",
+            "protoScalar": "uint32",
+            "jsonType": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "max_in_progress_exports",
+            "jsonName": "maxInProgressExports",
+            "number": 4,
+            "doc": "Most exports the root account may have QUEUED or PROCESSING at a time.\n While in_progress_exports is at it, CreateStatementExport answers\n RESOURCE_EXHAUSTED with STATEMENT_EXPORT_LIMIT_REACHED.",
+            "protoScalar": "uint32",
+            "jsonType": "integer",
+            "format": "int32"
+          }
+        ]
+      }
+    },
+    {
       "name": "ledger.read.v1.ListTransfersRequest",
       "kind": "message",
       "message": {
@@ -760,7 +1234,7 @@
           {
             "id": "list_transfers.timestamp_range_valid",
             "message": "ts_max_us must be \u003e= ts_min_us when both are set",
-            "expression": "this.ts_min_us == 0u || this.ts_max_us == 0u || this.ts_max_us \u003e= this.ts_min_us"
+            "expression": "!has(this.ts_max_us) || this.ts_max_us == 0u || this.ts_max_us \u003e= this.ts_min_us"
           }
         ],
         "fields": [
@@ -808,7 +1282,7 @@
             "name": "ts_max_us",
             "jsonName": "tsMaxUs",
             "number": 5,
-            "doc": "Optional upper transfer timestamp bound in microseconds since epoch (UTC),\n inclusive.",
+            "doc": "Optional upper transfer timestamp bound in microseconds since epoch (UTC),\n inclusive. Omit for no upper bound; an explicit zero returns an empty page.",
             "protoScalar": "uint64",
             "jsonType": "string",
             "format": "uint64"
@@ -964,13 +1438,11 @@
             "format": "int32"
           },
           {
-            "name": "balance_q",
-            "jsonName": "balanceQ",
-            "number": 2,
-            "doc": "Combined Funding and Trading balance in asset units scaled by 1e7\n (7 decimals).",
-            "protoScalar": "uint64",
-            "jsonType": "string",
-            "format": "uint64"
+            "name": "balance",
+            "jsonName": "balance",
+            "number": 4,
+            "doc": "Exact combined Funding and Trading balance across the master account and\n all owned subaccounts at fixed 18-decimal ledger scale.",
+            "protoRef": "polyester.type.v1.U128"
           },
           {
             "name": "equity_q",
@@ -980,6 +1452,239 @@
             "protoScalar": "sint64",
             "jsonType": "string",
             "format": "sint64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ledger.read.v1.StatementExport",
+      "kind": "message",
+      "doc": "StatementExport is a whole-period account statement, ledger or balances\n file produced in the background as one CSV file.\n\n The file is RFC 4180 CSV in UTF-8 with CRLF line endings: the header row,\n then the rows of the period up to complete_through. ACCOUNT_STATEMENT and\n LEDGER rows come oldest first, and a period without movements yields the\n header row alone. Every type reads the same ledger movements of the\n account; type sets the file's rows and columns.\n\n An ACCOUNT_STATEMENT row is the effect of one entry on one account bucket\n in one asset. An entry is one ledger operation, such as a trade with its\n fees, a deposit, a withdrawal step or an internal transfer.\n\n ACCOUNT_STATEMENT columns, in order:\n - `time`: entry time, RFC 3339 in UTC with microseconds, for example\n   `2026-11-12T19:52:07.734123Z`.\n - `entry_id`: entry identifier, an unsigned 128-bit integer as a decimal\n   string. It is the `transfer_id` of the entry's first transfer leg on the\n   account within the export's period, as LedgerReadService.ListTransfers\n   returns it, and is the same whichever asset the export is limited to. A\n   period boundary can fall between the legs of one entry: each export then\n   holds its own part of the entry, under the `transfer_id` of that part's\n   first leg, so do not join rows across periods on `entry_id` alone.\n - `type`: `trade` for a trade's settlement and its fees; otherwise the\n   entry's transfer reason, such as `deposit`, `withdraw`,\n   `internal_transfer`, `funding_to_trading` or `system_adjustment`.\n - `account`: account bucket, `funding` or `trading`.\n - `asset`: asset symbol.\n - `amount`: signed balance change of the entry in whole units of the\n   asset, excluding the fees in `fee`, for example `-5000` or `0.1`. Fees\n   the account receives are included here.\n - `fee`: fees the account paid in the asset for the entry, in whole units\n   of the asset; `0` when none.\n - `balance`: account bucket balance in the asset after the entry, in whole\n   units of the asset. For consecutive rows of the same bucket and asset,\n   each balance equals the previous balance plus `amount` minus `fee`.\n - `link_id`: correlation ID shared by related transfer legs, the trade's\n   match ID for trades; empty when unavailable.\n - `flow_id`: public lifecycle flow ID when the entry belongs to a chain\n   lifecycle flow, such as a deposit, a withdrawal or an internal transfer,\n   linked before the export was created; empty otherwise. A flow linked\n   later, which LedgerReadService.ListTransfers then shows, is not in the\n   file: a new export shows it.\n\n A LEDGER row is one ledger movement: one transfer leg on the account,\n as LedgerReadService.ListTransfers returns it. A trade's settlement is\n several rows, such as its base and quote legs and each fee.\n\n LEDGER columns, in order:\n - `time`: transfer time, RFC 3339 in UTC with microseconds.\n - `transfer_id`: transfer identifier, an unsigned 128-bit integer as a\n   decimal string, as LedgerReadService.ListTransfers returns it. With\n   `account` and `side` it identifies the row.\n - `account`: account bucket, `funding` or `trading`.\n - `asset`: asset symbol.\n - `type`: transfer reason, such as `trade_base`, `trade_quote`,\n   `maker_fee`, `taker_fee`, `rebate`, `deposit`, `withdraw`,\n   `internal_transfer` or `funding_to_trading`.\n - `side`: `debit` when the movement takes from the account bucket,\n   `credit` when it adds to it.\n - `amount`: signed balance change in whole units of the asset: negative\n   for a debit, positive for a credit.\n - `counterparty`: kind of the transfer's other side: `funding_account`,\n   `trading_account`, `external_address`, `private_counterparty`,\n   `fee_account` or `system_account`; empty when unknown.\n - `balance`: account bucket balance in the asset after the movement, in\n   whole units of the asset. For consecutive rows of the same bucket and\n   asset, each balance equals the previous balance plus `amount`.\n - `link_id`: correlation ID shared by related transfer legs, the trade's\n   match ID for trades; empty when unavailable.\n - `flow_id`: public lifecycle flow ID when the transfer belongs to a chain\n   lifecycle flow linked before the export was created; empty otherwise,\n   as for `flow_id` of an account statement.\n\n A BALANCES row is one account bucket in one asset over the period: its\n balance at start_time, the period's ledger movements on it, and its\n balance at complete_through. Rows come sorted by `account`, then `asset`.\n A bucket and asset with a zero balance at both ends and no movement has no\n row, so an account without any yields the header row alone. The period\n must start at or after the earliest instant whose balances the account\n history holds: an earlier start is refused when the export is created\n (CreateStatementExport) and fails the export if that instant moves later\n before the file is produced.\n\n BALANCES columns, in order:\n - `account`: account bucket, `funding` or `trading`.\n - `asset`: asset symbol.\n - `opening_balance`: balance of the bucket in the asset at start_time.\n - `credits`: total the period's movements added to the bucket, the sum of\n   the LEDGER file's credit rows of that bucket and asset; `0` when none.\n - `debits`: total the period's movements took from the bucket, the sum of\n   the LEDGER file's debit rows of that bucket and asset, as a positive\n   amount; `0` when none.\n - `closing_balance`: balance of the bucket in the asset at\n   complete_through. Every row reconciles: `closing_balance` equals\n   `opening_balance` plus `credits` minus `debits`.\n - `movements`: number of the period's ledger movements on the bucket in\n   the asset.\n\n Amounts are exact decimal strings with up to 18 fractional digits and no\n trailing zeros.\n\n A READY file downloads in one of two ways:\n - StatementExportService.GetStatementExportDownloadUrl returns a URL valid\n   for 60 seconds from signing that needs no credentials, so a browser can\n   save the file straight to disk.\n - An authenticated `GET /v1/statements/exports/{exportId}/file` returns the\n   file as `text/csv` and supports HTTP `Range` requests.\n\n Both save the file as `account-statement-\u003cexportId\u003e.csv`,\n `ledger-\u003cexportId\u003e.csv` or `balances-\u003cexportId\u003e.csv`, by type. Before the file is READY\n both answer FAILED_PRECONDITION with STATEMENT_EXPORT_NOT_READY, REST\n `409 Conflict`; a FAILED export answers STATEMENT_EXPORT_FAILED, REST `409`;\n an EXPIRED export, or a file already deleted, answers\n STATEMENT_EXPORT_EXPIRED, REST `410 Gone`, and so does a download URL\n request for a file with less than 5 seconds left; a CANCELED export\n answers STATEMENT_EXPORT_CANCELED, REST `409`. REST errors are\n `application/problem+json` whose `code` is the ErrorCode name, such as\n `STATEMENT_EXPORT_NOT_READY`: `401` without valid credentials, `403\n PERMISSION_DENIED` for an API key without READ_STATEMENTS, `404 NOT_FOUND`\n for an export the caller cannot read, and `503 UPSTREAM_ERROR`, with\n `Retry-After`, when the request can be retried.\n\n An export belongs to the root account whose session or API key created it.\n Any session or API key of that root that may read the export's account can\n read and download it, whichever of them created it. A member of a\n subaccount shared from another root sees only the exports its own root\n created, and the subaccount's owner does not see those: an export of\n another root, or of an account the caller can no longer read, answers\n NOT_FOUND, as one that does not exist.",
+      "message": {
+        "fields": [
+          {
+            "name": "export_id",
+            "jsonName": "exportId",
+            "number": 1,
+            "doc": "Public ID of the export.\n\nPublic ID. ConnectRPC carries it as fixed64 (a decimal string in JSON).",
+            "protoScalar": "fixed64",
+            "jsonType": "string",
+            "format": "fixed64"
+          },
+          {
+            "name": "subaccount_id",
+            "jsonName": "subaccountId",
+            "number": 2,
+            "doc": "Public subaccount ID of the account the statement covers; unset for a\n root account.\n\nPublic ID. ConnectRPC carries it as fixed64 (a decimal string in JSON).",
+            "protoScalar": "fixed64",
+            "jsonType": "string",
+            "format": "fixed64"
+          },
+          {
+            "name": "start_time",
+            "jsonName": "startTime",
+            "number": 3,
+            "doc": "Start of the statement period (UTC), inclusive.",
+            "protoRef": "google.protobuf.Timestamp",
+            "jsonType": "string",
+            "format": "date-time"
+          },
+          {
+            "name": "end_time",
+            "jsonName": "endTime",
+            "number": 4,
+            "doc": "End of the requested statement period (UTC), exclusive.",
+            "protoRef": "google.protobuf.Timestamp",
+            "jsonType": "string",
+            "format": "date-time"
+          },
+          {
+            "name": "asset_id",
+            "jsonName": "assetId",
+            "number": 5,
+            "doc": "Public unified asset ID the statement is limited to; 0 for every asset.",
+            "protoScalar": "uint32",
+            "jsonType": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "idempotency_key",
+            "jsonName": "idempotencyKey",
+            "number": 6,
+            "doc": "Idempotency key of the request that created the export.",
+            "protoScalar": "string",
+            "jsonType": "string"
+          },
+          {
+            "name": "status",
+            "jsonName": "status",
+            "number": 7,
+            "doc": "Where the export is.",
+            "protoRef": "ledger.read.v1.StatementExportStatus"
+          },
+          {
+            "name": "complete_through",
+            "jsonName": "completeThrough",
+            "number": 8,
+            "doc": "End of what the file covers (UTC), exclusive: the earlier of end_time and\n the instant the export was created. Every movement recorded before the\n export was created and before complete_through is in the file.",
+            "protoRef": "google.protobuf.Timestamp",
+            "jsonType": "string",
+            "format": "date-time"
+          },
+          {
+            "name": "movements",
+            "jsonName": "movements",
+            "number": 9,
+            "doc": "Ledger movements written to the file so far; the file's total when\n READY.",
+            "protoScalar": "uint64",
+            "jsonType": "string",
+            "format": "uint64"
+          },
+          {
+            "name": "bytes",
+            "jsonName": "bytes",
+            "number": 10,
+            "doc": "Bytes written to the file so far; the file's size when READY.",
+            "protoScalar": "uint64",
+            "jsonType": "string",
+            "format": "uint64"
+          },
+          {
+            "name": "created_at",
+            "jsonName": "createdAt",
+            "number": 11,
+            "doc": "When the export was created.",
+            "protoRef": "google.protobuf.Timestamp",
+            "jsonType": "string",
+            "format": "date-time"
+          },
+          {
+            "name": "ready_at",
+            "jsonName": "readyAt",
+            "number": 12,
+            "doc": "When the file became READY; unset before.",
+            "protoRef": "google.protobuf.Timestamp",
+            "jsonType": "string",
+            "format": "date-time"
+          },
+          {
+            "name": "expires_at",
+            "jsonName": "expiresAt",
+            "number": 13,
+            "doc": "When a READY file expires, 7 days after ready_at; unset before READY.",
+            "protoRef": "google.protobuf.Timestamp",
+            "jsonType": "string",
+            "format": "date-time"
+          },
+          {
+            "name": "failure_reason",
+            "jsonName": "failureReason",
+            "number": 14,
+            "doc": "Why the export FAILED; unspecified otherwise.",
+            "protoRef": "ledger.read.v1.StatementExportFailureReason"
+          },
+          {
+            "name": "type",
+            "jsonName": "type",
+            "number": 15,
+            "doc": "Kind of file the export produces, as requested.",
+            "protoRef": "ledger.read.v1.StatementExportType"
+          },
+          {
+            "name": "history_available_from",
+            "jsonName": "historyAvailableFrom",
+            "number": 16,
+            "doc": "Earliest instant whose balances the account history holds, which a\n BALANCES export's period must start at or after. Set only when\n failure_reason is STATEMENT_EXPORT_FAILURE_REASON_HISTORY_UNAVAILABLE.",
+            "protoRef": "google.protobuf.Timestamp",
+            "jsonType": "string",
+            "format": "date-time"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ledger.read.v1.StatementExportFailureReason",
+      "kind": "enum",
+      "doc": "StatementExportFailureReason is why a statement export failed.",
+      "enum": {
+        "values": [
+          {
+            "name": "STATEMENT_EXPORT_FAILURE_REASON_TOO_LARGE",
+            "number": 1,
+            "doc": "The period holds more than 4,000,000 ledger movements of the account,\n the most one export reads. Every asset's movements count, even for an\n export limited to one asset: an entry is built from all of its ledger\n operation's movements before the asset's rows are selected. Split the\n period into shorter exports."
+          },
+          {
+            "name": "STATEMENT_EXPORT_FAILURE_REASON_UNAVAILABLE",
+            "number": 2,
+            "doc": "The file could not be produced in time. Create a new export."
+          },
+          {
+            "name": "STATEMENT_EXPORT_FAILURE_REASON_HISTORY_UNAVAILABLE",
+            "number": 3,
+            "doc": "A BALANCES export's period starts before the earliest instant whose\n balances the account history holds, which moved later after the export\n was created. history_available_from is that instant: create a new\n export that starts at or after it."
+          }
+        ]
+      }
+    },
+    {
+      "name": "ledger.read.v1.StatementExportStatus",
+      "kind": "enum",
+      "doc": "StatementExportStatus is where a statement export is.",
+      "enum": {
+        "values": [
+          {
+            "name": "STATEMENT_EXPORT_STATUS_QUEUED",
+            "number": 1,
+            "doc": "Accepted. The export waits until the account history covers its period\n and no other export of the account is being produced."
+          },
+          {
+            "name": "STATEMENT_EXPORT_STATUS_PROCESSING",
+            "number": 2,
+            "doc": "The file is being produced; movements and bytes count its progress."
+          },
+          {
+            "name": "STATEMENT_EXPORT_STATUS_READY",
+            "number": 3,
+            "doc": "The file is complete and can be downloaded until expires_at."
+          },
+          {
+            "name": "STATEMENT_EXPORT_STATUS_FAILED",
+            "number": 4,
+            "doc": "The file could not be produced; failure_reason says why."
+          },
+          {
+            "name": "STATEMENT_EXPORT_STATUS_EXPIRED",
+            "number": 5,
+            "doc": "The file was deleted at expires_at; create a new export for it."
+          },
+          {
+            "name": "STATEMENT_EXPORT_STATUS_CANCELED",
+            "number": 6,
+            "doc": "Canceled with CancelStatementExport before it finished. It has no file\n and no longer counts toward the root account's exports in progress."
+          }
+        ]
+      }
+    },
+    {
+      "name": "ledger.read.v1.StatementExportType",
+      "kind": "enum",
+      "doc": "StatementExportType is the kind of file a statement export produces.",
+      "enum": {
+        "values": [
+          {
+            "name": "ACCOUNT_STATEMENT",
+            "number": 1,
+            "doc": "Account statement: one row per entry, account bucket and asset, with the\n entry's net amount, the fees paid and the balance after it."
+          },
+          {
+            "name": "LEDGER",
+            "number": 2,
+            "doc": "Ledger: one row per ledger movement, each transfer leg on its own, with\n its transfer reason, side, counterparty and the balance after it."
+          },
+          {
+            "name": "BALANCES",
+            "number": 3,
+            "doc": "Balances: one row per account bucket and asset, with its balance at the\n start and at the end of the period and the period's credits and debits.\n Its period must start inside the account history; see\n StatementExport.history_available_from."
           }
         ]
       }
@@ -1082,6 +1787,15 @@
             "doc": "Stable transfer identifier, an unsigned 128-bit integer as a decimal\n string. Both legs of a transfer share it; with account_code and is_debit\n it identifies this row.",
             "protoScalar": "string",
             "jsonType": "string"
+          },
+          {
+            "name": "ts_ns",
+            "jsonName": "tsNs",
+            "number": 16,
+            "doc": "Exact transfer timestamp in nanoseconds since epoch (UTC); ts_us is this\n value divided by 1,000, rounded down. Compare it with a balance update's\n trading_applied_through_ts_ns.",
+            "protoScalar": "uint64",
+            "jsonType": "string",
+            "format": "uint64"
           }
         ]
       }

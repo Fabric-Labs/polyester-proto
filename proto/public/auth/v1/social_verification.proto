@@ -74,10 +74,12 @@ message SocialVerification {
   // a leading "@". For Telegram, the username of the account that submitted the
   // code; empty when that account has no username.
   string handle = 2;
-  // Stable provider-side user identifier. Empty until verification succeeds,
-  // except for Telegram: while the status is STATUS_AWAITING_CONFIRMATION, it is
-  // the numeric user ID of the Telegram account that submitted the code, the
-  // value ConfirmSocialVerification takes.
+  // Stable provider-side user identifier of the linked provider account. Empty
+  // while no account is linked. A restarted X/Twitter or Discord verification
+  // keeps the current link, and this value, until the new verification succeeds
+  // and replaces it. For Telegram, while the status is
+  // STATUS_AWAITING_CONFIRMATION, it is the numeric user ID of the Telegram
+  // account that submitted the code, the value ConfirmSocialVerification takes.
   string provider_user_id = 3;
   // Provider display name of the account being verified, for showing it to the
   // user. Telegram only: the account's name, set once the code is submitted.
@@ -93,7 +95,9 @@ message SocialVerification {
   google.protobuf.Timestamp requested_at = 5;
   // Time in UTC when the current challenge code expires.
   google.protobuf.Timestamp expires_at = 6;
-  // Time in UTC when verification succeeded. Empty until status is STATUS_VERIFIED.
+  // Time in UTC when the linked provider account was last verified. Empty while
+  // no account is linked; kept, like provider_user_id, while a restarted
+  // verification runs.
   google.protobuf.Timestamp verified_at = 7;
   // Number of recorded provider-check attempts for this challenge.
   int32 attempts = 9;
@@ -101,14 +105,33 @@ message SocialVerification {
   // is no recorded error.
   string last_error = 10;
   // Stable machine-readable error code for the current failed verification.
-  // AUTH_UNSPECIFIED when no typed error applies.
+  // Unspecified when no typed error applies. REST JSON writes the value
+  // without the AUTH_ prefix, for example SOCIAL_ACCOUNT_COOLDOWN; ConnectRPC
+  // writes its full name, AUTH_SOCIAL_ACCOUNT_COOLDOWN.
   AuthErrorCode error_code = 16;
   // Time in UTC when this verification state last changed.
   google.protobuf.Timestamp updated_at = 15;
+  // Time in UTC from which a new verification may succeed, when this one
+  // failed with error_code SOCIAL_ACCOUNT_COOLDOWN or
+  // SOCIAL_CHANGE_LIMIT_REACHED (in ConnectRPC, AUTH_SOCIAL_ACCOUNT_COOLDOWN
+  // or AUTH_SOCIAL_CHANGE_LIMIT_REACHED). Empty otherwise.
+  google.protobuf.Timestamp retry_after = 18;
+  // Time in UTC from which the caller may change or unlink its X/Twitter or
+  // Discord account again. Each provider allows one change or unlink per 30
+  // days; until this time, changing or unlinking the linked account fails with
+  // AUTH_SOCIAL_CHANGE_LIMIT_REACHED and a retry_after equal to it. Set
+  // whenever the limit applies, whether or not a verification failed. Empty
+  // when a change or unlink is allowed now, and always for Telegram. A first
+  // link, a link after an unlink, and a re-verification of the linked
+  // X/Twitter handle are not changes and are allowed while it is set.
+  google.protobuf.Timestamp change_available_at = 19;
 }
 
 // StartSocialVerificationRequest starts or restarts social account verification.
-// Starting again for the same provider replaces the previous challenge.
+// Starting again for the same provider replaces the previous challenge. A linked
+// X/Twitter or Discord account stays linked until the new verification
+// succeeds; then the newly verified account replaces it, which counts as the
+// provider's one change per 30 days.
 message StartSocialVerificationRequest {
   option (buf.validate.message).cel = {
     id: "twitter_handle_format"
@@ -138,10 +161,8 @@ message StartSocialVerificationRequest {
 
   // Provider account to verify.
   SocialProvider provider = 1 [
-    (buf.validate.field).enum = {
-      defined_only: true
-      not_in: [0]
-    },
+    (buf.validate.field).required = true,
+    (buf.validate.field).enum.defined_only = true,
     (google.api.field_behavior) = REQUIRED
   ];
   // Verification method. If unspecified, profile verification is used for
@@ -188,10 +209,8 @@ message StartSocialVerificationResponse {
 message SocialVerificationReadyRequest {
   // Provider account to check.
   SocialProvider provider = 1 [
-    (buf.validate.field).enum = {
-      defined_only: true
-      not_in: [0]
-    },
+    (buf.validate.field).required = true,
+    (buf.validate.field).enum.defined_only = true,
     (google.api.field_behavior) = REQUIRED
   ];
 }
@@ -208,10 +227,8 @@ message SocialVerificationReadyResponse {
 message GetSocialVerificationRequest {
   // Provider account to inspect.
   SocialProvider provider = 1 [
-    (buf.validate.field).enum = {
-      defined_only: true
-      not_in: [0]
-    },
+    (buf.validate.field).required = true,
+    (buf.validate.field).enum.defined_only = true,
     (google.api.field_behavior) = REQUIRED
   ];
 }
@@ -236,10 +253,8 @@ message ConfirmSocialVerificationRequest {
 
   // Provider account to confirm. Only TELEGRAM is accepted.
   SocialProvider provider = 1 [
-    (buf.validate.field).enum = {
-      defined_only: true
-      not_in: [0]
-    },
+    (buf.validate.field).required = true,
+    (buf.validate.field).enum.defined_only = true,
     (google.api.field_behavior) = REQUIRED
   ];
   // Provider user ID the user confirms, as provider_user_id of the verification
@@ -266,18 +281,10 @@ message ConfirmSocialVerificationResponse {
 // UnlinkSocialAccountRequest removes the caller's linked provider account, or
 // cancels a link in progress.
 message UnlinkSocialAccountRequest {
-  option (buf.validate.message).cel = {
-    id: "unlink_telegram_only"
-    message: "only a telegram account can be unlinked"
-    expression: "this.provider == 3"
-  };
-
-  // Provider account to unlink. Only TELEGRAM is accepted.
+  // Provider account to unlink.
   SocialProvider provider = 1 [
-    (buf.validate.field).enum = {
-      defined_only: true
-      not_in: [0]
-    },
+    (buf.validate.field).required = true,
+    (buf.validate.field).enum.defined_only = true,
     (google.api.field_behavior) = REQUIRED
   ];
 }
@@ -297,15 +304,31 @@ service SocialVerificationService {
   // For Telegram, open action_url to send the code to the Polyester bot, then
   // confirm the account with ConfirmSocialVerification.
   // AUTH_SOCIAL_VERIFICATION_INVALID_STATE for Telegram means a Telegram account is already linked; unlink it first.
+  // While an X/Twitter or Discord account is linked, starting again can change
+  // it. AUTH_SOCIAL_CHANGE_LIMIT_REACHED means the account changed or unlinked
+  // that provider's account less than 30 days ago; the detail's retry_after
+  // says when it may again, as change_available_at from GetSocialVerification
+  // does beforehand. That limit is checked before any step-up is asked for.
+  // Otherwise the caller needs enrolled MFA and a fresh, single-use step-up
+  // proof in the X-Auth-Step-Up header: AUTH_MFA_NOT_ENROLLED means enroll MFA
+  // first; AUTH_STEP_UP_REQUIRED and AUTH_STEP_UP_PROOF_UNAVAILABLE mean
+  // complete a new fresh step-up and retry.
+  // The new verification fails with error_code SOCIAL_ACCOUNT_COOLDOWN (in
+  // ConnectRPC, AUTH_SOCIAL_ACCOUNT_COOLDOWN) when the verified account was
+  // unlinked from another Polyester account less than 30 days ago, and
+  // SOCIAL_CHANGE_LIMIT_REACHED (AUTH_SOCIAL_CHANGE_LIMIT_REACHED) when it
+  // would replace a link within 30 days of the last change; retry_after says
+  // when.
   rpc StartSocialVerification(StartSocialVerificationRequest) returns (StartSocialVerificationResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.mfa_requirement) = MFA_CONDITIONAL;
     option (google.api.http) = {
       post: "/v1/auth/social/verification:start"
       body: "*"
     };
     option (gnostic.openapi.v3.operation) = {
       summary: "Start Social Verification"
-      description: "Issue a challenge code for the caller to submit through the provider-specific verification flow."
+      description: "Issue a challenge code for the caller to submit through the provider-specific verification flow. While an X/Twitter or Discord account is linked, AUTH_SOCIAL_CHANGE_LIMIT_REACHED, checked before any step-up, means wait until retry_after; otherwise it needs enrolled MFA and a fresh step-up proof in the X-Auth-Step-Up header."
       tags: "Auth Service"
     };
   }
@@ -332,45 +355,60 @@ service SocialVerificationService {
   // linked Telegram account becomes a channel to the account, so the caller
   // needs enrolled MFA and a fresh, single-use step-up proof in the
   // X-Auth-Step-Up header, obtained by completing an MFA challenge for fresh
-  // step-up. The link consumes the proof; a retried confirmation of an existing
-  // link needs no new proof.
+  // step-up, which the link consumes. An MFA-elevated session (one that
+  // completed an MFA challenge in the last 30 minutes) needs no proof. A
+  // retried confirmation of an existing link needs no new proof.
   // AUTH_RESOURCE_NOT_FOUND means no verification exists; start one first.
   // AUTH_SOCIAL_VERIFICATION_EXPIRED means the challenge window passed; start a new verification.
   // AUTH_SOCIAL_VERIFICATION_INVALID_STATE means no submitted account awaits confirmation, or provider_user_id is not the account that submitted the code.
   // AUTH_SOCIAL_ACCOUNT_ALREADY_LINKED means that Telegram account is linked to another Polyester account; the verification fails.
-  // AUTH_MFA_NOT_ENROLLED means enroll MFA first; AUTH_STEP_UP_REQUIRED and AUTH_STEP_UP_PROOF_UNAVAILABLE mean complete a new fresh step-up and retry.
+  // AUTH_MFA_NOT_ENROLLED means enroll MFA first; AUTH_STEP_UP_REQUIRED and AUTH_STEP_UP_PROOF_UNAVAILABLE mean complete a new MFA challenge and retry with the elevated session it returns.
   rpc ConfirmSocialVerification(ConfirmSocialVerificationRequest) returns (ConfirmSocialVerificationResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
-    option (polyester.api.mfa_requirement) = MFA_FRESH_STEP_UP;
+    option (polyester.api.mfa_requirement) = MFA_RECENT;
     option (google.api.http) = {
       post: "/v1/auth/social/verification:confirm"
       body: "*"
     };
     option (gnostic.openapi.v3.operation) = {
       summary: "Confirm Social Verification"
-      description: "Link the Telegram account that submitted the caller's challenge code, after the user confirmed it. Requires enrolled MFA and a fresh step-up proof in the X-Auth-Step-Up header. AUTH_MFA_NOT_ENROLLED means enroll MFA first. AUTH_SOCIAL_VERIFICATION_EXPIRED means start a new challenge. AUTH_SOCIAL_VERIFICATION_INVALID_STATE means no matching account awaits confirmation. AUTH_SOCIAL_ACCOUNT_ALREADY_LINKED means the account is linked to another Polyester account."
+      description: "Link the Telegram account that submitted the caller's challenge code, after the user confirmed it. Requires enrolled MFA and a fresh step-up proof in the X-Auth-Step-Up header, or none from an MFA-elevated session. AUTH_MFA_NOT_ENROLLED means enroll MFA first. AUTH_SOCIAL_VERIFICATION_EXPIRED means start a new challenge. AUTH_SOCIAL_VERIFICATION_INVALID_STATE means no matching account awaits confirmation. AUTH_SOCIAL_ACCOUNT_ALREADY_LINKED means the account is linked to another Polyester account."
       tags: "Auth Service"
     };
   }
 
-  // Unlink the caller's Telegram account, or cancel a Telegram link in progress.
-  // Unlinking again succeeds and changes nothing. To link again, start a new
-  // verification.
+  // Unlink the caller's X/Twitter, Discord or Telegram account, or cancel a link
+  // in progress. Unlinking again succeeds and changes nothing. To link again,
+  // start a new verification.
+  // Unlinking a linked X/Twitter or Discord account counts as the provider's
+  // one change per 30 days: AUTH_SOCIAL_CHANGE_LIMIT_REACHED means the account
+  // changed or unlinked that provider's account less than 30 days ago, and the
+  // detail's retry_after says when it may again, as change_available_at from
+  // GetSocialVerification does beforehand. That limit is checked before any
+  // step-up is asked for. Otherwise the unlink needs enrolled MFA and a fresh,
+  // single-use step-up proof in the X-Auth-Step-Up header
+  // (AUTH_MFA_NOT_ENROLLED, AUTH_STEP_UP_REQUIRED, AUTH_STEP_UP_PROOF_UNAVAILABLE
+  // as for StartSocialVerification). For 30 days after it is unlinked, the
+  // account can be linked again only to this Polyester account.
   rpc UnlinkSocialAccount(UnlinkSocialAccountRequest) returns (UnlinkSocialAccountResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.mfa_requirement) = MFA_CONDITIONAL;
     option (google.api.http) = {
       post: "/v1/auth/social/verification:unlink"
       body: "*"
     };
     option (gnostic.openapi.v3.operation) = {
       summary: "Unlink Social Account"
-      description: "Unlink the caller's Telegram account, or cancel a Telegram link in progress. Repeating it changes nothing."
+      description: "Unlink the caller's X/Twitter, Discord or Telegram account, or cancel a link in progress. Repeating it changes nothing. An X/Twitter or Discord unlink counts as the provider's one change per 30 days: AUTH_SOCIAL_CHANGE_LIMIT_REACHED, checked before any step-up, means wait until retry_after; otherwise it needs enrolled MFA and a fresh step-up proof in the X-Auth-Step-Up header."
       tags: "Auth Service"
     };
   }
 
   // Get current verification status for the caller.
   // A failed verification uses error_code for its machine-readable outcome.
+  // change_available_at says, before the caller starts, whether the linked
+  // X/Twitter or Discord account can be changed or unlinked now, and if not,
+  // when.
   // An API key needs READ_SOCIAL_VERIFICATION and must be scoped to the main
   // account. It reads the status only: provider, method, handle, status, and
   // verification time, with every other field left empty.
@@ -380,7 +418,7 @@ service SocialVerificationService {
     option (google.api.http) = {get: "/v1/auth/social/verification"};
     option (gnostic.openapi.v3.operation) = {
       summary: "Get Social Verification"
-      description: "Retrieve current social verification status and any typed failure code for the caller. An API key needs READ_SOCIAL_VERIFICATION and must be scoped to the main account; it reads the status only: provider, method, handle, status, and verification time."
+      description: "Retrieve current social verification status, any typed failure code, and when a linked X/Twitter or Discord account can next be changed or unlinked (change_available_at). An API key needs READ_SOCIAL_VERIFICATION and must be scoped to the main account; it reads the status only: provider, method, handle, status, and verification time."
       tags: "Auth Service"
     };
   }
