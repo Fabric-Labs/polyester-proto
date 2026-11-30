@@ -3,6 +3,41 @@
 Public contract publications to `develop`, newest first. Each entry lists
 the change notes it published; read them under `changes/`.
 
+## 2026-11-30 — develop-20261130T130121Z
+
+devnet 0.94.0: GetModifyOrderResult, statement export options (reporting currency, CSV/PDF), order lineage filters, trigger status, resume and retry semantics, Swap versions and ListSwapOrders, internal transfer batch request hashes, strategy bot pause and stop reasons, BatchReplaceOrders accepted_ts from the account engine.
+
+- [2026-11-26T0345Z-ledger-read-v1](changes/2026-11-26T0345Z-ledger-read-v1.md): changed `ledger.read.v1.StatementExportService`.
+- [2026-11-26T0521Z-ledger-read-v1](changes/2026-11-26T0521Z-ledger-read-v1.md): changed `ledger.read.v1.LedgerReadService`. **Breaking.**
+- [2026-11-26T0630Z-strategies-v1](changes/2026-11-26T0630Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-11-26T0631Z-auth-v1](changes/2026-11-26T0631Z-auth-v1.md): added `auth.v1.AccountActivityService`, `auth.v1.SubaccountViewService`.
+- [2026-11-26T1424Z-auth-v1](changes/2026-11-26T1424Z-auth-v1.md): changed `auth.v1.ApiKeyService`. **Breaking.**
+- [2026-11-26T1529Z-strategies-v1](changes/2026-11-26T1529Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-11-27T0455Z-orders-v1](changes/2026-11-27T0455Z-orders-v1.md): changed `orders.v1.OrdersReadService`, `swap.quickswap.v1.QuickSwapService`.
+- [2026-11-27T0508Z-orders-v1](changes/2026-11-27T0508Z-orders-v1.md): changed `orders.v1.OrdersService`.
+- [2026-11-27T0729Z-strategies-v1](changes/2026-11-27T0729Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-11-27T0806Z-orders-v1](changes/2026-11-27T0806Z-orders-v1.md): changed `orders.v1.OrdersService`.
+- [2026-11-27T0824Z-orders-v1](changes/2026-11-27T0824Z-orders-v1.md): changed `orders.v1.OrdersService`, `triggers.v1.TriggersService`.
+- [2026-11-27T1358Z-triggers-v1](changes/2026-11-27T1358Z-triggers-v1.md): changed `triggers.v1.TriggersService`.
+- [2026-11-27T1434Z-ledger-read-v1](changes/2026-11-27T1434Z-ledger-read-v1.md): changed `ledger.read.v1.StatementExportService`.
+- [2026-11-27T1531Z-orders-v1](changes/2026-11-27T1531Z-orders-v1.md): added `orders.v1.OrdersReadService`.
+- [2026-11-27T1610Z-triggers-v1](changes/2026-11-27T1610Z-triggers-v1.md): changed `triggers.v1.TriggersService`.
+- [2026-11-27T2058Z-triggers-v1](changes/2026-11-27T2058Z-triggers-v1.md): changed `triggers.v1.TriggersService`.
+- [2026-11-27T2131Z-strategies-v1](changes/2026-11-27T2131Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-11-27T2156Z-orders-v1](changes/2026-11-27T2156Z-orders-v1.md): changed `orders.v1.OrdersService`.
+- [2026-11-27T2245Z-orders-v1](changes/2026-11-27T2245Z-orders-v1.md): changed `orders.v1.OrdersReadService`.
+- [2026-11-28T0206Z-triggers-v1](changes/2026-11-28T0206Z-triggers-v1.md): changed `triggers.v1.TriggersService`.
+- [2026-11-28T0303Z-orders-v1](changes/2026-11-28T0303Z-orders-v1.md): changed `orders.v1.OrdersService`, `orders.v1.OrdersReadService`.
+- [2026-11-28T1618Z-orders-v1](changes/2026-11-28T1618Z-orders-v1.md): added `orders.v1.OrdersReadService`.
+- [2026-11-28T1750Z-strategies-v1](changes/2026-11-28T1750Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-11-28T1928Z-strategies-v1](changes/2026-11-28T1928Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-11-29T0817Z-orders-v1](changes/2026-11-29T0817Z-orders-v1.md): changed `orders.v1.OrdersReadService`, `orders.v1.OrdersService`.
+- [2026-11-29T1452Z-swap-v1](changes/2026-11-29T1452Z-swap-v1.md): changed `swap.v1.SwapService`. **Breaking.**
+- [2026-11-29T1758Z-transfer-v1](changes/2026-11-29T1758Z-transfer-v1.md): changed `transfer.v1.InternalTransferService`.
+- [2026-11-30T0015Z-swap-v1](changes/2026-11-30T0015Z-swap-v1.md): changed `swap.v1.SwapService`, `chain.withdraw.v1.AutoWithdrawService`.
+- [2026-11-30T0130Z-privatews-v1](changes/2026-11-30T0130Z-privatews-v1.md): changed `auth.v1.AuthService`.
+- [2026-11-30T0507Z-orders-v1](changes/2026-11-30T0507Z-orders-v1.md): changed `orders.v1.OrdersReadService`.
+
 ## 2026-11-26 — develop-20261126T142600Z
 
 API reference fixes: admin API key operations, internal-transfer batch and order examples.

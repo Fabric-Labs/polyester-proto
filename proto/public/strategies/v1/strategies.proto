@@ -172,12 +172,10 @@ enum ErrorCode {
   FUNDING_SOURCE_IS_BOT = 44;
   // The bot may still trade, so its funds can't be returned yet: it is
   // deploying, running, paused or stopping, or its stop isn't complete.
-  // Retry once the bot reads STOPPED. If the bot reads STOPPED but an API-key
-  // call still gets BOT_NOT_STOPPED because the bot's access is still live,
-  // its owner must first call ReturnBotFunds from their own interactive
-  // session to end that access; retrying with the API key alone cannot.
-  // Afterwards a root-scoped API key with RETURN_STRATEGY_BOT_FUNDS can return
-  // the funds. Retry a recorded return with the same idempotency key.
+  // Retry once the bot reads STOPPED. Shortly after the bot reads STOPPED,
+  // while its access is still being ended, an API-key call can still get
+  // BOT_NOT_STOPPED: retry with the same key and the same idempotency key
+  // after a short backoff.
   BOT_NOT_STOPPED = 45;
   // The bot's subaccount has no available balance to return, or the return
   // under the idempotency key ended with nothing moved.
@@ -308,6 +306,10 @@ enum NotBacktestableReason {
   // indicator, which the price history a backtest replays does
   // not include.
   READS_VOLUME = 6;
+  // It places conditional orders, such as a stop-loss, a take-profit or a
+  // trailing stop, which are not backtested yet. A backtest ends with it at
+  // the bot's first conditional order.
+  PLACES_TRIGGERS = 7;
 }
 
 // Money is an exact amount of one asset.
@@ -1289,9 +1291,11 @@ message Bot {
     // STOPPING.
     STOPPED = 4;
     // Paused, by itself, after an environment reset, after its calls
-    // failed too many times in a row, or because it found one of its own
-    // orders whose placement it hadn't recorded: status_reason says why.
-    // Its orders stay.
+    // failed too many times in a row, because it found one of its own
+    // orders whose placement it hadn't recorded, because a trigger or OCO it
+    // created couldn't be confirmed, or because an order of its was changed
+    // outside it and the replacement couldn't be followed: status_reason
+    // says why. Its orders stay.
     // Read only once the bot's pause has been reported to the service;
     // until then a paused bot reads RUNNING. A paused bot that is being
     // stopped reads STOPPING.
@@ -1299,6 +1303,8 @@ message Bot {
   }
 
   // PauseReason is why a PAUSED bot paused, beside the status_reason text.
+  // A STOPPING bot has one too while its stop waits for a trigger or OCO it
+  // created to be confirmed (UNCONFIRMED_TRIGGER).
   enum PauseReason {
     // Not paused, or the reason is not known.
     PAUSE_REASON_UNSPECIFIED = 0;
@@ -1313,6 +1319,18 @@ message Bot {
     // recorded, for example after a restart, and paused so you can check its
     // state; status_reason says so.
     UNRECORDED_ORDER = 4;
+    // The bot created a trigger or an OCO whose result the exchange could
+    // not confirm, so the bot paused rather than act without knowing whether
+    // it exists; status_reason says so. A stop that keeps the bot's orders
+    // completes, handing it to the subaccount as it may be; a stop that
+    // cancels them waits until its result is known, and the bot reads
+    // STOPPING with this reason meanwhile.
+    UNCONFIRMED_TRIGGER = 5;
+    // An order of the bot was changed outside the bot, and its replacement
+    // ended where the bot couldn't follow it, so the bot paused rather than
+    // trade on orders and positions it can't account for; status_reason
+    // says so.
+    REPLACED_ORDER_UNTRACKED = 6;
   }
 
   // Public bot ID.
@@ -1325,7 +1343,9 @@ message Bot {
   // Current state.
   Status status = 4;
   // Why the bot paused, in words: the bot's own message when it decided
-  // to pause, else a sentence for pause_reason. Set only with PAUSED.
+  // to pause, else a sentence for pause_reason. Set only with PAUSED, and
+  // with STOPPING while the stop waits for a trigger or OCO the bot created
+  // to be confirmed (UNCONFIRMED_TRIGGER).
   string status_reason = 5;
   // The version it runs.
   string version_id = 6;
@@ -1352,7 +1372,9 @@ message Bot {
   // When the bot last started running. Set only while it is RUNNING.
   google.protobuf.Timestamp running_since = 14;
   // Why the bot paused. Set only with PAUSED, which is read only once the
-  // bot's pause has been reported to the service.
+  // bot's pause has been reported to the service, and with STOPPING while
+  // the stop waits for a trigger or OCO the bot created to be confirmed
+  // (UNCONFIRMED_TRIGGER).
   PauseReason pause_reason = 15;
   // What the bot did in each of the last 24 hours, oldest first, ending with
   // the current UTC hour, which is still under way. An hour it did nothing
@@ -1511,7 +1533,9 @@ message StopBotResponse {
   // has been reported complete to the service, and STOPPED after. GetBot
   // reads the rest of the bot.
   Bot bot = 1;
-  // The stop mode the bot is being stopped with.
+  // The stop mode the bot is being stopped with: the mode in effect. A
+  // KEEP_ORDERS call that asks to take a CANCEL_ORDERS stop over reads
+  // CANCEL_ORDERS until the take-over happens.
   StopMode mode = 2;
 }
 
@@ -1578,10 +1602,23 @@ message ReturnBotFundsResponse {
   BotFundsReturn funds_return = 1;
 }
 
-// GetBotFundsReturnRequest reads one return of the caller's.
+// GetBotFundsReturnRequest reads one return of the caller's: by its return
+// ID, or the latest of a bot's.
 message GetBotFundsReturnRequest {
+  // Exactly one of return_id and bot_id: a zero value counts as unset.
+  option (buf.validate.message).oneof = {
+    fields: [
+      "return_id",
+      "bot_id"
+    ]
+    required: true
+  };
+
   // Public return ID, as ReturnBotFunds answered it.
-  fixed64 return_id = 1 [(buf.validate.field).fixed64.gt = 0];
+  fixed64 return_id = 1;
+  // Public bot ID: reads the bot's latest return, the one requested last,
+  // such as to show it again after a page reload.
+  fixed64 bot_id = 2;
 }
 
 // GetBotFundsReturnResponse is the return as it stands.
@@ -2347,6 +2384,12 @@ message CommunityBacktest {
   BacktestReport report = 5;
   // Why it failed. Set only when status is FAILED.
   string failure = 6;
+  // A short equity curve for previews such as a listing card: at most 64
+  // points of the report's equity curve, oldest first, each exactly as the
+  // report holds it. It always holds the curve's first and last points and
+  // the peaks and troughs of every largest fall the report states. Set only
+  // when status is DONE.
+  repeated EquityPoint sparkline = 7;
 }
 
 // CommunityStrategySummary is one public community listing, as lists show
@@ -3356,13 +3399,10 @@ service StrategiesService {
   //
   // Errors:
   // - FAILED_PRECONDITION: BOT_NOT_STOPPED while the bot may still trade
-  //   (deploying, running, paused, stopping). If the bot reads STOPPED but an
-  //   API-key call gets BOT_NOT_STOPPED because the bot's access is still
-  //   live, its owner must first call ReturnBotFunds from their own
-  //   interactive session to end that access; retrying with the API key alone
-  //   cannot. Afterwards a root-scoped API key with RETURN_STRATEGY_BOT_FUNDS
-  //   can return the funds; retry a recorded return with the same idempotency
-  //   key. NOTHING_TO_RETURN when the
+  //   (deploying, running, paused, stopping). Shortly after the bot reads
+  //   STOPPED, while its access is still being ended, an API-key call can
+  //   still get BOT_NOT_STOPPED: retry with the same key and the same
+  //   idempotency key after a short backoff. NOTHING_TO_RETURN when the
   //   subaccount has no available balance, or the return under the key ended
   //   with nothing moved.
   // - ALREADY_EXISTS: IDEMPOTENCY_CONFLICT when the key names another bot's
@@ -3386,10 +3426,12 @@ service StrategiesService {
   }
 
   // GetBotFundsReturn reads one of the caller's returns of a stopped bot's
-  // funds, by the return ID ReturnBotFunds answered.
+  // funds: by the return ID ReturnBotFunds answered, or, by bot ID, the
+  // bot's latest return, the one requested last.
   //
   // Errors:
-  // - NOT_FOUND: the caller has no such return.
+  // - INVALID_ARGUMENT: neither or both of return_id and bot_id are set.
+  // - NOT_FOUND: the caller has no such return, or no return of the bot.
   // - PERMISSION_DENIED: AUTH_API_KEY_ACCESS_DENIED when the API key's policy
   //   does not grant READ_STRATEGIES or the key is scoped to a subaccount.
   // - UNAUTHENTICATED: missing or invalid credentials.
@@ -3399,7 +3441,7 @@ service StrategiesService {
     option (polyester.api.authentication_methods) = API_KEY;
     option (gnostic.openapi.v3.operation) = {
       summary: "Get Bot Funds Return"
-      description: "Read one return of a stopped bot's funds to the owner's main account, by its return ID. An API key needs READ_STRATEGIES and must be scoped to the main account."
+      description: "Read one return of a stopped bot's funds to the owner's main account, by its return ID, or the bot's latest return by its bot ID. An API key needs READ_STRATEGIES and must be scoped to the main account."
       tags: "Strategies Service"
     };
   }
@@ -3413,11 +3455,23 @@ service StrategiesService {
   // deploy before the bot starts. The stop is recorded before the call answers; the bot then
   // reads STOPPING, with no deadline, until its stop is reported complete to
   // the service, and STOPPED after. A KEEP_ORDERS stop is complete once the
-  // bot's in-flight orders are settled: the orders it hands over never hold
-  // it in STOPPING. A CANCEL_ORDERS stop is complete once every cancelled
-  // order has ended and its fills are reconciled. On a bot already STOPPING, a call in the same mode
+  // bot's in-flight orders are settled, a trigger or OCO whose result
+  // couldn't be confirmed excepted, which it hands over as it may be: the
+  // orders it hands over never hold it in STOPPING. A CANCEL_ORDERS stop is
+  // complete once every cancelled order has ended and its fills are
+  // reconciled, and waits for such a trigger or OCO until its result is
+  // known (UNCONFIRMED_TRIGGER). On a bot already STOPPING, a call in the same mode
   // returns the existing stop, its status as it stands now; one in the
-  // other mode is BOT_ALREADY_STOPPING. Stopping takes no MFA.
+  // other mode is BOT_ALREADY_STOPPING, but for KEEP_ORDERS over a
+  // CANCEL_ORDERS stop that waits only for a trigger or OCO whose result
+  // couldn't be confirmed (UNCONFIRMED_TRIGGER, its status_reason saying so):
+  // that asks to take the stop over. The request is durable: once the stop
+  // waits only for that trigger or OCO, it is taken over, keeping the bot's
+  // orders and handing the unconfirmed trigger to the subaccount as it may
+  // be. Until then the call and its replays answer mode CANCEL_ORDERS, the
+  // mode in effect, and if the stop completes in that mode first, the
+  // request ends with it. The bot reads STOPPING until the stop completes.
+  // Stopping takes no MFA.
   //
   // Who may stop: the bot's owner, with a session or an API key scoped to
   // the main account whose policy grants STOP_STRATEGIES; or a member of the

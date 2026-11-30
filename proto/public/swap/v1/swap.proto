@@ -426,10 +426,14 @@ message SwapProgress {
   // then.
   google.protobuf.Timestamp deadline = 4;
   // A TWAP's slices in index order, at most 50, including future slices.
-  // Empty at market.
+  // A TWAP of 50 slices or fewer lists them all. Longer TWAPs list slices
+  // 0 through 49 until a later slice has executed_at set, then the 50
+  // consecutive slices ending at the highest index with executed_at set.
+  // Skipped slots without executed_at never move the window, including
+  // when the Swap ends. Empty at market.
   repeated SwapSlice slices = 5;
-  // True when the TWAP has more than 50 slices; only the first 50 are
-  // listed, and completed_slices still counts them all.
+  // True when the TWAP has more than 50 slices; only 50 of them are listed,
+  // and completed_slices still counts them all.
   bool slices_truncated = 6;
 }
 
@@ -466,7 +470,10 @@ message Swap {
   polyester.type.v1.U128 unspent_amount_e18 = 12;
   // Destination amount received after fees, in 18-decimal units.
   polyester.type.v1.U128 received_amount_e18 = 13;
-  // The Swap's spot orders, in placement order.
+  // The Swap's spot orders, in placement order, at most 50. A Swap that
+  // placed more lists its 50 most recent, with orders_truncated set;
+  // ListSwapOrders pages through all of them. The Swap's amounts, legs and
+  // progress always count every order.
   repeated SwapOrder orders = 15;
   // When the Swap was created.
   google.protobuf.Timestamp created_at = 16;
@@ -488,6 +495,14 @@ message Swap {
   // nothing was left to stop leaves the Swap's outcome as it would have been
   // (for example COMPLETED), with this set.
   google.protobuf.Timestamp cancel_requested_at = 22;
+  // True when the Swap placed more than 50 orders; orders lists only the 50
+  // most recent.
+  bool orders_truncated = 23;
+  // Positive version of this Swap. Every change to a field raises it. For
+  // the same swap_id, a higher version is newer and equal versions have
+  // identical fields. Later changes to market step sizes or asset scales
+  // leave an ended Swap's outcome unchanged. Versions may skip numbers.
+  uint64 version = 24;
 }
 
 // QuoteSwapRequest asks for a quote of terms.
@@ -600,6 +615,28 @@ message ListSwapsResponse {
   string next_page_token = 2;
 }
 
+// ListSwapOrdersRequest lists the spot orders of one of the caller's Swaps,
+// newest first.
+message ListSwapOrdersRequest {
+  // Swap ID.
+  fixed64 swap_id = 1 [(buf.validate.field).fixed64.gt = 0];
+  // Maximum number of orders to return: 0 means 50, at most 200.
+  uint32 limit = 2 [(buf.validate.field).uint32.lte = 200];
+  // Opaque, exclusive, keyset-backed cursor from a previous response's
+  // next_page_token. It is bound to the caller and swap_id; reuse it only
+  // with the same swap_id. Empty for the first page.
+  string page_token = 3 [(buf.validate.field).string.max_len = 256];
+}
+
+// ListSwapOrdersResponse returns one page of a Swap's orders, newest first.
+message ListSwapOrdersResponse {
+  // Orders most recently placed first: by slice, then leg, then placement
+  // within the leg, all descending. Each is as GetSwap lists it.
+  repeated SwapOrder orders = 1;
+  // Cursor for the next, older page. Empty when no more orders exist.
+  string next_page_token = 2;
+}
+
 // ErrorCode identifies a Swap API error.
 enum ErrorCode {
   // No code.
@@ -643,6 +680,8 @@ enum ErrorCode {
   // The Swap converts an auto-withdraw payout and ends only with its
   // auto-withdraw run.
   SWAP_NOT_CANCELABLE = 15;
+  // The funding account has reached its open Swap limit.
+  OPEN_SWAP_LIMIT = 16;
 }
 
 // ErrorDetail is attached to Swap errors as an error detail of type
@@ -661,6 +700,8 @@ message ErrorDetail {
   // the source asset. A buy above it would buy more than the maximum order
   // quantity, so it is refused rather than partly executed.
   polyester.type.v1.U128 max_amount_e18 = 4;
+  // OPEN_SWAP_LIMIT only: maximum number of concurrent open Swaps.
+  uint32 max_open_swaps = 5;
 }
 
 // SwapService converts one asset of an account's Trading balance into another
@@ -686,7 +727,9 @@ message ErrorDetail {
 // completes within seconds, a TWAP by its deadline. CancelSwap stops a Swap
 // that has not ended: no further slice starts, and what already traded
 // stays traded. ListSwaps finds an account's Swaps again, those that have
-// not ended among them.
+// not ended among them. Every Swap these return carries a version: keep
+// the copy with the higher one. A Swap lists its 50 most recent orders;
+// ListSwapOrders reads the rest.
 service SwapService {
   option (polyester.api.docs_group) = "trading";
 
@@ -726,6 +769,10 @@ service SwapService {
   //   PROTECTION_UNACHIEVABLE, QUOTE_EXPIRED or SUBACCOUNT_INACTIVE; nothing is
   //   created.
   // - ALREADY_EXISTS: IDEMPOTENCY_CONFLICT; the original Swap stands.
+  // - RESOURCE_EXHAUSTED: OPEN_SWAP_LIMIT. Each funding account may have
+  //   50 open Swaps, including market Swaps, TWAPs and auto-withdraw
+  //   conversions. Retry the same key once a Swap ends, refreshing an
+  //   expired quote. A previously accepted key still returns its Swap.
   // - NOT_FOUND: SUBACCOUNT_NOT_FOUND.
   // - PERMISSION_DENIED: SWAP_NOT_PERMITTED.
   // - UNAVAILABLE, DEADLINE_EXCEEDED: QUOTE_UNAVAILABLE, SERVICE_UNAVAILABLE
@@ -837,6 +884,32 @@ service SwapService {
     option (gnostic.openapi.v3.operation) = {
       summary: "List Swaps"
       description: "List the Swaps funded by one account, newest first, optionally only those that have not ended."
+      tags: "Swap"
+    };
+  }
+
+  // ListSwapOrders lists every spot order of one of the caller's Swaps,
+  // newest first, in pages: a Swap itself lists only its 50 most recent. It
+  // needs what GetSwap needs: the SWAP permission on the Swap's funding
+  // account, and it reads the Swaps of a sub-account that is not active too.
+  // Each page continues strictly after the last order of the page before
+  // it, so a listing never repeats an order and never skips one placed
+  // before it started; an order placed while a listing is under way appears
+  // only when listing starts again. Orders are as they are when their page
+  // is read.
+  //
+  // Errors:
+  // - INVALID_ARGUMENT: malformed request or page_token.
+  // - NOT_FOUND: SWAP_NOT_FOUND.
+  // - PERMISSION_DENIED: SWAP_NOT_PERMITTED.
+  // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry later.
+  // - UNAUTHENTICATED: missing or invalid credentials.
+  rpc ListSwapOrders(ListSwapOrdersRequest) returns (ListSwapOrdersResponse) {
+    option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.authentication_methods) = API_KEY;
+    option (gnostic.openapi.v3.operation) = {
+      summary: "List Swap Orders"
+      description: "List every spot order of one Swap, newest first, in pages."
       tags: "Swap"
     };
   }
