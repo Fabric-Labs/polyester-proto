@@ -230,7 +230,7 @@
             "name": "transfers",
             "jsonName": "transfers",
             "number": 6,
-            "doc": "TRADING only. The Trading transfer legs this update applied, oldest\n first. Each sets asset_id, amount_e18, transfer_code, account_code,\n ts_us, ts_ns, balance_after_e18, is_debit and transfer_id; link_id,\n flow_id, source and destination are unset here and are published on the\n transfer stream and by ListTransfers. After a move, a transfer's legs\n can arrive again in the new epoch: (transfer_id, is_debit) identifies a\n leg.",
+            "doc": "TRADING only. The Trading transfer legs this update applied, oldest\n first, each once: in the update whose balances first count it. A trade's\n settlement changes trading only in an update that carries its legs, by\n exactly their amounts: credits add, debits subtract. An update can also\n restate balances as absolute values that count transfers without their\n legs, for example when service of the account resumes or a balance is\n corrected, so apply balances as absolute values. A leg this update\n counts before the balance after it is final has no balance_after_e18;\n the transfer stream and ListTransfers publish that balance. After a\n move, a transfer's legs can arrive again in the new epoch: (transfer_id,\n is_debit) identifies a leg.\n Each leg sets asset_id, amount_e18, transfer_code, account_code, ts_us,\n ts_ns, is_debit and transfer_id; link_id, flow_id, source and\n destination are unset here and are published on the transfer stream and\n by ListTransfers.",
             "repeated": true,
             "protoRef": "ledger.read.v1.TransferRow"
           },
@@ -295,6 +295,11 @@
             "id": "create_statement_export.period_valid",
             "message": "end_time must be after start_time and at most 366 days after it",
             "expression": "this.end_time \u003e this.start_time \u0026\u0026 this.end_time - this.start_time \u003c= duration('8784h')"
+          },
+          {
+            "id": "create_statement_export.pdf_account_statement_only",
+            "message": "format PDF is for type ACCOUNT_STATEMENT only",
+            "expression": "this.format != 2 || this.type == 1"
           }
         ],
         "fields": [
@@ -362,6 +367,18 @@
             }
           },
           {
+            "name": "format",
+            "jsonName": "format",
+            "number": 8,
+            "doc": "File format to produce: CSV when unset, or PDF for an ACCOUNT_STATEMENT;\n PDF with another type is INVALID_ARGUMENT. A PDF file holds at most\n 20,000 rows, and an export with more fails with\n STATEMENT_EXPORT_FAILURE_REASON_TOO_LARGE; its period must start inside\n the account history, as a BALANCES period must. See StatementExport.",
+            "protoRef": "ledger.read.v1.StatementExportFormat",
+            "validate": {
+              "enum": {
+                "definedOnly": true
+              }
+            }
+          },
+          {
             "name": "type",
             "jsonName": "type",
             "number": 6,
@@ -373,6 +390,14 @@
                 "definedOnly": true
               }
             }
+          },
+          {
+            "name": "reporting_currency",
+            "jsonName": "reportingCurrency",
+            "number": 7,
+            "doc": "Optional reporting currency to value every row in: `USD`, or empty for\n none. With it, the file also shows each row's prices and values in that\n currency; see StatementExport. Any other currency is INVALID_ARGUMENT.",
+            "protoScalar": "string",
+            "jsonType": "string"
           }
         ]
       }
@@ -1082,7 +1107,7 @@
             "name": "filename",
             "jsonName": "filename",
             "number": 3,
-            "doc": "Name the download saves the file as, `account-statement-\u003cexportId\u003e.csv`,\n `ledger-\u003cexportId\u003e.csv` or `balances-\u003cexportId\u003e.csv`, by the export's\n type.",
+            "doc": "Name the download saves the file as, `account-statement-\u003cexportId\u003e.csv`,\n `ledger-\u003cexportId\u003e.csv` or `balances-\u003cexportId\u003e.csv`, by the export's\n type, or `account-statement-\u003cexportId\u003e.pdf` for a PDF.",
             "protoScalar": "string",
             "jsonType": "string"
           }
@@ -1459,7 +1484,7 @@
     {
       "name": "ledger.read.v1.StatementExport",
       "kind": "message",
-      "doc": "StatementExport is a whole-period account statement, ledger or balances\n file produced in the background as one CSV file.\n\n The file is RFC 4180 CSV in UTF-8 with CRLF line endings: the header row,\n then the rows of the period up to complete_through. ACCOUNT_STATEMENT and\n LEDGER rows come oldest first, and a period without movements yields the\n header row alone. Every type reads the same ledger movements of the\n account; type sets the file's rows and columns.\n\n An ACCOUNT_STATEMENT row is the effect of one entry on one account bucket\n in one asset. An entry is one ledger operation, such as a trade with its\n fees, a deposit, a withdrawal step or an internal transfer.\n\n ACCOUNT_STATEMENT columns, in order:\n - `time`: entry time, RFC 3339 in UTC with microseconds, for example\n   `2026-11-12T19:52:07.734123Z`.\n - `entry_id`: entry identifier, an unsigned 128-bit integer as a decimal\n   string. It is the `transfer_id` of the entry's first transfer leg on the\n   account within the export's period, as LedgerReadService.ListTransfers\n   returns it, and is the same whichever asset the export is limited to. A\n   period boundary can fall between the legs of one entry: each export then\n   holds its own part of the entry, under the `transfer_id` of that part's\n   first leg, so do not join rows across periods on `entry_id` alone.\n - `type`: `trade` for a trade's settlement and its fees; otherwise the\n   entry's transfer reason, such as `deposit`, `withdraw`,\n   `internal_transfer`, `funding_to_trading` or `system_adjustment`.\n - `account`: account bucket, `funding` or `trading`.\n - `asset`: asset symbol.\n - `amount`: signed balance change of the entry in whole units of the\n   asset, excluding the fees in `fee`, for example `-5000` or `0.1`. Fees\n   the account receives are included here.\n - `fee`: fees the account paid in the asset for the entry, in whole units\n   of the asset; `0` when none.\n - `balance`: account bucket balance in the asset after the entry, in whole\n   units of the asset. For consecutive rows of the same bucket and asset,\n   each balance equals the previous balance plus `amount` minus `fee`.\n - `link_id`: correlation ID shared by related transfer legs, the trade's\n   match ID for trades; empty when unavailable.\n - `flow_id`: public lifecycle flow ID when the entry belongs to a chain\n   lifecycle flow, such as a deposit, a withdrawal or an internal transfer,\n   linked before the export was created; empty otherwise. A flow linked\n   later, which LedgerReadService.ListTransfers then shows, is not in the\n   file: a new export shows it.\n\n A LEDGER row is one ledger movement: one transfer leg on the account,\n as LedgerReadService.ListTransfers returns it. A trade's settlement is\n several rows, such as its base and quote legs and each fee.\n\n LEDGER columns, in order:\n - `time`: transfer time, RFC 3339 in UTC with microseconds.\n - `transfer_id`: transfer identifier, an unsigned 128-bit integer as a\n   decimal string, as LedgerReadService.ListTransfers returns it. With\n   `account` and `side` it identifies the row.\n - `account`: account bucket, `funding` or `trading`.\n - `asset`: asset symbol.\n - `type`: transfer reason, such as `trade_base`, `trade_quote`,\n   `maker_fee`, `taker_fee`, `rebate`, `deposit`, `withdraw`,\n   `internal_transfer` or `funding_to_trading`.\n - `side`: `debit` when the movement takes from the account bucket,\n   `credit` when it adds to it.\n - `amount`: signed balance change in whole units of the asset: negative\n   for a debit, positive for a credit.\n - `counterparty`: kind of the transfer's other side: `funding_account`,\n   `trading_account`, `external_address`, `private_counterparty`,\n   `fee_account` or `system_account`; empty when unknown.\n - `balance`: account bucket balance in the asset after the movement, in\n   whole units of the asset. For consecutive rows of the same bucket and\n   asset, each balance equals the previous balance plus `amount`.\n - `link_id`: correlation ID shared by related transfer legs, the trade's\n   match ID for trades; empty when unavailable.\n - `flow_id`: public lifecycle flow ID when the transfer belongs to a chain\n   lifecycle flow linked before the export was created; empty otherwise,\n   as for `flow_id` of an account statement.\n\n A BALANCES row is one account bucket in one asset over the period: its\n balance at start_time, the period's ledger movements on it, and its\n balance at complete_through. Rows come sorted by `account`, then `asset`.\n A bucket and asset with a zero balance at both ends and no movement has no\n row, so an account without any yields the header row alone. The period\n must start at or after the earliest instant whose balances the account\n history holds: an earlier start is refused when the export is created\n (CreateStatementExport) and fails the export if that instant moves later\n before the file is produced.\n\n BALANCES columns, in order:\n - `account`: account bucket, `funding` or `trading`.\n - `asset`: asset symbol.\n - `opening_balance`: balance of the bucket in the asset at start_time.\n - `credits`: total the period's movements added to the bucket, the sum of\n   the LEDGER file's credit rows of that bucket and asset; `0` when none.\n - `debits`: total the period's movements took from the bucket, the sum of\n   the LEDGER file's debit rows of that bucket and asset, as a positive\n   amount; `0` when none.\n - `closing_balance`: balance of the bucket in the asset at\n   complete_through. Every row reconciles: `closing_balance` equals\n   `opening_balance` plus `credits` minus `debits`.\n - `movements`: number of the period's ledger movements on the bucket in\n   the asset.\n\n Amounts are exact decimal strings with up to 18 fractional digits and no\n trailing zeros.\n\n A READY file downloads in one of two ways:\n - StatementExportService.GetStatementExportDownloadUrl returns a URL valid\n   for 60 seconds from signing that needs no credentials, so a browser can\n   save the file straight to disk.\n - An authenticated `GET /v1/statements/exports/{exportId}/file` returns the\n   file as `text/csv` and supports HTTP `Range` requests.\n\n Both save the file as `account-statement-\u003cexportId\u003e.csv`,\n `ledger-\u003cexportId\u003e.csv` or `balances-\u003cexportId\u003e.csv`, by type. Before the file is READY\n both answer FAILED_PRECONDITION with STATEMENT_EXPORT_NOT_READY, REST\n `409 Conflict`; a FAILED export answers STATEMENT_EXPORT_FAILED, REST `409`;\n an EXPIRED export, or a file already deleted, answers\n STATEMENT_EXPORT_EXPIRED, REST `410 Gone`, and so does a download URL\n request for a file with less than 5 seconds left; a CANCELED export\n answers STATEMENT_EXPORT_CANCELED, REST `409`. REST errors are\n `application/problem+json` whose `code` is the ErrorCode name, such as\n `STATEMENT_EXPORT_NOT_READY`: `401` without valid credentials, `403\n PERMISSION_DENIED` for an API key without READ_STATEMENTS, `404 NOT_FOUND`\n for an export the caller cannot read, and `503 UPSTREAM_ERROR`, with\n `Retry-After`, when the request can be retried.\n\n An export belongs to the root account whose session or API key created it.\n Any session or API key of that root that may read the export's account can\n read and download it, whichever of them created it. A member of a\n subaccount shared from another root sees only the exports its own root\n created, and the subaccount's owner does not see those: an export of\n another root, or of an account the caller can no longer read, answers\n NOT_FOUND, as one that does not exist.",
+      "doc": "StatementExport is a whole-period account statement, ledger or balances\n file produced in the background as one CSV file, or an account statement\n as one PDF file (format).\n\n The file is RFC 4180 CSV in UTF-8 with CRLF line endings: the header row,\n then the rows of the period up to complete_through. ACCOUNT_STATEMENT and\n LEDGER rows come oldest first, and a period without movements yields the\n header row alone. Every type reads the same ledger movements of the\n account; type sets the file's rows and columns.\n\n An ACCOUNT_STATEMENT row is the effect of one entry on one account bucket\n in one asset. An entry is one ledger operation, such as a trade with its\n fees, a deposit, a withdrawal step or an internal transfer.\n\n ACCOUNT_STATEMENT columns, in order:\n - `time`: entry time, RFC 3339 in UTC with microseconds, for example\n   `2026-11-12T19:52:07.734123Z`.\n - `entry_id`: entry identifier, an unsigned 128-bit integer as a decimal\n   string. It is the `transfer_id` of the entry's first transfer leg on the\n   account within the export's period, as LedgerReadService.ListTransfers\n   returns it, and is the same whichever asset the export is limited to. A\n   period boundary can fall between the legs of one entry: each export then\n   holds its own part of the entry, under the `transfer_id` of that part's\n   first leg, so do not join rows across periods on `entry_id` alone.\n - `type`: `trade` for a trade's settlement and its fees; otherwise the\n   entry's transfer reason, such as `deposit`, `withdraw`,\n   `internal_transfer`, `funding_to_trading` or `system_adjustment`.\n - `account`: account bucket, `funding` or `trading`.\n - `asset`: asset symbol.\n - `amount`: signed balance change of the entry in whole units of the\n   asset, excluding the fees in `fee`, for example `-5000` or `0.1`. Fees\n   the account receives are included here.\n - `fee`: fees the account paid in the asset for the entry, in whole units\n   of the asset; `0` when none.\n - `balance`: account bucket balance in the asset after the entry, in whole\n   units of the asset. For consecutive rows of the same bucket and asset,\n   each balance equals the previous balance plus `amount` minus `fee`.\n - `link_id`: correlation ID shared by related transfer legs, the trade's\n   match ID for trades; empty when unavailable.\n - `flow_id`: public lifecycle flow ID when the entry belongs to a chain\n   lifecycle flow, such as a deposit, a withdrawal or an internal transfer,\n   linked before the export was created; empty otherwise. A flow linked\n   later, which LedgerReadService.ListTransfers then shows, is not in the\n   file: a new export shows it.\n\n A LEDGER row is one ledger movement: one transfer leg on the account,\n as LedgerReadService.ListTransfers returns it. A trade's settlement is\n several rows, such as its base and quote legs and each fee.\n\n LEDGER columns, in order:\n - `time`: transfer time, RFC 3339 in UTC with microseconds.\n - `transfer_id`: transfer identifier, an unsigned 128-bit integer as a\n   decimal string, as LedgerReadService.ListTransfers returns it. With\n   `account` and `side` it identifies the row.\n - `account`: account bucket, `funding` or `trading`.\n - `asset`: asset symbol.\n - `type`: transfer reason, such as `trade_base`, `trade_quote`,\n   `maker_fee`, `taker_fee`, `rebate`, `deposit`, `withdraw`,\n   `internal_transfer` or `funding_to_trading`.\n - `side`: `debit` when the movement takes from the account bucket,\n   `credit` when it adds to it.\n - `amount`: signed balance change in whole units of the asset: negative\n   for a debit, positive for a credit.\n - `counterparty`: kind of the transfer's other side: `funding_account`,\n   `trading_account`, `external_address`, `private_counterparty`,\n   `fee_account` or `system_account`; empty when unknown.\n - `balance`: account bucket balance in the asset after the movement, in\n   whole units of the asset. For consecutive rows of the same bucket and\n   asset, each balance equals the previous balance plus `amount`.\n - `link_id`: correlation ID shared by related transfer legs, the trade's\n   match ID for trades; empty when unavailable.\n - `flow_id`: public lifecycle flow ID when the transfer belongs to a chain\n   lifecycle flow linked before the export was created; empty otherwise,\n   as for `flow_id` of an account statement.\n\n A BALANCES row is one account bucket in one asset over the period: its\n balance at start_time, the period's ledger movements on it, and its\n balance at complete_through. Rows come sorted by `account`, then `asset`.\n A bucket and asset with a zero balance at both ends and no movement has no\n row, so an account without any yields the header row alone. The period\n must start at or after the earliest instant whose balances the account\n history holds: an earlier start is refused when the export is created\n (CreateStatementExport) and fails the export if that instant moves later\n before the file is produced.\n\n BALANCES columns, in order:\n - `account`: account bucket, `funding` or `trading`.\n - `asset`: asset symbol.\n - `opening_balance`: balance of the bucket in the asset at start_time.\n - `credits`: total the period's movements added to the bucket, the sum of\n   the LEDGER file's credit rows of that bucket and asset; `0` when none.\n - `debits`: total the period's movements took from the bucket, the sum of\n   the LEDGER file's debit rows of that bucket and asset, as a positive\n   amount; `0` when none.\n - `closing_balance`: balance of the bucket in the asset at\n   complete_through. Every row reconciles: `closing_balance` equals\n   `opening_balance` plus `credits` minus `debits`.\n - `movements`: number of the period's ledger movements on the bucket in\n   the asset.\n\n Amounts are exact decimal strings with up to 18 fractional digits and no\n trailing zeros.\n\n An export created with reporting_currency also values every row in that\n currency, with columns appended after the type's own, in order:\n - ACCOUNT_STATEMENT: `reporting_currency`, `price`, `value`, `fee_value`,\n   `price_time`. `value` is `amount` and `fee_value` is `fee` at `price`,\n   the asset's price at the entry's time.\n - LEDGER: `reporting_currency`, `price`, `value`, `price_time`. `value` is\n   `amount` at `price`, the asset's price at the movement's time.\n - BALANCES: `reporting_currency`, `opening_price`, `opening_value`,\n   `credits_value`, `debits_value`, `closing_price`, `closing_value`,\n   `revaluation`, `opening_price_time`, `closing_price_time`.\n   `opening_value` is `opening_balance` at `opening_price`, the asset's\n   price at start_time, and `closing_value` is `closing_balance` at\n   `closing_price`, its price at complete_through. `credits_value` and\n   `debits_value` are the sums of `value` over the LEDGER file's credit and\n   debit rows of that bucket and asset, `debits_value` as a positive\n   amount. `revaluation` is the change in value from price moves, so every\n   row reconciles: `closing_value` equals `opening_value` plus\n   `credits_value` minus `debits_value` plus `revaluation`.\n\n `reporting_currency` is the currency, `USD`, on every row. A price is the\n asset's index price in that currency for the minute holding the instant:\n the close of the latest index price minute ending at or before the\n instant, at most 24 hours old, as an exact decimal. Its time, in\n `price_time`, `opening_price_time` or `closing_price_time`, is the end of\n that minute, RFC 3339 in UTC with microseconds; for a price made of two\n index prices, such as an asset's USDT price times the USDT price in USD,\n it is the older one's. A value is the amount times the price rounded once\n to 18 fractional digits: down, or away from zero for a negative amount.\n When the asset has no price at the instant, its price, value and time are\n empty, never zero, and so are the sums and the revaluation that include\n it; a zero amount still values at `0`.\n\n A READY file downloads in one of two ways:\n - StatementExportService.GetStatementExportDownloadUrl returns a URL valid\n   for 60 seconds from signing that needs no credentials, so a browser can\n   save the file straight to disk.\n - An authenticated `GET /v1/statements/exports/{exportId}/file` returns the\n   file as `text/csv`, or `application/pdf` for a PDF, and supports HTTP\n   `Range` requests.\n\n Both save the file as `account-statement-\u003cexportId\u003e.csv`,\n `ledger-\u003cexportId\u003e.csv` or `balances-\u003cexportId\u003e.csv`, by type, or\n `account-statement-\u003cexportId\u003e.pdf` for a PDF. Before the file is READY\n both answer FAILED_PRECONDITION with STATEMENT_EXPORT_NOT_READY, REST\n `409 Conflict`; a FAILED export answers STATEMENT_EXPORT_FAILED, REST `409`;\n an EXPIRED export, or a file already deleted, answers\n STATEMENT_EXPORT_EXPIRED, REST `410 Gone`, and so does a download URL\n request for a file with less than 5 seconds left; a CANCELED export\n answers STATEMENT_EXPORT_CANCELED, REST `409`. REST errors are\n `application/problem+json` whose `code` is the ErrorCode name, such as\n `STATEMENT_EXPORT_NOT_READY`: `401` without valid credentials, `403\n PERMISSION_DENIED` for an API key without READ_STATEMENTS, `404 NOT_FOUND`\n for an export the caller cannot read, and `503 UPSTREAM_ERROR`, with\n `Retry-After`, when the request can be retried.\n\n A PDF file (format PDF) is an ACCOUNT_STATEMENT as a printable statement.\n Its movements are the rows of the CSV file of the same export, in the same\n order: each row's time to the second, type, account bucket, asset, amount,\n fee and balance, with `entry_id` as its reference, and with the row's price\n and value when the export has a reporting_currency. A balance summary comes\n first: the BALANCES rows of the same period, each account bucket and asset\n with its opening balance, its closing balance and the change between them,\n and with their prices and values when the export has a reporting_currency.\n The summary's totals are empty when an asset has no price, never a sum of\n the priced assets only. The statement names the account by its public\n account ID, and its subaccount by its public subaccount ID. A PDF period\n must start inside the account history, as a BALANCES period must. A PDF\n file holds at most 20,000 rows: an export with more fails with\n STATEMENT_EXPORT_FAILURE_REASON_TOO_LARGE, and a CSV export, or a shorter\n period, gets its rows. An export's PDF file is the same bytes whenever it is\n produced.\n\n An export belongs to the root account whose session or API key created it.\n Any session or API key of that root that may read the export's account can\n read and download it, whichever of them created it. A member of a\n subaccount shared from another root sees only the exports its own root\n created, and the subaccount's owner does not see those: an export of\n another root, or of an account the caller can no longer read, answers\n NOT_FOUND, as one that does not exist.",
       "message": {
         "fields": [
           {
@@ -1584,6 +1609,13 @@
             "protoRef": "ledger.read.v1.StatementExportFailureReason"
           },
           {
+            "name": "format",
+            "jsonName": "format",
+            "number": 18,
+            "doc": "File format the export produces, as requested: CSV or PDF; CSV for an\n export created without one.",
+            "protoRef": "ledger.read.v1.StatementExportFormat"
+          },
+          {
             "name": "type",
             "jsonName": "type",
             "number": 15,
@@ -1594,10 +1626,18 @@
             "name": "history_available_from",
             "jsonName": "historyAvailableFrom",
             "number": 16,
-            "doc": "Earliest instant whose balances the account history holds, which a\n BALANCES export's period must start at or after. Set only when\n failure_reason is STATEMENT_EXPORT_FAILURE_REASON_HISTORY_UNAVAILABLE.",
+            "doc": "Earliest instant whose balances the account history holds, which a\n BALANCES or PDF export's period must start at or after. Set only when\n failure_reason is STATEMENT_EXPORT_FAILURE_REASON_HISTORY_UNAVAILABLE.",
             "protoRef": "google.protobuf.Timestamp",
             "jsonType": "string",
             "format": "date-time"
+          },
+          {
+            "name": "reporting_currency",
+            "jsonName": "reportingCurrency",
+            "number": 17,
+            "doc": "Reporting currency the file's rows are valued in, as requested: `USD`,\n or empty for none.",
+            "protoScalar": "string",
+            "jsonType": "string"
           }
         ]
       }
@@ -1611,7 +1651,7 @@
           {
             "name": "STATEMENT_EXPORT_FAILURE_REASON_TOO_LARGE",
             "number": 1,
-            "doc": "The period holds more than 4,000,000 ledger movements of the account,\n the most one export reads. Every asset's movements count, even for an\n export limited to one asset: an entry is built from all of its ledger\n operation's movements before the asset's rows are selected. Split the\n period into shorter exports."
+            "doc": "The period holds more than 4,000,000 ledger movements of the account,\n the most one export reads. Every asset's movements count, even for an\n export limited to one asset: an entry is built from all of its ledger\n operation's movements before the asset's rows are selected. Split the\n period into shorter exports. A PDF export also fails so when its file\n would hold more than 20,000 rows, or more than a PDF can print: create\n a CSV export, or split the period."
           },
           {
             "name": "STATEMENT_EXPORT_FAILURE_REASON_UNAVAILABLE",
@@ -1621,7 +1661,26 @@
           {
             "name": "STATEMENT_EXPORT_FAILURE_REASON_HISTORY_UNAVAILABLE",
             "number": 3,
-            "doc": "A BALANCES export's period starts before the earliest instant whose\n balances the account history holds, which moved later after the export\n was created. history_available_from is that instant: create a new\n export that starts at or after it."
+            "doc": "A BALANCES or PDF export's period starts before the earliest instant\n whose balances the account history holds, which moved later after the\n export was created. history_available_from is that instant: create a new\n export that starts at or after it."
+          }
+        ]
+      }
+    },
+    {
+      "name": "ledger.read.v1.StatementExportFormat",
+      "kind": "enum",
+      "doc": "StatementExportFormat is the file format a statement export produces.",
+      "enum": {
+        "values": [
+          {
+            "name": "CSV",
+            "number": 1,
+            "doc": "RFC 4180 CSV, for every type; see StatementExport."
+          },
+          {
+            "name": "PDF",
+            "number": 2,
+            "doc": "PDF, a printable account statement of at most 20,000 rows, for\n ACCOUNT_STATEMENT only; see StatementExport."
           }
         ]
       }
@@ -1738,7 +1797,7 @@
             "name": "balance_after_e18",
             "jsonName": "balanceAfterE18",
             "number": 9,
-            "doc": "Post-transfer balance at fixed 18-decimal ledger scale.",
+            "doc": "Post-transfer balance at fixed 18-decimal ledger scale. On the balance\n stream it is unset on a leg an update counts before that balance is\n final.",
             "protoRef": "polyester.type.v1.U128"
           },
           {

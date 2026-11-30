@@ -145,6 +145,16 @@ enum BatchReplacePhase {
   BATCH_REPLACE_PHASE_TERMINAL = 4;
 }
 
+// ModifyOrderResultPhase is where one modification stands.
+enum ModifyOrderResultPhase {
+  // Phase is unavailable.
+  MODIFY_ORDER_RESULT_PHASE_UNSPECIFIED = 0;
+  // The modification was accepted and has no final answer yet.
+  MODIFY_ORDER_RESULT_PHASE_IN_FLIGHT = 1;
+  // The modification has its final answer, applied or rejected.
+  MODIFY_ORDER_RESULT_PHASE_ANSWERED = 2;
+}
+
 // OrderOriginScope captures broad origin classes for an order.
 enum OrderOriginScope {
   // Order origin scope was not provided.
@@ -178,10 +188,13 @@ enum OrderTriggerType {
 // OrderOrigin explains why an order exists and where it came from.
 //
 // Population rules:
-// - direct/manual orders: scope=DIRECT; trigger fields unset/unspecified.
+// - direct/manual orders: scope=DIRECT; trigger fields unset/unspecified;
+//   child_seq is 0.
 // - attached children: scope=ATTACHED_RISK; parent_order_id is set.
 // - standalone trigger children: scope=STANDALONE_TRIGGER.
-// - child_seq is set for multi-child strategies (for example TWAP/LADDER).
+// - every order a trigger placed carries child_seq 1 or more, whatever the
+//   trigger type: stop-loss, take-profit and trailing-stop children,
+//   attached exits, OCO legs, TWAP slices and ladder levels alike.
 message OrderOrigin {
   // Broad class describing how the order was created.
   OrderOriginScope scope = 1 [(buf.validate.field).enum.defined_only = true];
@@ -192,7 +205,15 @@ message OrderOrigin {
   optional fixed64 trigger_id = 3;
   // Parent order ID for attached-risk child orders.
   optional fixed64 parent_order_id = 4;
-  // Child sequence number for multi-child trigger strategies. Zero when not applicable.
+  // Which of its trigger's fires placed the order: 1 for the trigger's first
+  // fire, and the next value for each later one, so with trigger_id it names
+  // one fire. A refused attempt that creates no child still consumes a value,
+  // so gaps are possible; some refusals instead refer to a child that exists
+  // and has ended, such as an attached exit that self-trade prevention
+  // expired or a ladder level the order book rejected (triggers.v1
+  // EVENT_FIRE_REFUSED). An order that replaces a trigger's child keeps that
+  // child's child_seq; count logical orders by lineage. 0 for an order no
+  // trigger placed.
   uint32 child_seq = 5;
 }
 
@@ -204,11 +225,15 @@ message AttachedRiskLegState {
     STATUS_UNSPECIFIED = 0;
     // No leg configured on the parent order.
     NOT_CONFIGURED = 1;
-    // Trigger persisted, waiting for admission/arming.
+    // The leg can show CREATED with no executable settled exposure of its
+    // parent order at installation.
     CREATED = 2;
-    // Trigger is actively armed.
+    // Not shown for an attached leg, which goes from CREATED to RUNNING.
     ARMED = 3;
-    // Trigger is executing runtime work (for example multi-step workflows).
+    // Settled fills of its parent order can move the leg to RUNNING even if no
+    // full quantity step remains. It can fire only while a full quantity step
+    // is available. It stays RUNNING when it fires: its child order shows in
+    // child_order_id.
     RUNNING = 4;
     // Trigger finished successfully.
     COMPLETED = 5;
@@ -316,6 +341,9 @@ message Order {
   uint32 symbol_id = 3;
   // Client-provided, account-scoped identifier for correlation, lookup, and
   // cancellation. Empty when none was supplied.
+  // Unset for the replacement order of a batch item refused when it applied
+  // (REJECTED with batch_request_id set) when read by its order ID. Read by
+  // the new client order ID its batch item named, it carries that ID.
   string client_order_id = 4 [
     (buf.validate.field).string.max_len = 36,
     (buf.validate.field).string.pattern = "^[A-Za-z0-9._:/-]*$"
@@ -591,7 +619,9 @@ message OrderTransfer {
   ledger.v1.AccountCode account_code = 7;
   // Transfer timestamp in nanoseconds since epoch (UTC).
   uint64 ts_ns = 8;
-  // Transfer transaction identifier.
+  // Stable transfer identifier, an unsigned 128-bit integer as a decimal
+  // string. Equals ledger.read.v1.TransferRow.transfer_id and is shared by
+  // both legs of a transfer; (tx_id, account_code, is_debit) identifies a leg.
   string tx_id = 9;
 }
 
@@ -628,6 +658,15 @@ message GetOpenOrdersRequest {
   // Optional trigger identifier. When set, returns only child orders created by
   // that trigger.
   optional fixed64 trigger_id = 14 [(buf.validate.field).fixed64.gt = 0];
+  // Optional logical-order filter: Order.lineage.id, the public ID of the
+  // lineage's first order. When set, returns only the open generation of
+  // that logical order. One generation is open at a time: while a replace is
+  // being processed that is the order being replaced, and its replacement is
+  // returned once it has been accepted. The order ID of a later generation
+  // is not a lineage ID and matches nothing. It combines with the other
+  // filters. An ID that is not an order ID of the account is rejected with
+  // INVALID_ARGUMENT.
+  optional fixed64 lineage_id = 15 [(buf.validate.field).fixed64.gt = 0];
 }
 
 // GetOpenOrdersResponse returns open orders and an optional next-page cursor.
@@ -665,9 +704,10 @@ message GetOrderHistoryRequest {
   Side side = 3 [(buf.validate.field).enum.defined_only = true];
   // Optional status filter.
   OrderStatus status = 4 [(buf.validate.field).enum.defined_only = true];
-  // Inclusive start of the time range, in nanoseconds since epoch (UTC).
+  // Inclusive lower bound on the order's terminal time (terminal_ts_ns, when
+  // it ended), in nanoseconds since epoch (UTC). Omit or 0 for no lower bound.
   optional uint64 start_ts_ns = 10;
-  // Inclusive end of the time range, in nanoseconds since epoch (UTC).
+  // Inclusive upper bound on terminal_ts_ns, in nanoseconds since epoch (UTC).
   // Omit for no upper bound; an explicit zero returns an empty page. Any
   // other value must not be earlier than start_ts_ns when both are set.
   optional uint64 end_ts_ns = 11;
@@ -687,11 +727,20 @@ message GetOrderHistoryRequest {
   // Optional trigger identifier. When set, returns only child orders created by
   // that trigger.
   optional fixed64 trigger_id = 16 [(buf.validate.field).fixed64.gt = 0];
+  // Optional logical-order filter: Order.lineage.id, the public ID of the
+  // lineage's first order. When set, returns only the ended generations of
+  // that logical order, newest generation first; its open generation is
+  // returned by GetOpenOrders with the same filter. The order ID of a later
+  // generation is not a lineage ID and matches nothing. It combines with the
+  // other filters. An ID that is not an order ID of the account is rejected
+  // with INVALID_ARGUMENT.
+  optional fixed64 lineage_id = 17 [(buf.validate.field).fixed64.gt = 0];
 }
 
 // GetOrderHistoryResponse returns historical orders and an optional next-page cursor.
 message GetOrderHistoryResponse {
-  // Historical orders ordered newest-first.
+  // Historical orders, newest creation time first; the time range filters
+  // terminal time.
   repeated Order orders = 1;
   // Opaque cursor for the next page. A page may hold fewer orders than
   // requested, or none; continue while this token is non-empty. Empty when no
@@ -764,7 +813,8 @@ message GetUserTradesRequest {
   // Does not freeze an actively filling generation.
   optional uint32 through_generation = 17 [(buf.validate.field).uint32.gt = 0];
   // Include account settlement legs linked to matches on this page.
-  // Legs may repeat across pages when two fills share a match; deduplicate by tx_id.
+  // Legs may repeat across pages when two fills share a match; deduplicate by
+  // (tx_id, account_code, is_debit).
   bool include_transfers = 18;
 }
 
@@ -791,6 +841,9 @@ message GetOrderRequest {
     // Public order ID.
     fixed64 order_id = 2 [(buf.validate.field).fixed64.gt = 0];
     // Client order ID. When provided, server resolves latest matching order for the account.
+    // That includes the replacement order of a BatchReplaceOrders item
+    // refused when it applied, under the new client order ID the item named:
+    // see GetOrder.
     // 1 to 36 ASCII characters using letters, digits, period, underscore,
     // colon, slash, or hyphen.
     string client_order_id = 3 [
@@ -833,8 +886,9 @@ message GetOrderResponse {
   // Lineage executions through the requested generation, newest first, retaining
   // original executing order IDs. Omitted when execution history is disabled.
   repeated UserTrade trades = 2;
-  // Account settlement legs for matches on this page. Deduplicate by tx_id when
-  // multiple execution pages contain legs of the same match.
+  // Account settlement legs for matches on this page. Deduplicate by
+  // (tx_id, account_code, is_debit) when multiple execution pages contain legs
+  // of the same match.
   repeated OrderTransfer transfers = 3;
   // Cursor for the next execution page. Empty when no further rows are visible;
   // this is not a settlement or order-state reconciliation watermark.
@@ -854,7 +908,8 @@ message GetOrderResponse {
 // phase then advances asynchronously. UNAVAILABLE means the status cannot be
 // established yet: retry the same request within the window. NOT_FOUND means
 // the account has no retained batch with this identity: none was accepted for
-// it, or the window ended. NOT_FOUND never proves that a replacement was
+// it, the batch admitted no item (it executed nothing and keeps no
+// result), or the window ended. NOT_FOUND never proves that a replacement was
 // rejected. After the window, reconcile the individual orders, and never
 // submit an accepted batch again because its status is not found.
 message GetBatchReplaceStatusRequest {
@@ -864,6 +919,53 @@ message GetBatchReplaceStatusRequest {
   optional fixed64 subaccount_id = 1 [(buf.validate.field).fixed64.gt = 0];
   // Server-issued batch identity from BatchReplaceOrders.
   fixed64 batch_request_id = 2 [(buf.validate.field).fixed64.gt = 0];
+}
+
+// GetModifyOrderResultRequest retrieves one modification by the request_id
+// ModifyOrder was sent with. A modification's final result is retained for 5
+// minutes after its answer; an identical ModifyOrder retry replays it only
+// during the first 60 seconds of that. It is readable as soon as ModifyOrder
+// returns, including when it returned ORDER_MODIFY_OUTCOME_UNKNOWN.
+// UNAVAILABLE means the result cannot be established yet: retry the same
+// request. NOT_FOUND means the account has no modification in flight and no
+// retained result under this request_id: none was accepted with it,
+// ModifyOrder itself returned the rejection, or the 5 minutes ended.
+// NOT_FOUND never proves that a modification was rejected. After the window,
+// reconcile the order itself, and never send a modification again because
+// its result is not found. Use a fresh request_id for each distinct
+// modification. A request_id used again after its 60 second replay names
+// the newest modification accepted under it; a reuse rejected before it was
+// accepted leaves no result, so the read still returns the earlier answer.
+// On reuse, compare the result's ts_ns with when the modification was sent.
+message GetModifyOrderResultRequest {
+  // Optional public subaccount ID. When omitted, subaccount-scoped API keys
+  // use their bound subaccount; other callers use their authenticated root
+  // account.
+  optional fixed64 subaccount_id = 1 [(buf.validate.field).fixed64.gt = 0];
+  // The request_id ModifyOrder was sent with: 1 to 64 ASCII characters
+  // using letters, digits, period, underscore, colon, slash, or hyphen.
+  string request_id = 2 [
+    (buf.validate.field).string.min_len = 1,
+    (buf.validate.field).string.max_len = 64,
+    (buf.validate.field).string.pattern = "^[A-Za-z0-9._:/-]+$"
+  ];
+}
+
+// GetModifyOrderResultResponse returns where one modification stands, and
+// its final result once it has one.
+message GetModifyOrderResultResponse {
+  // The request_id read.
+  string request_id = 1;
+  // Where the modification stands.
+  ModifyOrderResultPhase phase = 2;
+  // For MODIFY_ORDER_RESULT_PHASE_ANSWERED: the recorded outcome. An
+  // applied modification carries action_taken, old_order_id, final_order_id
+  // and its attached trigger IDs; a rejected one carries its code, with
+  // action_taken unspecified. ts and ts_ns are when the answer was recorded.
+  // It is the outcome ModifyOrder returned, not its bytes: ModifyOrder
+  // returns a rejection as an error, and stamps an applied modification with
+  // the time it answered. Unset while in flight.
+  ModifyOrderResponse result = 3;
 }
 
 // BatchReplaceStatusItem is the index-stable execution status for one replacement.
@@ -920,7 +1022,7 @@ service OrdersReadService {
   option (polyester.api.docs_group) = "trading";
 
   // Retrieve non-terminal orders for an account.
-  // Supports optional subaccount, trigger, symbol, and side filters with cursor pagination.
+  // Supports optional subaccount, trigger, logical-order, symbol, and side filters with cursor pagination.
   // While the current state of an order in scope is temporarily unavailable, the call
   // fails with a retryable UNAVAILABLE rather than omitting the order or returning a
   // stale state; retry the same request.
@@ -932,7 +1034,7 @@ service OrdersReadService {
   }
 
   // Retrieve terminal order history for an account.
-  // Supports optional subaccount, trigger, symbol, side, status, and time-range filters with cursor pagination.
+  // Supports optional subaccount, trigger, logical-order, symbol, side, status, and time-range filters with cursor pagination.
   // While the current state of an order on the page is temporarily unavailable, the call
   // fails with a retryable UNAVAILABLE rather than returning a stale state; retry the
   // same request.
@@ -965,6 +1067,10 @@ service OrdersReadService {
   // carries no order terms: its pair, side, type, time in force, self-trade
   // prevention mode and fee asset are unset, and its price and quantities read
   // 0 as placeholders. The client takes its terms from the batch it sent.
+  // When the item named a new client order ID, a read by that ID returns the
+  // same order for the same 60 seconds, with client_order_id set to it; a
+  // read by its order ID leaves client_order_id unset. A cancel by that ID
+  // answers ERROR_CODE_ORDER_ALREADY_TERMINAL.
   // After that window it is not found: see BatchReplaceOrdersRequest.
   // Costs one unit of the account's trading read limit.
   rpc GetOrder(GetOrderRequest) returns (GetOrderResponse) {
@@ -977,4 +1083,14 @@ service OrdersReadService {
   // request; NOT_FOUND means no retained batch, never a rejected replacement.
   // Costs one unit of the account's trading read limit.
   rpc GetBatchReplaceStatus(GetBatchReplaceStatusRequest) returns (GetBatchReplaceStatusResponse) {}
+
+  // Retrieve the result of one modification by the request_id ModifyOrder
+  // was sent with, retained for 5 minutes after its answer. Retry
+  // UNAVAILABLE with the same request; NOT_FOUND means no modification in
+  // flight or retained, never a rejected one. Costs one unit of the
+  // account's trading read limit.
+  rpc GetModifyOrderResult(GetModifyOrderResultRequest) returns (GetModifyOrderResultResponse) {
+    option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.authentication_methods) = API_KEY;
+  }
 }

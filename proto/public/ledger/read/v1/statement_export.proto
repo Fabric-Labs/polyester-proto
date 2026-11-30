@@ -13,7 +13,7 @@ option (gnostic.openapi.v3.document) = {
   tags: [
     {
       name: "Statement Exports"
-      description: "Whole-period account statement, ledger and balances files produced in the background as one CSV file."
+      description: "Whole-period account statement, ledger and balances files produced in the background as one CSV file, or an account statement as one PDF file."
     }
   ]
 };
@@ -33,6 +33,17 @@ enum StatementExportType {
   // Its period must start inside the account history; see
   // StatementExport.history_available_from.
   BALANCES = 3;
+}
+
+// StatementExportFormat is the file format a statement export produces.
+enum StatementExportFormat {
+  // CSV in a request; never returned.
+  STATEMENT_EXPORT_FORMAT_UNSPECIFIED = 0;
+  // RFC 4180 CSV, for every type; see StatementExport.
+  CSV = 1;
+  // PDF, a printable account statement of at most 20,000 rows, for
+  // ACCOUNT_STATEMENT only; see StatementExport.
+  PDF = 2;
 }
 
 // StatementExportStatus is where a statement export is.
@@ -63,19 +74,22 @@ enum StatementExportFailureReason {
   // the most one export reads. Every asset's movements count, even for an
   // export limited to one asset: an entry is built from all of its ledger
   // operation's movements before the asset's rows are selected. Split the
-  // period into shorter exports.
+  // period into shorter exports. A PDF export also fails so when its file
+  // would hold more than 20,000 rows, or more than a PDF can print: create
+  // a CSV export, or split the period.
   STATEMENT_EXPORT_FAILURE_REASON_TOO_LARGE = 1;
   // The file could not be produced in time. Create a new export.
   STATEMENT_EXPORT_FAILURE_REASON_UNAVAILABLE = 2;
-  // A BALANCES export's period starts before the earliest instant whose
-  // balances the account history holds, which moved later after the export
-  // was created. history_available_from is that instant: create a new
+  // A BALANCES or PDF export's period starts before the earliest instant
+  // whose balances the account history holds, which moved later after the
+  // export was created. history_available_from is that instant: create a new
   // export that starts at or after it.
   STATEMENT_EXPORT_FAILURE_REASON_HISTORY_UNAVAILABLE = 3;
 }
 
 // StatementExport is a whole-period account statement, ledger or balances
-// file produced in the background as one CSV file.
+// file produced in the background as one CSV file, or an account statement
+// as one PDF file (format).
 //
 // The file is RFC 4180 CSV in UTF-8 with CRLF line endings: the header row,
 // then the rows of the period up to complete_through. ACCOUNT_STATEMENT and
@@ -176,15 +190,49 @@ enum StatementExportFailureReason {
 // Amounts are exact decimal strings with up to 18 fractional digits and no
 // trailing zeros.
 //
+// An export created with reporting_currency also values every row in that
+// currency, with columns appended after the type's own, in order:
+// - ACCOUNT_STATEMENT: `reporting_currency`, `price`, `value`, `fee_value`,
+//   `price_time`. `value` is `amount` and `fee_value` is `fee` at `price`,
+//   the asset's price at the entry's time.
+// - LEDGER: `reporting_currency`, `price`, `value`, `price_time`. `value` is
+//   `amount` at `price`, the asset's price at the movement's time.
+// - BALANCES: `reporting_currency`, `opening_price`, `opening_value`,
+//   `credits_value`, `debits_value`, `closing_price`, `closing_value`,
+//   `revaluation`, `opening_price_time`, `closing_price_time`.
+//   `opening_value` is `opening_balance` at `opening_price`, the asset's
+//   price at start_time, and `closing_value` is `closing_balance` at
+//   `closing_price`, its price at complete_through. `credits_value` and
+//   `debits_value` are the sums of `value` over the LEDGER file's credit and
+//   debit rows of that bucket and asset, `debits_value` as a positive
+//   amount. `revaluation` is the change in value from price moves, so every
+//   row reconciles: `closing_value` equals `opening_value` plus
+//   `credits_value` minus `debits_value` plus `revaluation`.
+//
+// `reporting_currency` is the currency, `USD`, on every row. A price is the
+// asset's index price in that currency for the minute holding the instant:
+// the close of the latest index price minute ending at or before the
+// instant, at most 24 hours old, as an exact decimal. Its time, in
+// `price_time`, `opening_price_time` or `closing_price_time`, is the end of
+// that minute, RFC 3339 in UTC with microseconds; for a price made of two
+// index prices, such as an asset's USDT price times the USDT price in USD,
+// it is the older one's. A value is the amount times the price rounded once
+// to 18 fractional digits: down, or away from zero for a negative amount.
+// When the asset has no price at the instant, its price, value and time are
+// empty, never zero, and so are the sums and the revaluation that include
+// it; a zero amount still values at `0`.
+//
 // A READY file downloads in one of two ways:
 // - StatementExportService.GetStatementExportDownloadUrl returns a URL valid
 //   for 60 seconds from signing that needs no credentials, so a browser can
 //   save the file straight to disk.
 // - An authenticated `GET /v1/statements/exports/{exportId}/file` returns the
-//   file as `text/csv` and supports HTTP `Range` requests.
+//   file as `text/csv`, or `application/pdf` for a PDF, and supports HTTP
+//   `Range` requests.
 //
 // Both save the file as `account-statement-<exportId>.csv`,
-// `ledger-<exportId>.csv` or `balances-<exportId>.csv`, by type. Before the file is READY
+// `ledger-<exportId>.csv` or `balances-<exportId>.csv`, by type, or
+// `account-statement-<exportId>.pdf` for a PDF. Before the file is READY
 // both answer FAILED_PRECONDITION with STATEMENT_EXPORT_NOT_READY, REST
 // `409 Conflict`; a FAILED export answers STATEMENT_EXPORT_FAILED, REST `409`;
 // an EXPIRED export, or a file already deleted, answers
@@ -196,6 +244,23 @@ enum StatementExportFailureReason {
 // PERMISSION_DENIED` for an API key without READ_STATEMENTS, `404 NOT_FOUND`
 // for an export the caller cannot read, and `503 UPSTREAM_ERROR`, with
 // `Retry-After`, when the request can be retried.
+//
+// A PDF file (format PDF) is an ACCOUNT_STATEMENT as a printable statement.
+// Its movements are the rows of the CSV file of the same export, in the same
+// order: each row's time to the second, type, account bucket, asset, amount,
+// fee and balance, with `entry_id` as its reference, and with the row's price
+// and value when the export has a reporting_currency. A balance summary comes
+// first: the BALANCES rows of the same period, each account bucket and asset
+// with its opening balance, its closing balance and the change between them,
+// and with their prices and values when the export has a reporting_currency.
+// The summary's totals are empty when an asset has no price, never a sum of
+// the priced assets only. The statement names the account by its public
+// account ID, and its subaccount by its public subaccount ID. A PDF period
+// must start inside the account history, as a BALANCES period must. A PDF
+// file holds at most 20,000 rows: an export with more fails with
+// STATEMENT_EXPORT_FAILURE_REASON_TOO_LARGE, and a CSV export, or a shorter
+// period, gets its rows. An export's PDF file is the same bytes whenever it is
+// produced.
 //
 // An export belongs to the root account whose session or API key created it.
 // Any session or API key of that root that may read the export's account can
@@ -237,12 +302,18 @@ message StatementExport {
   google.protobuf.Timestamp expires_at = 13;
   // Why the export FAILED; unspecified otherwise.
   StatementExportFailureReason failure_reason = 14;
+  // File format the export produces, as requested: CSV or PDF; CSV for an
+  // export created without one.
+  StatementExportFormat format = 18;
   // Kind of file the export produces, as requested.
   StatementExportType type = 15;
   // Earliest instant whose balances the account history holds, which a
-  // BALANCES export's period must start at or after. Set only when
+  // BALANCES or PDF export's period must start at or after. Set only when
   // failure_reason is STATEMENT_EXPORT_FAILURE_REASON_HISTORY_UNAVAILABLE.
   google.protobuf.Timestamp history_available_from = 16;
+  // Reporting currency the file's rows are valued in, as requested: `USD`,
+  // or empty for none.
+  string reporting_currency = 17;
 }
 
 // CreateStatementExportRequest asks for a whole-period account statement,
@@ -254,6 +325,13 @@ message CreateStatementExportRequest {
     id: "create_statement_export.period_valid"
     message: "end_time must be after start_time and at most 366 days after it"
     expression: "this.end_time > this.start_time && this.end_time - this.start_time <= duration('8784h')"
+  };
+  // A PDF is an account statement: format PDF (2) needs type
+  // ACCOUNT_STATEMENT (1).
+  option (buf.validate.message).cel = {
+    id: "create_statement_export.pdf_account_statement_only"
+    message: "format PDF is for type ACCOUNT_STATEMENT only"
+    expression: "this.format != 2 || this.type == 1"
   };
   // Optional public subaccount ID. When omitted, subaccount-scoped API keys
   // use their bound subaccount; other callers use their authenticated root
@@ -281,6 +359,12 @@ message CreateStatementExportRequest {
       pattern: "^[A-Za-z0-9._:-]+$"
     }
   ];
+  // File format to produce: CSV when unset, or PDF for an ACCOUNT_STATEMENT;
+  // PDF with another type is INVALID_ARGUMENT. A PDF file holds at most
+  // 20,000 rows, and an export with more fails with
+  // STATEMENT_EXPORT_FAILURE_REASON_TOO_LARGE; its period must start inside
+  // the account history, as a BALANCES period must. See StatementExport.
+  StatementExportFormat format = 8 [(buf.validate.field).enum.defined_only = true];
   // Kind of file to produce; required. Every type has the same period,
   // asset filter, limits and lifecycle; a BALANCES period must also start
   // inside the account history.
@@ -288,6 +372,15 @@ message CreateStatementExportRequest {
     (buf.validate.field).required = true,
     (buf.validate.field).enum.defined_only = true
   ];
+  // Optional reporting currency to value every row in: `USD`, or empty for
+  // none. With it, the file also shows each row's prices and values in that
+  // currency; see StatementExport. Any other currency is INVALID_ARGUMENT.
+  string reporting_currency = 7 [(buf.validate.field).string = {
+    in: [
+      "",
+      "USD"
+    ]
+  }];
 }
 
 // CreateStatementExportResponse is the created or existing export.
@@ -329,7 +422,7 @@ message GetStatementExportDownloadUrlResponse {
   google.protobuf.Timestamp expires_at = 2;
   // Name the download saves the file as, `account-statement-<exportId>.csv`,
   // `ledger-<exportId>.csv` or `balances-<exportId>.csv`, by the export's
-  // type.
+  // type, or `account-statement-<exportId>.pdf` for a PDF.
   string filename = 3;
 }
 
@@ -376,7 +469,8 @@ message ListStatementExportsResponse {
 // StatementExportService is the account statement API. A statement covers
 // one account, optionally one asset, for a period of at most 366 days, and is
 // produced in the background as one CSV file, an account statement, a ledger
-// or the account's balances: create an export, poll it with
+// or the account's balances, or as one PDF account statement: create an
+// export, poll it with
 // GetStatementExport until it is READY, then download its file (see
 // StatementExport). API keys need the READ_STATEMENTS policy action. A root
 // account has at most 5 exports QUEUED or PROCESSING at a time, one account
@@ -390,12 +484,12 @@ service StatementExportService {
   // idempotency key.
   //
   // Errors:
-  // - INVALID_ARGUMENT: the period, asset, type or idempotency key is
-  //   invalid.
+  // - INVALID_ARGUMENT: the period, asset, type, format or idempotency key
+  //   is invalid, or PDF is asked for another type than ACCOUNT_STATEMENT.
   // - FAILED_PRECONDITION (IDEMPOTENCY_KEY_REUSED): the key was used for a
   //   request with other fields.
-  // - FAILED_PRECONDITION (STATEMENT_HISTORY_UNAVAILABLE): a BALANCES
-  //   period starts before the earliest instant whose balances the account
+  // - FAILED_PRECONDITION (STATEMENT_HISTORY_UNAVAILABLE): a BALANCES or
+  //   PDF period starts before the earliest instant whose balances the account
   //   history holds. The error detail's history_available_from is that
   //   instant; REST answers `409` with it as `historyAvailableFrom`. Create
   //   the export again with a start at or after it.
@@ -412,7 +506,7 @@ service StatementExportService {
     };
     option (gnostic.openapi.v3.operation) = {
       summary: "Create Statement Export"
-      description: "Create a whole-period account statement, ledger or balances file, produced in the background. Idempotent per idempotency key."
+      description: "Create a whole-period account statement, ledger or balances file, CSV or PDF, produced in the background. Idempotent per idempotency key."
       tags: "Statement Exports"
     };
   }

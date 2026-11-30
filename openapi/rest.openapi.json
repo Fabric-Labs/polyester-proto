@@ -410,6 +410,14 @@
                         "description": "Source asset left on the account, as a decimal string in whole units.",
                         "pattern": "^[0-9]+(\\.[0-9]+)?$",
                         "type": "string"
+                      },
+                      "waitReason": {
+                        "allOf": [
+                          {
+                            "$ref": "#/components/schemas/polyester.rest.enum.chain.withdraw.v1.AutoWithdrawConversionWaitReason"
+                          }
+                        ],
+                        "description": "Why conversion is waiting to place its Swap. Cleared after progress."
                       }
                     },
                     "required": [
@@ -3659,6 +3667,11 @@
       "polyester.rest.InternalTransferService_AbandonInternalTransferBatch.Request": {
         "additionalProperties": false,
         "properties": {
+          "expectedRequestHash": {
+            "description": "Optional 32-byte create fingerprint, computed as documented for GetInternalTransferBatchRequest.expected_request_hash. A different existing batch is refused with BATCH_REQUEST_HASH_MISMATCH and stays unchanged. An unused or already abandoned key answers ABANDONED.",
+            "format": "byte",
+            "type": "string"
+          },
           "idempotencyKey": {
             "description": "Idempotency key the caller sends, or may have sent, to BatchCreateInternalTransfers, scoped to the authenticated caller as that request scopes it: the session's account, or the API key.",
             "type": "string"
@@ -4152,6 +4165,11 @@
       "polyester.rest.InternalTransferService_GetInternalTransferBatch.Request": {
         "additionalProperties": false,
         "properties": {
+          "expectedRequestHash": {
+            "description": "Optional SHA-256 fingerprint of the intended create request, used only with idempotency_key. A different stored request is refused with BATCH_REQUEST_HASH_MISMATCH. An abandoned key has no request to compare. To compute the 32 bytes before sending, hash the ASCII prefix \"internal-transfer-atomic-batch:v1\" followed by each leg in order. Encode all integers unsigned, 64-bit, big-endian. Append subaccount_id (0 if omitted), then the destination tag and value: 1 and the account ID, 2 and the subaccount ID, or 3, the UTF-8 byte length, and the address bytes. An unset destination contributes only tag 0. Trim surrounding Unicode whitespace from addresses; lowercase those matching ^0x[0-9a-fA-F]{40}$ and preserve other trimmed text. Finally append asset_id, amount_e18.hi and amount_e18.lo for that leg. Add no leg count, key, separators or other bytes.",
+            "format": "byte",
+            "type": "string"
+          },
           "idempotencyKey": {
             "description": "Idempotency key the caller sent to BatchCreateInternalTransfers, scoped to the authenticated caller as that request scoped it: the session's account, or the API key. Reads the batch's stored outcome when its answer was lost.",
             "type": "string"
@@ -4263,6 +4281,11 @@
               "type": "object"
             },
             "type": "array"
+          },
+          "requestHash": {
+            "description": "The stored create fingerprint, 32 bytes, for a batch read by key. Absent when reading by request ID or when the key is abandoned.",
+            "format": "byte",
+            "type": "string"
           },
           "requestId": {
             "description": "Stable server-owned identifier of the batch.",
@@ -6833,7 +6856,7 @@
                   "type": "string"
                 },
                 "clientOrderId": {
-                  "description": "Client-provided, account-scoped identifier for correlation, lookup, and cancellation. Empty when none was supplied.",
+                  "description": "Client-provided, account-scoped identifier for correlation, lookup, and cancellation. Empty when none was supplied. Unset for the replacement order of a batch item refused when it applied (REJECTED with batch_request_id set) when read by its order ID. Read by the new client order ID its batch item named, it carries that ID.",
                   "type": "string"
                 },
                 "createdAt": {
@@ -6945,7 +6968,7 @@
                   "description": "Runtime lineage metadata (why the order exists and what generated it).",
                   "properties": {
                     "childSeq": {
-                      "description": "Child sequence number for multi-child trigger strategies. Zero when not applicable.",
+                      "description": "Which of its trigger's fires placed the order: 1 for the trigger's first fire, and the next value for each later one, so with trigger_id it names one fire. A refused attempt that creates no child still consumes a value, so gaps are possible; some refusals instead refer to a child that exists and has ended, such as an attached exit that self-trade prevention expired or a ladder level the order book rejected (triggers.v1 FIRE_REFUSED). An order that replaces a trigger's child keeps that child's child_seq; count logical orders by lineage. 0 for an order no trigger placed.",
                       "format": "int64",
                       "maximum": 4294967295,
                       "minimum": 0,
@@ -7419,7 +7442,7 @@
                 "description": "For a CANCELED order, why it ended. Not set for every other status; JSON and REST responses then omit it."
               },
               "clientOrderId": {
-                "description": "Client-provided, account-scoped identifier for correlation, lookup, and cancellation. Empty when none was supplied.",
+                "description": "Client-provided, account-scoped identifier for correlation, lookup, and cancellation. Empty when none was supplied. Unset for the replacement order of a batch item refused when it applied (REJECTED with batch_request_id set) when read by its order ID. Read by the new client order ID its batch item named, it carries that ID.",
                 "type": "string"
               },
               "createdAt": {
@@ -7557,7 +7580,7 @@
                 "description": "Runtime lineage metadata (why the order exists and what generated it).",
                 "properties": {
                   "childSeq": {
-                    "description": "Child sequence number for multi-child trigger strategies. Zero when not applicable.",
+                    "description": "Which of its trigger's fires placed the order: 1 for the trigger's first fire, and the next value for each later one, so with trigger_id it names one fire. A refused attempt that creates no child still consumes a value, so gaps are possible; some refusals instead refer to a child that exists and has ended, such as an attached exit that self-trade prevention expired or a ladder level the order book rejected (triggers.v1 FIRE_REFUSED). An order that replaces a trigger's child keeps that child's child_seq; count logical orders by lineage. 0 for an order no trigger placed.",
                     "format": "int64",
                     "maximum": 4294967295,
                     "minimum": 0,
@@ -7807,7 +7830,7 @@
             "type": "array"
           },
           "transfers": {
-            "description": "Account settlement legs for matches on this page. Deduplicate by tx_id when multiple execution pages contain legs of the same match.",
+            "description": "Account settlement legs for matches on this page. Deduplicate by (tx_id, account_code, is_debit) when multiple execution pages contain legs of the same match.",
             "items": {
               "additionalProperties": false,
               "properties": {
@@ -7845,7 +7868,7 @@
                   "type": "string"
                 },
                 "txId": {
-                  "description": "Transfer transaction identifier.",
+                  "description": "Stable transfer identifier, an unsigned 128-bit integer as a decimal string. Equals ledger.read.v1.TransferRow.transfer_id and is shared by both legs of a transfer; (tx_id, account_code, is_debit) identifies a leg.",
                   "type": "string"
                 }
               },
@@ -7880,7 +7903,7 @@
             "type": "string"
           },
           "orders": {
-            "description": "Historical orders ordered newest-first.",
+            "description": "Historical orders, newest creation time first; the time range filters terminal time.",
             "items": {
               "additionalProperties": false,
               "properties": {
@@ -8209,7 +8232,7 @@
                   "description": "For a CANCELED order, why it ended. Not set for every other status; JSON and REST responses then omit it."
                 },
                 "clientOrderId": {
-                  "description": "Client-provided, account-scoped identifier for correlation, lookup, and cancellation. Empty when none was supplied.",
+                  "description": "Client-provided, account-scoped identifier for correlation, lookup, and cancellation. Empty when none was supplied. Unset for the replacement order of a batch item refused when it applied (REJECTED with batch_request_id set) when read by its order ID. Read by the new client order ID its batch item named, it carries that ID.",
                   "type": "string"
                 },
                 "createdAt": {
@@ -8347,7 +8370,7 @@
                   "description": "Runtime lineage metadata (why the order exists and what generated it).",
                   "properties": {
                     "childSeq": {
-                      "description": "Child sequence number for multi-child trigger strategies. Zero when not applicable.",
+                      "description": "Which of its trigger's fires placed the order: 1 for the trigger's first fire, and the next value for each later one, so with trigger_id it names one fire. A refused attempt that creates no child still consumes a value, so gaps are possible; some refusals instead refer to a child that exists and has ended, such as an attached exit that self-trade prevention expired or a ladder level the order book rejected (triggers.v1 FIRE_REFUSED). An order that replaces a trigger's child keeps that child's child_seq; count logical orders by lineage. 0 for an order no trigger placed.",
                       "format": "int64",
                       "maximum": 4294967295,
                       "minimum": 0,
@@ -8651,7 +8674,7 @@
                   "type": "string"
                 },
                 "txId": {
-                  "description": "Transfer transaction identifier.",
+                  "description": "Stable transfer identifier, an unsigned 128-bit integer as a decimal string. Equals ledger.read.v1.TransferRow.transfer_id and is shared by both legs of a transfer; (tx_id, account_code, is_debit) identifies a leg.",
                   "type": "string"
                 }
               },
@@ -8854,7 +8877,7 @@
             "type": "array"
           },
           "requestId": {
-            "description": "Idempotency key (required). 1 to 64 ASCII characters using letters, digits, period, underscore, colon, slash, or hyphen.",
+            "description": "Idempotency key (required). Retrying with the same request_id and items within 2 minutes returns each decided item's original result and retries the items still unresolved, never canceling an order twice. A batch in which no item counted against the rate limit (every item was rate limited, or rejected before reaching admission) keeps no result: a repeat of it is evaluated as a new request. 1 to 64 ASCII characters using letters, digits, period, underscore, colon, slash, or hyphen.",
             "type": "string"
           },
           "subaccountId": {
@@ -9419,7 +9442,7 @@
             "type": "array"
           },
           "requestId": {
-            "description": "Required account-scoped idempotency key for the entire ordered batch. Reusing it with the same payload within 15 minutes returns each decided item's original result and result time, and retries the items still unresolved, never admitting an already admitted item again. Reusing it with a different payload during that window returns CONFLICT_IDEMPOTENCY_KEY_REUSE. After 15 minutes the ID is free: a repeat is a new request and can place its orders again, so read the items back instead of repeating an older batch. 1 to 64 ASCII characters using letters, digits, period, underscore, colon, slash, or hyphen.",
+            "description": "Required account-scoped idempotency key for the entire ordered batch. Reusing it with the same payload within 15 minutes returns each decided item's original result and result time, and retries the items still unresolved, never admitting an already admitted item again. Reusing it with a different payload during that window returns CONFLICT_IDEMPOTENCY_KEY_REUSE. After 15 minutes the ID is free: a repeat is a new request and can place its orders again, so read the items back instead of repeating an older batch. A batch in which no item counted against the rate limit (every item was rate limited, or rejected before reaching admission) keeps no result: a repeat of it is evaluated as a new request. 1 to 64 ASCII characters using letters, digits, period, underscore, colon, slash, or hyphen.",
             "type": "string"
           },
           "subaccountId": {
@@ -9842,7 +9865,7 @@
                   "type": "object"
                 },
                 "newClientOrderId": {
-                  "description": "Optional client order ID for the successor. A value other than the order's client order ID makes the item a replacement. At most 36 ASCII characters using letters, digits, period, underscore, colon, slash, or hyphen.",
+                  "description": "Optional client order ID for the successor. An empty value is the same as omitting it. A value other than the order's client order ID makes the item a replacement; it is no patch on its own. A REPLACED item's successor carries this client order ID when one is sent, and otherwise keeps the order's client order ID, if it had one. A new total quantity at or below the order's filled quantity when the item applies ends the order with no successor, so no order takes this client order ID. At most 36 ASCII characters using letters, digits, period, underscore, colon, slash, or hyphen.",
                   "type": "string"
                 },
                 "newPrice": {
@@ -11043,7 +11066,7 @@
             "type": "object"
           },
           "newClientOrderId": {
-            "description": "Optional new client order id when replace path is taken: at most 36 ASCII characters using letters, digits, period, underscore, colon, slash, or hyphen.",
+            "description": "Optional client order ID for the successor order. An empty value is the same as omitting it. A value other than the order's client order ID requires a replacement: under AMEND_OR_REPLACE the modify is a replacement, and AMEND_ONLY refuses it with MODIFICATION_REQUIRES_REPLACE. It is no patch on its own: set new_price_ticks, new_qty_scaled or new_attached_risk too. When the modify answers REPLACED, the successor, final_order_id, carries this client order ID when one is sent, and otherwise keeps the replaced order's client order ID, if it had one. A new total quantity at or below the order's filled quantity ends the order with no successor (see ModifyBehavior), so no order takes this client order ID. At most 36 ASCII characters using letters, digits, period, underscore, colon, slash, or hyphen.",
             "type": "string"
           },
           "newPrice": {
@@ -11514,7 +11537,7 @@
         "additionalProperties": false,
         "properties": {
           "admissible": {
-            "description": "Whether the order passed the current validation, policy, risk, and available-balance checks.",
+            "description": "Whether the order passed the current validation, policy, risk, and available-balance checks. A post-only limit is checked against a recent best opposite price, at its limit price or, for a pegged order, at the price its peg sets, never its cap. The check is skipped when no recent price is available or a pegged order's price cannot be set from it, and the market can move, so CreateOrder may still return POST_ONLY_CROSS.",
             "type": "boolean"
           },
           "evaluatedAt": {
@@ -25403,7 +25426,7 @@
         "additionalProperties": false,
         "properties": {
           "requestId": {
-            "description": "Idempotency key (required). Retrying with the same request_id and the same trigger_ids within 2 minutes returns the original results and cancels nothing again. The same request_id with other trigger_ids rejects every item with CONFLICT_IDEMPOTENCY_KEY_REUSE. 1 to 64 ASCII characters using letters, digits, period, underscore, colon, slash, or hyphen.",
+            "description": "Idempotency key (required). Retrying with the same request_id and the same trigger_ids within 2 minutes returns the original results and cancels nothing again. The same request_id with other trigger_ids rejects every item with CONFLICT_IDEMPOTENCY_KEY_REUSE. A batch in which no item counted against the rate limit (every item was rate limited, or rejected before reaching admission) keeps no result: a repeat of it is evaluated as a new request. 1 to 64 ASCII characters using letters, digits, period, underscore, colon, slash, or hyphen.",
             "type": "string"
           },
           "subaccountId": {
@@ -25694,7 +25717,7 @@
         "additionalProperties": false,
         "properties": {
           "orderListId": {
-            "description": "OCO ID from CreateOco. An ID that is not an OCO of the account, such as a trigger ID or a leg's ID, is refused TRIGGER_NOT_FOUND and nothing is canceled.",
+            "description": "OCO ID from CreateOco. Once an OCO ID that CreateOco returned for the same account has ended, a cancel of it answers TRIGGER_STATUS_INVALID or TRIGGER_NOT_FOUND, either at any time after it ends, including a repeat of a cancel that succeeded and a cancel retried after a timeout: treat either as already done, and read its legs with GetTrigger to see how they ended. An ID that is not an OCO of the account, such as a trigger, leg or order ID, is refused with either code, and nothing is canceled. These codes alone do not establish that the ID named an OCO.",
             "pattern": "^[1-9A-HJ-NP-Za-km-z]+$",
             "type": "string"
           },
@@ -25713,7 +25736,7 @@
         "additionalProperties": false,
         "properties": {
           "orderListId": {
-            "description": "OCO ID that was canceled.",
+            "description": "OCO ID that was canceled: the request's order_list_id, exactly as sent.",
             "pattern": "^[1-9A-HJ-NP-Za-km-z]+$",
             "type": "string"
           },
@@ -25769,7 +25792,7 @@
             "description": "The trigger's status after the cancel, which is always canceled."
           },
           "triggerId": {
-            "description": "Trigger ID that was canceled.",
+            "description": "Trigger ID that was canceled: the request's trigger_id, exactly as sent.",
             "pattern": "^[1-9A-HJ-NP-Za-km-z]+$",
             "type": "string"
           },
@@ -27138,7 +27161,7 @@
                     "type": "integer"
                   },
                   "sliceIndex": {
-                    "description": "Current slice index, zero-based.",
+                    "description": "Number of slices placed so far: 0 before the first is placed, and slice_count once every slice has been placed. A slice that was refused and retried counts once, when it is placed.",
                     "format": "int32",
                     "type": "integer"
                   },
@@ -27987,7 +28010,7 @@
                       "type": "integer"
                     },
                     "sliceIndex": {
-                      "description": "Current slice index, zero-based.",
+                      "description": "Number of slices placed so far: 0 before the first is placed, and slice_count once every slice has been placed. A slice that was refused and retried counts once, when it is placed.",
                       "format": "int32",
                       "type": "integer"
                     },
@@ -28112,7 +28135,7 @@
             "description": "Current trigger status after modification."
           },
           "triggerId": {
-            "description": "Modified trigger ID.",
+            "description": "Modified trigger ID: the request's trigger_id, exactly as sent.",
             "pattern": "^[1-9A-HJ-NP-Za-km-z]+$",
             "type": "string"
           },
@@ -28160,7 +28183,7 @@
             "description": "Current trigger status after pausing."
           },
           "triggerId": {
-            "description": "Paused trigger ID.",
+            "description": "Paused trigger ID: the request's trigger_id, exactly as sent.",
             "pattern": "^[1-9A-HJ-NP-Za-km-z]+$",
             "type": "string"
           },
@@ -28212,7 +28235,7 @@
             "description": "Current trigger status after resuming."
           },
           "triggerId": {
-            "description": "Resumed trigger ID.",
+            "description": "Resumed trigger ID: the request's trigger_id, exactly as sent.",
             "pattern": "^[1-9A-HJ-NP-Za-km-z]+$",
             "type": "string"
           },
@@ -28359,6 +28382,7 @@
           },
           "payloadSignature": {
             "description": "EIP-191 personal_sign signature over the batch message described above.",
+            "format": "byte",
             "type": "string"
           },
           "signerWallet": {
@@ -29309,6 +29333,15 @@
           "WEEKLY": "Once a week on weekday at minute_of_day UTC."
         }
       },
+      "polyester.rest.enum.chain.withdraw.v1.AutoWithdrawConversionWaitReason": {
+        "enum": [
+          "OPEN_SWAP_LIMIT"
+        ],
+        "type": "string",
+        "x-poly-enum-descriptions": {
+          "OPEN_SWAP_LIMIT": "The funding account has reached its open Swap limit. Conversion retries automatically as capacity becomes available."
+        }
+      },
       "polyester.rest.enum.chain.withdraw.v1.AutoWithdrawPreviewStatus": {
         "enum": [
           "WILL_PAY",
@@ -29894,14 +29927,14 @@
         ],
         "type": "string",
         "x-poly-enum-descriptions": {
-          "ARMED": "Trigger is actively armed.",
+          "ARMED": "Not shown for an attached leg, which goes from CREATED to RUNNING.",
           "CANCELED": "Trigger was canceled.",
           "COMPLETED": "Trigger finished successfully.",
-          "CREATED": "Trigger persisted, waiting for admission/arming.",
+          "CREATED": "The leg can show CREATED with no executable settled exposure of its parent order at installation.",
           "FAILED": "Trigger failed.",
           "NOT_CONFIGURED": "No leg configured on the parent order.",
           "PAUSED": "Trigger is paused.",
-          "RUNNING": "Trigger is executing runtime work (for example multi-step workflows)."
+          "RUNNING": "Settled fills of its parent order can move the leg to RUNNING even if no full quantity step remains. It can fire only while a full quantity step is available. It stays RUNNING when it fires: its child order shows in child_order_id."
         }
       },
       "polyester.rest.enum.orders.v1.BatchCancelResultItem.Status": {
@@ -30332,7 +30365,7 @@
           "MODIFY_APPLY_EXPIRED": "An admitted item of a batch replace had not applied 2 seconds after its admission, so it was refused when it applied. Nothing changed: the item left the order as it was, and a replacement's successor never exists. Send a new batch with the current quote.",
           "NEW_ACCOUNT_CAPACITY_REACHED": "The venue holds its maximum number of account access records, so an account trading this market for the first time cannot be admitted. Retry later.",
           "NOT_FOUND": "Requested order or resource was not found.",
-          "ORDER_ALREADY_TERMINAL": "The order has already ended (filled, canceled or expired).",
+          "ORDER_ALREADY_TERMINAL": "The order has already ended (filled, canceled, expired or rejected).",
           "ORDER_CANCEL_OUTCOME_UNKNOWN": "The order cancellation was sent but not confirmed in time. Its outcome is unknown and it may still apply; read the order before retrying. For a batch cancellation, every item's outcome is unknown; read them back. For a cancel all, some or all of the matching orders may be canceled; read open orders. For a cancel all after heartbeat, the switch may or may not have been armed, refreshed or disabled; send the heartbeat again.",
           "ORDER_CREATE_OUTCOME_UNKNOWN": "The order was sent but not confirmed in time. Its outcome is unknown and it may have been accepted; read the order by its client order ID, or read open orders, before retrying. For a batch create, every item's outcome is unknown; read them back, or repeat the batch with the same request ID and payload within 15 minutes, which returns decided items' original results and retries the rest without admitting any item twice.",
           "ORDER_ID_CONFLICT": "The order identifier is held by a different, earlier order, so the request was not applied. Nothing changed.",
@@ -30419,7 +30452,7 @@
           "TRIGGER_CHILD_PRICE_NOT_MODIFIABLE": "The modify patched the trigger's child limit price or price mode, which the trigger does not accept.",
           "TRIGGER_CONTROLS_BUSY": "The venue's capacity for pending trigger changes is exhausted across accounts. Retry shortly.",
           "TRIGGER_CONTROL_IN_PROGRESS": "An earlier change of the trigger has not completed yet. Retry once it completes.",
-          "TRIGGER_CONTROL_OUTCOME_UNKNOWN": "The trigger change was not confirmed within its time bound. Its outcome is unknown and it may still apply; read the trigger before retrying.",
+          "TRIGGER_CONTROL_OUTCOME_UNKNOWN": "The trigger change was not confirmed within its time bound. Its outcome is unknown and it may still apply. A cancel is safe to resend; a repeat may answer TRIGGER_CONTROL_IN_PROGRESS while the first is still being applied: wait and resend, or read the trigger. Before retrying a pause, resume or modify, read the trigger: GetTrigger by trigger ID, or ListTriggers by order_list_id or client_list_id for an OCO's legs.",
           "TRIGGER_CONTROL_SHARE_EXHAUSTED": "The account has its maximum number of trigger changes whose outcome is still pending. Retry shortly.",
           "TRIGGER_CREATE_OUTCOME_UNKNOWN": "The trigger was sent but not confirmed in time. Its outcome is unknown and it may have been created; read the triggers for its client trigger ID, or an OCO's for its client list ID, before retrying.",
           "TRIGGER_DIRECTION_INVALID": "The trigger direction is neither ABOVE nor BELOW.",
@@ -31435,11 +31468,13 @@
           "DUST_BALANCE_CHANGED",
           "DUST_CONVERSION_FAILED",
           "BATCH_TOO_MANY_SOURCES",
-          "IDEMPOTENCY_KEY_ABANDONED"
+          "IDEMPOTENCY_KEY_ABANDONED",
+          "BATCH_REQUEST_HASH_MISMATCH"
         ],
         "type": "string",
         "x-poly-enum-descriptions": {
           "ACCOUNT_SHARD_UNAVAILABLE": "Funds movement for this account is temporarily unavailable. Retry later.",
+          "BATCH_REQUEST_HASH_MISMATCH": "The stored batch under the key has a different request fingerprint.",
           "BATCH_TOO_MANY_SOURCES": "The batch debits more distinct source accounts than its limit of 10.",
           "CAPITAL_VIEW_UNAVAILABLE": "The account's available balance cannot be confirmed right now. Retry later.",
           "CONFLICT": "The request conflicts with existing state.",
@@ -31835,13 +31870,13 @@
         ],
         "type": "string",
         "x-poly-enum-descriptions": {
-          "ARMED": "Trigger admitted and actively evaluating conditions.",
+          "ARMED": "A standalone stop-loss, take-profit or trailing stop is waiting for its trigger price, and fires its child order when the price reaches it. A trailing stop with an activation price shows CREATED until the price activates it. Attached legs and OCO legs never show ARMED: they show RUNNING while they protect.",
           "CANCELED": "Trigger was canceled. The cancel reason states why, for example a user request or another attached leg's exit closing its parent's position. A ladder is canceled when the ladder itself is canceled. A ladder whose child orders the user canceled with none filled, one by one, with a cancel-all or by the dead man's switch, is canceled too, with a user request reason, once none of them remains open. A ladder whose child orders were canceled only by self-trade prevention, or by the exchange while it recovered the account, with none filled, completes instead.",
           "COMPLETED": "Trigger completed. A ladder completes once none of its child orders remains open and at least one of them was placed on the book, unless it ends canceled (see CANCELED). A ladder that filled any quantity completes however its other child orders ended. Some of its child orders may have been rejected. Completed does not mean the ladder filled: its executed quantity and executed levels state what filled, and each child order's own status states how it ended.",
           "CREATED": "Trigger was created and is pending activation.",
           "FAILED": "Trigger failed (for example, reservation failure, child order rejection). A ladder fails when every child order was rejected before it was placed on the book; the failure reason is the first rejected child order's.",
           "PAUSED": "Trigger is paused (user-initiated, can be resumed).",
-          "RUNNING": "Trigger is actively executing (for example, TWAP slices in progress)."
+          "RUNNING": "A TWAP or ladder is working its child orders, or an attached leg or OCO leg protects its position. An attached leg can show CREATED with no executable settled exposure at installation; settled fills can move it to RUNNING even if no full quantity step remains. It can fire only while a full quantity step is available. An OCO leg shows RUNNING from its creation. A leg stays RUNNING when it fires: its fire shows as an FIRED trigger event and a child order whose origin.trigger_id is the leg, not as a status change."
         }
       },
       "polyester.rest.enum.triggers.v1.TriggerType": {
@@ -34455,7 +34490,7 @@
         "operationId": "OrdersReadService_GetOrderHistory",
         "parameters": [
           {
-            "description": "Inclusive RFC3339 upper time bound (nanosecond precision supported). Omit for no upper bound; a value at or before the Unix epoch returns an empty page. Latest supported value: 2262-04-11T23:47:16.854775807Z; later dates are invalid.",
+            "description": "Inclusive RFC3339 upper bound on terminalAt (nanosecond precision supported). Omit for no upper bound; a value at or before the Unix epoch returns an empty page. Latest supported value: 2262-04-11T23:47:16.854775807Z; later dates are invalid.",
             "in": "query",
             "name": "endTime",
             "required": false,
@@ -34495,6 +34530,16 @@
             }
           },
           {
+            "description": "Filter by logical order: the lineage ID shared by an order and its accepted replacements (the order's lineage.id), not the ID of a later generation.",
+            "in": "query",
+            "name": "lineageId",
+            "required": false,
+            "schema": {
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]+$",
+              "type": "string"
+            }
+          },
+          {
             "in": "query",
             "name": "pageToken",
             "required": false,
@@ -34515,7 +34560,7 @@
             }
           },
           {
-            "description": "Inclusive RFC3339 lower time bound (nanosecond precision supported). A value at or before the Unix epoch means from the beginning. Latest supported value: 2262-04-11T23:47:16.854775807Z.",
+            "description": "Inclusive RFC3339 lower bound on the order's terminal time (terminalAt, when it ended), nanosecond precision supported. A value at or before the Unix epoch means from the beginning. Latest supported value: 2262-04-11T23:47:16.854775807Z.",
             "in": "query",
             "name": "startTime",
             "required": false,
@@ -34677,6 +34722,16 @@
             }
           },
           {
+            "description": "Filter by logical order: the lineage ID shared by an order and its accepted replacements (the order's lineage.id), not the ID of a later generation.",
+            "in": "query",
+            "name": "lineageId",
+            "required": false,
+            "schema": {
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]+$",
+              "type": "string"
+            }
+          },
+          {
             "description": "Pagination cursor from previous response",
             "in": "query",
             "name": "pageToken",
@@ -34754,7 +34809,7 @@
     },
     "/v1/orders/preview": {
       "post": {
-        "description": "Check current order eligibility and available balance, and preview resolved quantity and price protection. The result is advisory.",
+        "description": "Check current order eligibility and available balance, and preview resolved quantity and price protection. The result is advisory: a post-only limit is checked against a recent best opposite price, at the price a peg sets for a pegged order; the check is skipped when no recent price is available or a pegged order's price cannot be set from it, and the market can move, so CreateOrder may still return POST_ONLY_CROSS.",
         "operationId": "OrdersService_PreviewOrder",
         "requestBody": {
           "content": {
@@ -40547,8 +40602,18 @@
         "operationId": "InternalTransferService_GetInternalTransferBatch",
         "parameters": [
           {
+            "description": "Optional base64-encoded 32-byte fingerprint. Use only with idempotencyKey.",
+            "example": "omfLD/A27GlejRu2BsmJaUMUhsNgjef+VnMqkBfc55s=",
+            "in": "query",
+            "name": "expectedRequestHash",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "description": "Idempotency key the caller sent to Batch Create Internal Transfers, scoped to the caller. Send it or requestId.",
-            "example": null,
+            "example": "batch-1",
             "in": "query",
             "name": "idempotencyKey",
             "required": false,
@@ -40559,7 +40624,7 @@
           },
           {
             "description": "Batch request ID returned by Batch Create Internal Transfers. Send it or idempotencyKey.",
-            "example": "92640625967207661803151833376978068587",
+            "example": null,
             "in": "query",
             "name": "requestId",
             "required": false,
@@ -41136,7 +41201,7 @@
     },
     "/v1/triggers/oco/{order_list_id}": {
       "delete": {
-        "description": "Cancel an OCO by its ID: both legs end CANCELED and the reserved quantity is released. Cancelling either leg with Cancel Trigger does the same.",
+        "description": "Cancel an OCO by its ID: both legs end CANCELED and the reserved quantity is released. Cancelling either leg with Cancel Trigger does the same. An OCO ID that Create OCO returned for the same account answers TRIGGER_STATUS_INVALID or TRIGGER_NOT_FOUND once the OCO has ended; treat either as already done. An ID that is not an OCO of the account, such as a trigger, leg or order ID, is refused with either code and nothing is canceled; these codes alone do not establish that the ID named an OCO.",
         "operationId": "TriggersService_CancelOco",
         "parameters": [
           {
@@ -41222,7 +41287,7 @@
         "x-poly-rest": true
       },
       "get": {
-        "description": "Retrieve a single trigger by trigger ID, including lifecycle state and strategy-specific fields. Costs one unit of the account's trading read limit.",
+        "description": "Retrieve a single trigger by trigger ID, including lifecycle state and strategy-specific fields. Costs one unit of the account's trading read limit. A trigger that has ended stays readable with no expiry: its history keeps it. NOT_FOUND means the account has no trigger of that ID; while neither an ended trigger's state nor proof that the account has none is ready, the read answers a retryable UNAVAILABLE.",
         "operationId": "TriggersService_GetTrigger",
         "parameters": [
           {
@@ -41510,7 +41575,7 @@
     },
     "/v1/triggers/{trigger_id}/resume": {
       "post": {
-        "description": "Resume a paused trigger by trigger ID. Supported for stop-loss, take-profit and trailing-stop triggers; ladder and TWAP triggers support only cancel and answer TRIGGER_NOT_MODIFIABLE.",
+        "description": "Resume a paused trigger by trigger ID. Supported for stop-loss, take-profit and trailing-stop triggers; a running ladder or TWAP supports only cancel and answers TRIGGER_NOT_MODIFIABLE. A standalone stop-loss or take-profit resumes ARMED, and a trailing stop ARMED, or CREATED while its activation price has not activated it. An attached leg resumes RUNNING once its parent order has a settled fill, else CREATED; an OCO leg resumes RUNNING. A trigger that has ended answers TRIGGER_STATUS_INVALID for at least 60 s after it ends; after that it may answer TRIGGER_NOT_FOUND.",
         "operationId": "TriggersService_ResumeTrigger",
         "parameters": [
           {
