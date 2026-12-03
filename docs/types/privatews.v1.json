@@ -53,6 +53,11 @@
             "name": "ORDERS",
             "number": 1,
             "doc": "The account's orders."
+          },
+          {
+            "name": "SWAPS",
+            "number": 2,
+            "doc": "The caller's swaps on the selected funding account."
           }
         ]
       }
@@ -60,7 +65,7 @@
     {
       "name": "privatews.v1.ClientMessage",
       "kind": "message",
-      "doc": "ClientMessage is one frame a client sends on the private WebSocket,\n `GET /v1/ws/private`, which streams the client's own orders.\n\n Encoding: the client offers one WebSocket subprotocol.\n `polyester.v1.proto` (the default when none is offered) sends one binary\n protobuf message per frame. `polyester.v1.json` sends one text frame of\n the message's canonical JSON form, with lowerCamelCase field names and\n 64-bit integers as strings. A frame of the other encoding closes the\n connection with code 4400.\n\n Authentication: the first frame is an Auth with the connect token from\n `GET /v1/rt/token`, within 5 seconds. Each account subscription carries a\n subscribe token from\n `GET /v1/rt/subscribe?channel=private:spot:orders:\u003caccount\u003e`, where access\n to the account is checked. `\u003caccount\u003e` is the account's public ID written\n in base58: its integer value in the Bitcoin alphabet\n (`123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz`), most\n significant digit first, with no padding; the same string the REST API\n shows for the account.",
+      "doc": "ClientMessage is one frame a client sends on the private WebSocket,\n `GET /v1/ws/private`, which streams the client's own orders and swaps.\n\n Encoding: the client offers one WebSocket subprotocol.\n `polyester.v1.proto` (the default when none is offered) sends one binary\n protobuf message per frame. `polyester.v1.json` sends one text frame of\n the message's canonical JSON form, with lowerCamelCase field names and\n 64-bit integers as strings. A frame of the other encoding closes the\n connection with code 4400.\n\n Authentication: the first frame is an Auth with the connect token from\n `GET /v1/rt/token`, within 5 seconds. Each subscription carries a token from\n `GET /v1/rt/subscribe?channel=\u003cchannel\u003e`, where access to the selected\n channel and account is checked. Subscribe describes both channel names. `\u003caccount\u003e` is the account's public ID written\n in base58: its integer value in the Bitcoin alphabet\n (`123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz`), most\n significant digit first, with no padding; the same string the REST API\n shows for the account.",
       "message": {
         "oneofs": [
           {
@@ -88,7 +93,7 @@
             "name": "subscribe",
             "jsonName": "subscribe",
             "number": 2,
-            "doc": "Subscribes one account's orders.",
+            "doc": "Subscribes to one channel on one account.",
             "protoRef": "privatews.v1.Subscribe",
             "oneof": "op"
           },
@@ -112,7 +117,7 @@
             "name": "sync",
             "jsonName": "sync",
             "number": 5,
-            "doc": "Asks a subscription to confirm it reflects every acknowledgement given\n before the request.",
+            "doc": "Asks a subscription to reach its channel's read boundary at the request.",
             "protoRef": "privatews.v1.Sync",
             "oneof": "op"
           },
@@ -364,7 +369,7 @@
     {
       "name": "privatews.v1.Ready",
       "kind": "message",
-      "doc": "Ready says the subscription reflects every acknowledgement given before\n it subscribed, including every order read made before it.",
+      "doc": "Ready on ORDERS covers every acknowledgement and order read before subscribe.\n On SWAPS it covers everything published when the subscribe arrived. A CreateSwap\n that just returned may still be awaiting publication and arrive after Ready.",
       "message": {
         "fields": []
       }
@@ -404,7 +409,7 @@
     {
       "name": "privatews.v1.ResyncRequired",
       "kind": "message",
-      "doc": "ResyncRequired replaces the subscription's state with the snapshot that\n follows it.",
+      "doc": "ResyncRequired replaces the subscription's state with the snapshot that\n follows it. On SWAPS install the staged replacement at SnapshotEnd.",
       "message": {
         "fields": [
           {
@@ -558,7 +563,7 @@
             "name": "ready",
             "jsonName": "ready",
             "number": 21,
-            "doc": "The subscription reflects every acknowledgement given before it\n subscribed.",
+            "doc": "The subscription has reached its channel's Ready boundary.",
             "protoRef": "privatews.v1.Ready",
             "oneof": "frame"
           },
@@ -631,7 +636,7 @@
             "name": "epoch",
             "jsonName": "epoch",
             "number": 1,
-            "doc": "The account history's generation. A new value means the account's\n history restarted.",
+            "doc": "The account history's generation. A new value means the account's\n history restarted. Zero on SWAPS.",
             "protoScalar": "uint64",
             "jsonType": "string",
             "format": "uint64"
@@ -657,7 +662,7 @@
             "name": "count",
             "jsonName": "count",
             "number": 2,
-            "doc": "The number of orders in the snapshot's pages.",
+            "doc": "Total orders on ORDERS or swaps on SWAPS across all staged pages.",
             "protoScalar": "uint32",
             "jsonType": "integer",
             "format": "int32"
@@ -677,7 +682,7 @@
     {
       "name": "privatews.v1.SnapshotPage",
       "kind": "message",
-      "doc": "SnapshotPage carries up to 256 of a snapshot's orders, ascending by\n order ID across pages.",
+      "doc": "SnapshotPage carries only orders fields on ORDERS and only swaps fields on SWAPS.\n ORDERS pages contain up to 256 orders, ascending by order ID.",
       "message": {
         "fields": [
           {
@@ -687,6 +692,14 @@
             "doc": "Every order the live view holds for the account: open orders, orders\n accepted but not yet on the book, and recently ended orders still\n retained. Each is complete, with its attached risk in full.",
             "repeated": true,
             "protoRef": "orders.v1.Order"
+          },
+          {
+            "name": "swaps",
+            "jsonName": "swaps",
+            "number": 2,
+            "doc": "Up to 50 complete swaps per page, in ListSwaps order across pages:\n creation time descending, then the same swap ID tie-break as ListSwaps.",
+            "repeated": true,
+            "protoRef": "swap.v1.Swap"
           }
         ]
       }
@@ -694,7 +707,7 @@
     {
       "name": "privatews.v1.Subscribe",
       "kind": "message",
-      "doc": "Subscribe subscribes one account's orders.",
+      "doc": "Subscribe subscribes to one channel on one account.",
       "message": {
         "fields": [
           {
@@ -722,7 +735,7 @@
             "name": "account",
             "jsonName": "account",
             "number": 3,
-            "doc": "The sub-account's public ID, or the root account's. The subscribe token\n must be for exactly this account's channel,\n `private:spot:orders:\u003caccount\u003e`, with the ID in base58 as ClientMessage\n describes.",
+            "doc": "The sub-account's public ID, or the root account's. The subscribe token\n must be for exactly this account's channel,\n `private:spot:orders:\u003caccount\u003e` for ORDERS or `private:swap:swaps:\u003caccount\u003e`\n for SWAPS, with the ID in base58 as ClientMessage describes.",
             "protoScalar": "fixed64",
             "jsonType": "string",
             "format": "fixed64"
@@ -731,7 +744,7 @@
             "name": "token",
             "jsonName": "token",
             "number": 4,
-            "doc": "The subscribe token from\n `GET /v1/rt/subscribe?channel=private:spot:orders:\u003caccount\u003e`, valid for\n 1 minute.",
+            "doc": "The subscribe token from\n `GET /v1/rt/subscribe?channel=\u003cchannel\u003e`, valid for\n 1 minute.",
             "protoScalar": "string",
             "jsonType": "string"
           },
@@ -861,7 +874,7 @@
     {
       "name": "privatews.v1.Sync",
       "kind": "message",
-      "doc": "Sync asks a subscription to catch up with every acknowledgement given\n before the request.",
+      "doc": "Sync asks an ORDERS subscription to cover prior acknowledgements, or a SWAPS\n subscription to cover swaps published before the request.",
       "message": {
         "fields": [
           {
@@ -921,7 +934,7 @@
     {
       "name": "privatews.v1.Unavailable",
       "kind": "message",
-      "doc": "Unavailable says the account's live view, or some of its orders, is not\n current for now. Show what it names as stale until Available. A later\n Unavailable replaces this one's reason and `order_ids`. The subscription\n stays and always recovers by itself; the client does nothing.\n Ready and Synced may still arrive meanwhile: they describe the position\n already delivered, which is unchanged.",
+      "doc": "Unavailable says the account's live view, or some of its orders, is not\n current for now. Show what it names as stale until Available. A later\n Unavailable replaces this one's reason and `order_ids`. The subscription\n stays registered while the server recovers.\n SWAPS reports NOT_READY while loading and VIEW_BEHIND when stale or over capacity.\n On ORDERS, Ready and Synced may still arrive meanwhile: they describe the position\n already delivered, which is unchanged.",
       "message": {
         "fields": [
           {
@@ -981,7 +994,7 @@
     {
       "name": "privatews.v1.Unit",
       "kind": "message",
-      "doc": "Unit is one change to the account, applied whole.",
+      "doc": "Unit is one change to the account, applied whole. ORDERS carries only\n order fields and events. SWAPS carries only swap fields.",
       "message": {
         "fields": [
           {
@@ -1025,6 +1038,24 @@
             "doc": "What caused the change, in order. Never coalesced.",
             "repeated": true,
             "protoRef": "privatews.v1.UnitEvent"
+          },
+          {
+            "name": "swaps",
+            "jsonName": "swaps",
+            "number": 6,
+            "doc": "Each changed Swap is complete. Apply it only if its version is higher\n than the one held. Versions can skip as each copy is cumulative.",
+            "repeated": true,
+            "protoRef": "swap.v1.Swap"
+          },
+          {
+            "name": "removed_swap_ids",
+            "jsonName": "removedSwapIds",
+            "number": 7,
+            "doc": "IDs leaving the live view after their final state was sent. The view\n retains up to 50 ended swaps for about five minutes, oldest ended first\n to leave. ListSwaps retains their history.",
+            "repeated": true,
+            "protoScalar": "fixed64",
+            "jsonType": "string",
+            "format": "fixed64"
           }
         ]
       }

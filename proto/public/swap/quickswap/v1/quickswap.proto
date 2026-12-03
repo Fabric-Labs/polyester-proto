@@ -33,9 +33,8 @@ message TokenAmount {
 }
 
 // QuoteBasis states which side of the swap the request amount denominates.
-// On a bridge, pricing works at the asset's platform quantity scale (see
-// QuickSwapQuote); a SOURCE_AMOUNT quote still keeps the requested deposit
-// amount.
+// On a bridge, only the fee basis and fee amounts use platform quantity
+// units. See QuickSwapQuote for the output and required deposit.
 enum QuoteBasis {
   // No basis selected; rejected.
   BASIS_UNSPECIFIED = 0;
@@ -209,19 +208,15 @@ enum FeeKind {
   REFUND_NETWORK = 8;
 }
 
-// QuoteFee is one fee component of a quote. Trading fees (SERVICE, BROKER,
-// AFFILIATE and REFERRAL) are charged when each leg settles, in the asset that leg
-// receives: the base asset on a buy, the quote asset on a sell. Each is
-// computed on its own from what the leg receives and rounded down when
-// charged. A bridge has no settlement; its fees are charged at payout, in
-// the destination asset.
+// QuoteFee is one fee component of a quote. On a trading route, SERVICE,
+// BROKER, AFFILIATE and REFERRAL are charged separately on each fill in the
+// asset received (base asset on a buy, quote on a sell).
+// A change in the deposit or fill price can increase or decrease the charge.
 //
-// A quoted fee is an estimate, not a fixed amount. What is fixed is the
-// rate (bps): each trading fee charged is that rate applied to what the leg
-// actually receives once the deposit is credited, which can be hours or days
-// after the quote. The quoted amount is not a cap: the fee charged and the
-// output follow the actual deposit, execution prices and rounding, so they
-// can be higher or lower than quoted.
+// On a same-asset bridge, those fees are charged at payout on the deposit
+// credited after the deposit network fee. If the destination token has too
+// few decimal places to express a fee exactly, the displayed amount rounds
+// up to the nearest representable amount.
 message QuoteFee {
   // Fee component.
   FeeKind kind = 1;
@@ -233,17 +228,27 @@ message QuoteFee {
   // of a two-leg route, in the intermediate asset at its trading precision
   // (amount.decimals). A REFUND_NETWORK fee, though paid in the intermediate
   // asset, is in the refund route's token units and precision (0.72 USDT on
-  // a 6-decimal route is 720000 with decimals 6). An estimate for
-  // deposit_amount at the quoted prices, with trading fees rounded up; the
-  // fee charged can be higher or lower.
+  // a 6-decimal route is 720000 with decimals 6). Trading quote fee lines
+  // are estimates at the quoted prices, rounded up; the charge is computed
+  // on the filled amount and rounded down. On a bridge, the combined fee
+  // is the credited deposit times the total fee rate, rounded down to the
+  // asset's platform precision. Each recipient gets the increase in that
+  // rounded total as its rate is added: service first, then broker, then
+  // each affiliate in the order its AFFILIATE line appears in fees (or the
+  // referral commission shown as REFERRAL).
+  // For 9,999 platform units at 2, 3 and 1 basis points respectively, the
+  // charges are 1, 3 and 1 units, totaling 5. This field displays the charge in
+  // destination token units, rounding up if necessary. It equals the charge
+  // for the same credited amount and fee terms when those units can express
+  // the charge exactly. A different deposit or deposit network fee changes
+  // the credited amount.
   TokenAmount amount = 3;
-  // Rate of a trading fee in basis points of what the leg receives; zero for
-  // a network fee. The rate, not amount, is what is charged: bps of what the
-  // leg actually receives.
+  // Fee rate in basis points of what a trading leg receives or, on a
+  // bridge, of the credited deposit. Zero for a network fee.
   uint32 bps = 4;
   // AFFILIATE only: public sub-account ID of the affiliate vault credited
   // with the fee; zero for every other kind, REFERRAL included.
-  fixed64 account_id = 5;
+  fixed64 account_id = 5 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
 }
 
 // ReferralPricing is the referral applied to a QuickSwap, in whole basis
@@ -263,7 +268,7 @@ message ReferralPricing {
 }
 
 // QuickSwapQuote is the priced view of a QuickSwap's terms. Prices, amounts
-// and fees are estimates at quoted_at; only the protection fields are
+// and fees reflect the terms at quoted_at; only the protection fields are
 // guarantees. A QuickSwap is priced when its deposit is credited, which can
 // be hours or days after the quote: the deposit must be detected before
 // DepositInstructions.funding_expires_at, and its confirmation, credit and
@@ -278,22 +283,19 @@ message ReferralPricing {
 // The credit is the deposit less the deposit network fee. Every amount below
 // is in token units of its route.
 //
-// On a bridge (the same asset on two networks), pricing books amounts at the
-// asset's platform quantity scale, which can be coarser than the route's token
-// decimals. For SOURCE_AMOUNT the credit is rounded down to that scale, so a
-// source fraction finer than it can leave the estimate unchanged. For
-// DESTINATION_AMOUNT the target plus the withdrawal network fee is rounded up
-// to that scale. Either way the withdrawal principal is then rounded down to
-// destination token units and the withdrawal network fee subtracted, so
-// expected_amount_out can exceed a DESTINATION_AMOUNT target; the deposit it
-// requires is also rounded up to source token units, so a source token of
-// fewer decimals can overshoot further. For example, at scale 6 and with no
-// fees, a 100.000000001 USDT source quotes like 100, and a 100.000000001 target
-// gives an expected_amount_out of 100.000001 from a source token of 6 or more
-// decimals. The amount delivered follows the deposit actually credited, not
-// this quote: bridge fees are charged on that credit at the rates fixed for
-// the swap, and network fees are those charged when the deposit and the
-// withdrawal are processed.
+// On a bridge (the same asset on two networks), fee calculations use the
+// credit rounded down to whole platform quantity units. The output uses the
+// full credit less those charges, rounded down to destination token units,
+// less the withdrawal network fee. For example, on an 18-decimal ETH bridge
+// at platform scale 6, increasing the deposit from 0.003123 to 0.003123456789
+// ETH adds 0.000000456789 ETH to the output when the fee lines stay the same.
+// A fee step can lower the output for a slightly larger deposit.
+// DESTINATION_AMOUNT finds the smallest deposit in source token units for
+// which that deposit and every larger one reach the requested amount at the
+// quoted network fees. The bridge minimum deposit likewise covers every
+// later fee step at the destination withdrawal minimum. Actual
+// delivery follows the credited deposit, the rates fixed for the swap and
+// the network fees charged when the deposit and withdrawal are processed.
 message QuickSwapQuote {
   // Source amount the quote was computed for, in source token units. Equals
   // the request amount for SOURCE_AMOUNT; computed for DESTINATION_AMOUNT.
@@ -354,14 +356,13 @@ message QuickSwapQuote {
   // bridge. When non-zero, CreateQuickSwap requires a refund address for that
   // asset. The route is fixed at creation.
   uint32 intermediate_asset_id = 7;
-  // Estimated fee components for deposit_amount at quoted_at: each leg's
+  // Fee components for deposit_amount at quoted_at: each leg's
   // service, broker and affiliate or referral fees, in that order, legs in
   // route order (a bridge has one set, charged at payout), then network fees.
-  // Affiliates are in ascending account_id order. Zero fees are omitted. The fees charged
-  // are each rate applied to the actual execution and can differ from these
-  // amounts; QuickSwap.charged_fees reports the service, broker, affiliate
-  // and referral fees as charged, and Deposit.network_fee and
-  // Withdrawal.network_fee the network fees.
+  // Affiliates are in ascending account_id order. Zero fees are omitted.
+  // See QuoteFee for trading and bridge rounding. QuickSwap.charged_fees
+  // reports the service, broker, affiliate and referral fees as charged,
+  // and Deposit.network_fee and Withdrawal.network_fee report the network fees.
   repeated QuoteFee fees = 8;
   // When the quote was priced.
   google.protobuf.Timestamp quoted_at = 9;
@@ -647,7 +648,7 @@ message Deposit {
   // Public, URL-safe lifecycle flow identifier of this deposit, usable with
   // GET /v1/chain/flows/{flow_id}; empty until the flow exists. Lifecycle flow
   // amounts are 18-decimal unified units (amount_e18), not token base units.
-  string flow_id = 14;
+  string flow_id = 14 [(polyester.api.id_kind) = ID_KIND_FLOW];
   // Direct return to return_address of a deposit that was never credited: a
   // RETURN_ONLY deposit that reached the address after its one eligible
   // deposit, after its funding window or after the address retired. Unset
@@ -950,7 +951,7 @@ message Withdrawal {
   // with the return as its transaction. For a COMPLIANCE_TRANSFER, it is the
   // deposit's flow too, which ends FAILED with reason
   // ZIPPER_COMPLIANCE_TRANSFERRED and the transfer as its transaction.
-  string flow_id = 13;
+  string flow_id = 13 [(polyester.api.id_kind) = ID_KIND_FLOW];
   // Set only when state is NOT_SENT: the amount for which no withdrawal was
   // made because it was below the withdrawal minimum of its asset and
   // network. In zipped_asset_id's token units, rounded down to the token's
@@ -1051,7 +1052,7 @@ enum QuickSwapStatus {
 // withdrawals. The end user needs no account.
 message QuickSwap {
   // Public QuickSwap identifier.
-  fixed64 swap_id = 1;
+  fixed64 swap_id = 1 [(polyester.api.id_kind) = ID_KIND_QUICK_SWAP];
   // The broker's idempotency key that created this QuickSwap.
   string idempotency_key = 2;
   // Current status.
@@ -1096,9 +1097,8 @@ message QuickSwap {
   // Destination tag or memo for refund_address; empty when none.
   string refund_memo = 13;
   // Quote and protection fixed at creation. Not refreshed on retries. Its
-  // amounts and fees stay estimates: the QuickSwap is priced when its deposit
-  // is credited, and execution, withdrawals and charged_fees report the
-  // actual output and fees.
+  // amounts and fees reflect the quoted deposit and prices. Execution,
+  // withdrawals and charged_fees report the actual output and fees.
   QuickSwapQuote quote = 14;
   // Where and until when to deposit; absent while ALLOCATING and on a
   // QuickSwap that never got an address (REJECTED, or EXPIRED with
@@ -1183,7 +1183,7 @@ message ChargedFee {
   // Public sub-account ID of the credited vault: the default vault for
   // BROKER, the affiliate vault for AFFILIATE; zero for SERVICE, credited
   // to Polyester, and for REFERRAL.
-  fixed64 account_id = 2;
+  fixed64 account_id = 2 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
   // Asset credited, as an AssetConfig.ledger_id from
   // GET /v1/chain/deposit-withdraw/config.
   uint32 asset_id = 3;
@@ -1251,8 +1251,8 @@ message QuoteQuickSwapRequest {
 // QuoteQuickSwapResponse is an indicative quote.
 message QuoteQuickSwapResponse {
   // Indicative quote, including whether the route needs a refund address.
-  // Its amounts and fees are estimates. Creating a QuickSwap prices the terms
-  // again.
+  // See QuoteFee for how trading and bridge fees are quoted. Creating a
+  // QuickSwap prices the terms again.
   QuickSwapQuote quote = 1;
 }
 
@@ -1264,7 +1264,10 @@ message AffiliateShare {
   // unknown, disabled or other broker's vault, or the default vault, fails
   // with AFFILIATE_VAULT_UNKNOWN; an ID that is not a public sub-account ID
   // fails with FEES_INVALID.
-  fixed64 account_id = 1 [(buf.validate.field).fixed64.gt = 0];
+  fixed64 account_id = 1 [
+    (polyester.api.id_kind) = ID_KIND_ACCOUNT,
+    (buf.validate.field).fixed64.gt = 0
+  ];
   // Fee in basis points of what each leg receives, from 1 to 300.
   uint32 bps = 2 [(buf.validate.field).uint32 = {
     gte: 1
@@ -1391,7 +1394,10 @@ message GetQuickSwapRequest {
   oneof selector {
     option (buf.validate.oneof).required = true;
     // Public QuickSwap identifier.
-    fixed64 swap_id = 1 [(buf.validate.field).fixed64.gt = 0];
+    fixed64 swap_id = 1 [
+      (polyester.api.id_kind) = ID_KIND_QUICK_SWAP,
+      (buf.validate.field).fixed64.gt = 0
+    ];
     // Idempotency key used to create it; resolves a QuickSwap whose create
     // outcome was unknown.
     string idempotency_key = 2 [(buf.validate.field).string.pattern = "^[A-Za-z0-9._:-]{1,128}$"];
@@ -1599,7 +1605,7 @@ message ErrorDetail {
   // QuickSwap bound to the request's idempotency key, when one exists: for
   // example the original QuickSwap on IDEMPOTENCY_CONFLICT, or the QuickSwap
   // whose deposit address could not be allocated.
-  fixed64 swap_id = 2;
+  fixed64 swap_id = 2 [(polyester.api.id_kind) = ID_KIND_QUICK_SWAP];
   // AMOUNT_OUT_OF_RANGE only: the smallest deposit that currently quotes on
   // the route with the requested protection, in source token units, whatever
   // the request's basis. It moves with prices and network fees; show it as
@@ -1640,9 +1646,9 @@ service QuickSwapService {
 
   // QuoteQuickSwap prices terms without reserving a deposit address.
   //
-  // Nothing is created. The quote's output and fees are estimates: the fees
-  // charged are their rates applied to the actual execution once the
-  // deposit is credited. The quote states whether the route needs a refund
+  // Nothing is created. The quote estimates the output and itemizes fees for
+  // the quoted deposit. See QuoteFee for how trading and bridge fees are
+  // computed. The quote states whether the route needs a refund
   // address. A declared source_wallet is risk screened before the quote is
   // returned.
   //

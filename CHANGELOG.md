@@ -3,6 +3,27 @@
 Public contract publications to `develop`, newest first. Each entry lists
 the change notes it published; read them under `changes/`.
 
+## 2026-12-03 — develop-20261203T073105Z
+
+devnet 0.94.1: percent-of-volume (POV) orders, a SWAPS channel on the private WebSocket, Swap purpose, opaque names for trigger-placed orders, shared OCO list IDs, Quick Swap bridge quote precision, release post banners, and Sign in with Polyester for MCP apps.
+
+- [2026-11-26T0822Z-triggers-v1](changes/2026-11-26T0822Z-triggers-v1.md): added `triggers.v1.TriggersService`, `orders.v1.OrdersService`, `orders.v1.OrdersReadService`.
+- [2026-11-30T0100Z-privatews-v1](changes/2026-11-30T0100Z-privatews-v1.md): added `swap.v1.SwapService`.
+- [2026-11-30T0808Z-orders-v1](changes/2026-11-30T0808Z-orders-v1.md): added `ai.v1.AssistantService`, `alerts.v1.PriceAlertService`, `auth.v1.AccountActivityService`, `auth.v1.AddressBookService`, `auth.v1.ApiKeyService`, `auth.v1.AuthService`, `auth.v1.ConnectedAppService`, `auth.v1.PolicyService`, `auth.v1.ResolveService`, `auth.v1.SubaccountRoleService`, `auth.v1.SubaccountService`, `auth.v1.SubaccountViewService`, `chain.deposit.v1.DepositAddressService`, `chain.guard.v1.GuardSignerService`, `chain.lifecycle.v1.LifecycleReadService`, `chain.withdraw.v1.AutoWithdrawService`, `chain.withdraw.v1.WithdrawService`, `changelog.v1.ChangelogService`, `checkpoints.v1.CheckpointService`, `claims.v1.ClaimsService`, `fees.v1.FeeService`, `ledger.read.v1.LedgerReadService`, `ledger.read.v1.StatementExportService`, `notifications.v1.NotificationService`, `orders.v1.OrdersReadService`, `orders.v1.OrdersService`, `pnl.v1.ProfitAndLossService`, `ratelimit.v1.RateLimitService`, `strategies.v1.StrategiesService`, `swap.quickswap.v1.QuickSwapBrokerService`, `swap.quickswap.v1.QuickSwapExplorerService`, `swap.quickswap.v1.QuickSwapReferralService`, `swap.quickswap.v1.QuickSwapService`, `swap.v1.SwapService`, `system.v1.SystemService`, `transfer.v1.DustConversionService`, `transfer.v1.InternalTransferService`, `triggers.v1.TriggersService`.
+- [2026-11-30T0924Z-orders-v1](changes/2026-11-30T0924Z-orders-v1.md): changed `orders.v1.OrdersService`.
+- [2026-11-30T1206Z-changelog-v1](changes/2026-11-30T1206Z-changelog-v1.md): added `changelog.v1.ChangelogService`.
+- [2026-11-30T1357Z-swap-v1](changes/2026-11-30T1357Z-swap-v1.md): changed `swap.v1.SwapService`, `chain.withdraw.v1.AutoWithdrawService`, `swap.quickswap.v1.QuickSwapBrokerService`.
+- [2026-11-30T1738Z-marketdata-v1](changes/2026-11-30T1738Z-marketdata-v1.md): changed `marketdata.v1.HeatmapService`.
+- [2026-12-02T1013Z-triggers-v1](changes/2026-12-02T1013Z-triggers-v1.md): changed `triggers.v1.TriggersService`.
+- [2026-12-02T1023Z-orders-v1](changes/2026-12-02T1023Z-orders-v1.md): changed `orders.v1.OrdersService`, `orders.v1.OrdersReadService`. **Breaking.**
+- [2026-12-02T1149Z-triggers-v1](changes/2026-12-02T1149Z-triggers-v1.md): changed `triggers.v1.TriggersService`. **Breaking.**
+- [2026-12-02T1218Z-swap-quickswap-v1](changes/2026-12-02T1218Z-swap-quickswap-v1.md): changed `swap.quickswap.v1.QuickSwapService`.
+- [2026-12-02T1219Z-chain-analytics-v1](changes/2026-12-02T1219Z-chain-analytics-v1.md): changed `chain.analytics.v1.ChainAnalyticsService`.
+- [2026-12-02T1438Z-marketdata-v1](changes/2026-12-02T1438Z-marketdata-v1.md): changed `marketdata.v1.MarketDataService`, `marketoverview.v1.MarketOverviewService`.
+- [2026-12-02T1856Z-swap-quickswap-v1](changes/2026-12-02T1856Z-swap-quickswap-v1.md): changed `swap.quickswap.v1.QuickSwapService`.
+- [2026-12-02T2022Z-swap-quickswap-v1](changes/2026-12-02T2022Z-swap-quickswap-v1.md): changed `swap.quickswap.v1.QuickSwapService`. **Breaking.**
+- [2026-12-02T2314Z-auth-v1](changes/2026-12-02T2314Z-auth-v1.md): changed `auth.v1.ConnectedAppService`.
+
 ## 2026-11-30 — develop-20261130T130121Z
 
 devnet 0.94.0: GetModifyOrderResult, statement export options (reporting currency, CSV/PDF), order lineage filters, trigger status, resume and retry semantics, Swap versions and ListSwapOrders, internal transfer batch request hashes, strategy bot pause and stop reasons, BatchReplaceOrders accepted_ts from the account engine.
