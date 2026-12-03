@@ -336,7 +336,9 @@ message OrderIntent {
   // CONFLICT_DUPLICATE_CLIENT_ORDER_ID for every new submission, even with the
   // same payload. This identifier enables GetOrder reconciliation after a
   // timeout; it does not provide exact replay. At most 36 ASCII characters
-  // using letters, digits, period, underscore, colon, slash, or hyphen.
+  // using letters, digits, period, underscore, colon, slash, or hyphen. The
+  // prefix trg: is reserved for orders that triggers place: an identifier
+  // starting with it is refused with ERROR_CODE_INVALID_CLIENT_ORDER_ID.
   string client_order_id = 20 [
     (buf.validate.field).string.max_len = 36,
     (buf.validate.field).string.pattern = "^[A-Za-z0-9._:/-]*$"
@@ -368,7 +370,7 @@ message CreateOrderRequest {
   // Optional public subaccount ID. When omitted, subaccount-scoped API keys
   // use their bound subaccount; other callers use their authenticated root
   // account.
-  optional fixed64 subaccount_id = 1;
+  optional fixed64 subaccount_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
   // Order to admit. Required.
   OrderIntent order = 2 [
     (buf.validate.field).required = true,
@@ -382,7 +384,7 @@ message CreateOrderRequest {
 // order reads or realtime streams for execution state.
 message CreateOrderResponse {
   // Assigned order ID.
-  fixed64 order_id = 1;
+  fixed64 order_id = 1 [(polyester.api.id_kind) = ID_KIND_ORDER];
   // Echoed client order ID when one was supplied.
   string client_order_id = 2;
   // Time admission completed.
@@ -408,11 +410,11 @@ message CreateOrderResponse {
   // method was submitted.
   optional int64 submitted_quote_proceeds_scaled = 7;
   // Trigger ID for attached take-profit.
-  optional uint64 take_profit_trigger_id = 20;
+  optional uint64 take_profit_trigger_id = 20 [(polyester.api.id_kind) = ID_KIND_TRIGGER];
   // Trigger ID for attached stop-loss.
-  optional uint64 stop_loss_trigger_id = 21;
+  optional uint64 stop_loss_trigger_id = 21 [(polyester.api.id_kind) = ID_KIND_TRIGGER];
   // Trigger ID for attached trailing stop.
-  optional uint64 trailing_stop_trigger_id = 22;
+  optional uint64 trailing_stop_trigger_id = 22 [(polyester.api.id_kind) = ID_KIND_TRIGGER];
 }
 
 // PreviewOrderRequest asks whether one complete order intent is currently
@@ -422,7 +424,7 @@ message PreviewOrderRequest {
   // Optional public subaccount ID. When omitted, subaccount-scoped API keys
   // use their bound subaccount; other callers use their authenticated root
   // account.
-  optional fixed64 subaccount_id = 1;
+  optional fixed64 subaccount_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
   // Order intent to evaluate without submitting it. Required.
   OrderIntent order = 2 [
     (buf.validate.field).required = true,
@@ -479,7 +481,7 @@ message CancelOrderRequest {
 
   oneof key {
     // Public order ID. Exactly one of order_id or client_order_id.
-    fixed64 order_id = 1 [(buf.validate.field).fixed64.gt = 0];
+    fixed64 order_id = 1 [(polyester.api.id_kind) = ID_KIND_ORDER, (buf.validate.field).fixed64.gt = 0];
     // Client order ID: 1 to 36 ASCII characters using letters, digits,
     // period, underscore, colon, slash, or hyphen. Exactly one of order_id or
     // client_order_id.
@@ -498,7 +500,7 @@ message CancelOrderRequest {
   // Optional public subaccount ID. When omitted, subaccount-scoped API keys
   // use their bound subaccount; other callers use their authenticated root
   // account.
-  optional fixed64 subaccount_id = 4;
+  optional fixed64 subaccount_id = 4 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
 }
 
 // CancelOrderResponse is the binary (protobuf) response after canceling an order.
@@ -514,7 +516,7 @@ message CancelOrderResponse {
   // Cancellation submission outcome.
   Status status = 1 [(buf.validate.field).enum.defined_only = true];
   // Public order ID.
-  fixed64 order_id = 2;
+  fixed64 order_id = 2 [(polyester.api.id_kind) = ID_KIND_ORDER];
   // Server timestamp.
   google.protobuf.Timestamp ts = 3;
   // Server timestamp as epoch nanoseconds (for bots).
@@ -620,7 +622,10 @@ enum ErrorCode {
   ERROR_CODE_MODIFICATION_REQUIRES_REPLACE = 35;
   // Idempotency key was reused with a different payload.
   ERROR_CODE_CONFLICT_IDEMPOTENCY_KEY_REUSE = 36;
-  // MARKET BUY cannot be reserved because no reference/top-of-book price is available.
+  // No reference/top-of-book price is available: a MARKET BUY cannot be
+  // reserved without a reference price, and a BUY order with an attached
+  // trailing-stop sell exit cannot be valued at preview or submit when there is
+  // no best bid and no activation price.
   ERROR_CODE_MARKET_PRICE_UNAVAILABLE = 37;
   // Pair exists but is not listed yet.
   ERROR_CODE_PAIR_NOT_LISTED_YET = 50;
@@ -757,13 +762,14 @@ enum ErrorCode {
   // smaller quantity, or the same order once less quantity rests at that
   // price, is accepted.
   ERROR_CODE_PRICE_LEVEL_QUANTITY_LIMIT = 127;
-  // The market order carried no client reference price, and the pair's reference
-  // quote (top of book) was older than its freshness bound when the order was
-  // admitted.
+  // The pair's reference quote (top of book) was older than its freshness bound
+  // at admission: for a market order without a client reference price, or a BUY
+  // order with an attached trailing-stop sell exit and no activation price.
   ERROR_CODE_MARKET_QUOTE_STALE = 200;
-  // The market order carried no client reference price, and the pair's reference
-  // quote could not be used to price it, for example because it postdated the
-  // order or carried an invalid price.
+  // The pair's reference quote could not be used to price the order, for
+  // example because it postdated the order or carried an invalid price: for a
+  // market order without a client reference price, or a BUY order with an
+  // attached trailing-stop sell exit and no activation price.
   ERROR_CODE_MARKET_QUOTE_UNHEALTHY = 201;
   // The time in force, or its expiry time, is not accepted for this order or for
   // a trigger's child order type.
@@ -807,7 +813,8 @@ enum ErrorCode {
   // The replacement order identifier equals the identifier of the order it
   // replaces.
   ERROR_CODE_REPLACE_ONTO_OWN_ID = 216;
-  // The client order ID is longer than 36 bytes or otherwise not valid.
+  // The client order ID is longer than 36 bytes, starts with the prefix
+  // trg: reserved for orders that triggers place, or is otherwise not valid.
   ERROR_CODE_INVALID_CLIENT_ORDER_ID = 217;
   // The account used every order identifier available to it in this market.
   // Retrying does not help; contact support.
@@ -1026,8 +1033,9 @@ enum ErrorCode {
   // market, attached take-profit, stop-loss and trailing legs included.
   // Nothing changed; retry once one of them ends.
   ERROR_CODE_MARKET_TRIGGER_LIMIT_EXCEEDED = 293;
-  // The account already has the most TWAP orders one account may have on
-  // this market. Nothing changed; retry once one of them ends.
+  // The account already has the most TWAP and POV orders, counted together,
+  // one account may have on this market. Nothing changed; retry once one of
+  // them ends.
   ERROR_CODE_MARKET_TWAP_LIMIT_EXCEEDED = 294;
   // The account already has the most ladder orders one account may have on
   // this market. Nothing changed; retry once one of them ends.
@@ -1120,7 +1128,7 @@ enum ErrorCode {
   ERROR_CODE_CONDITION_FLAGS_INVALID = 91;
   // The trigger set a condition parameter its condition does not take.
   ERROR_CODE_CONDITION_PARAMETER_SET = 92;
-  // The market had no room for another TWAP order.
+  // The market had no room for another TWAP or POV order.
   ERROR_CODE_TWAP_CAPACITY_REACHED = 93;
   // The trigger's child order did not match the order the trigger requested,
   // so the trigger failed and the child order was canceled.
@@ -1169,6 +1177,15 @@ enum ErrorCode {
   // left the order as it was, and a replacement's successor never exists.
   // Send a new batch with the current quote.
   ERROR_CODE_MODIFY_APPLY_EXPIRED = 319;
+  // A POV trigger's participation rate is outside 100 to 5000 basis points
+  // (1% to 50%). Nothing changed.
+  ERROR_CODE_POV_RATE_INVALID = 316;
+  // A POV trigger's duration is outside 60000 to 86400000 milliseconds
+  // (1 minute to 24 hours). Nothing changed.
+  ERROR_CODE_POV_DURATION_INVALID = 317;
+  // A POV trigger has no positive limit price; both a BUY and a SELL POV
+  // need one. Nothing changed.
+  ERROR_CODE_POV_LIMIT_PRICE_REQUIRED = 320;
 }
 
 // FieldViolation describes one actionable request validation failure.
@@ -1208,7 +1225,7 @@ message ErrorDetail {
   // rejected with CONFLICT_DUPLICATE_CLIENT_ORDER_ID. Present only when an
   // existing holder is known; omitted for duplicates rejected within the same
   // batch before an order is assigned. Use GetOrder to obtain its current state.
-  optional fixed64 existing_order_id = 4;
+  optional fixed64 existing_order_id = 4 [(polyester.api.id_kind) = ID_KIND_ORDER];
   // Why the refused order of a ladder can't be placed, when a trigger create
   // is rejected with LADDER_LEVEL_REJECTED: the code that order would return
   // as a single order, for example MAX_OPEN_ORDERS_PER_PAIR. Unspecified for
@@ -1403,13 +1420,21 @@ message TrailingStopPolicy {
 // execute: a buy-back at its maximum price (a market exit's slippage bound
 // above its trigger price, a limit exit's limit price, a trailing stop's limit
 // price), a market sell exit at its slippage bound below its trigger price, a
-// limit sell exit at its limit price, and a trailing sell exit by its quantity
-// alone. An order, or a ModifyOrder, whose leg could never meet them is
-// rejected with that check's code (ERROR_CODE_MIN_QTY,
+// limit sell exit at its limit price, and a trailing sell exit at its initial
+// protected exit price on preview and submit (starting from its activation
+// price when set, otherwise the best bid, minus the trailing distance and then
+// its slippage cap or the pair's default sell protection, with the same tick
+// and quantity rounding as the executable exit; ModifyOrder checks it by
+// quantity alone). An order, or a ModifyOrder, whose leg could never meet them
+// is rejected with that check's code (ERROR_CODE_MIN_QTY,
 // ERROR_CODE_QTY_STEP_SIZE or ERROR_CODE_MIN_NOTIONAL), as for the order
 // itself, and its ErrorDetail names the leg with a field violation on its
 // attached-risk field (take_profit, stop_loss or trailing_stop) whose rule is
-// that code. Nothing is placed or changed.
+// that code. On preview and submit, an attached trailing sell exit with neither
+// an activation price nor a best bid is rejected with
+// ERROR_CODE_MARKET_PRICE_UNAVAILABLE on trailing_stop. A fire-time minimum
+// check still applies if prices move after admission. Nothing is placed or
+// changed.
 //
 // A buy's take-profit trigger price must be above its parent's price and its
 // stop-loss trigger price below it, so the take-profit is above the stop-loss;
@@ -1458,9 +1483,9 @@ message TrailingStopPolicy {
 // below the minimum quantity); its quantity shows the filled quantity,
 // rounded down to the pair's quantity step, that it was checked at. The
 // parent's other legs whose exits meet the minimums stay active and protect
-// that quantity. A trailing sell exit has no price to value it at, so only the
-// minimum quantity is checked when the parent ends; if it would be below
-// the minimum order value when it fires, it ends failed with
+// that quantity. A trailing sell exit has no fixed trigger price once live, so
+// only the minimum quantity is checked when the parent ends; if it would be
+// below the minimum order value when it fires, it ends failed with
 // TRIGGER_FAILURE_REASON_MIN_NOTIONAL then. For example, with a minimum
 // order value of 5, a buy that fills 0.071 at 70 and then ends keeps its
 // take-profit at 90 (an exit worth about 6.39) and fails its stop-loss at
@@ -1592,7 +1617,7 @@ message CancelAllOrdersRequest {
   // Optional public subaccount ID. When omitted, subaccount-scoped API keys
   // use their bound subaccount; other callers use their authenticated root
   // account.
-  optional fixed64 subaccount_id = 1;
+  optional fixed64 subaccount_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
   // Optional trading-pair IDs from GetSpotConfig. Empty matches all symbols.
   // At most 100 positive IDs; duplicates are ignored and ordering is immaterial.
   repeated uint32 symbol_ids = 2 [(buf.validate.field).repeated = {
@@ -1629,7 +1654,7 @@ message CancelAllOrdersRequest {
 // requested.
 message CancelledOrder {
   // Order ID.
-  fixed64 order_id = 1;
+  fixed64 order_id = 1 [(polyester.api.id_kind) = ID_KIND_ORDER];
   // The order's client order ID; empty when the order has none.
   string client_order_id = 2;
 }
@@ -1726,7 +1751,7 @@ message CancelAllAfterRequest {
   // Optional public subaccount ID. When omitted, subaccount-scoped API keys
   // use their bound subaccount; other callers use their authenticated root
   // account.
-  optional fixed64 subaccount_id = 1;
+  optional fixed64 subaccount_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
   // Heartbeat timeout in seconds.
   // - 0 disables the dead-man switch for this account.
   // - 10..120 arms or refreshes the switch.
@@ -1765,7 +1790,7 @@ message CancelAllAfterRequest {
 // Cancel them with triggers.v1.TriggersService.CancelAllTriggers.
 message DeadManSwitchScope {
   // Public ID of the account or sub-account whose orders are canceled.
-  fixed64 account_id = 1;
+  fixed64 account_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
   // Symbol ID whose orders are canceled. Zero or omitted means all symbols.
   uint32 symbol_id = 2;
   // Order side that is canceled. Not set means both sides; JSON and REST
@@ -1808,13 +1833,13 @@ message CancelAllAfterResponse {
 // BatchCreateAccepted contains the assigned identifiers for an admitted item.
 message BatchCreateAccepted {
   // Assigned order ID.
-  fixed64 order_id = 1;
+  fixed64 order_id = 1 [(polyester.api.id_kind) = ID_KIND_ORDER];
   // Trigger ID for attached take-profit (when accepted and configured).
-  optional uint64 take_profit_trigger_id = 2;
+  optional uint64 take_profit_trigger_id = 2 [(polyester.api.id_kind) = ID_KIND_TRIGGER];
   // Trigger ID for attached stop-loss (when accepted and configured).
-  optional uint64 stop_loss_trigger_id = 3;
+  optional uint64 stop_loss_trigger_id = 3 [(polyester.api.id_kind) = ID_KIND_TRIGGER];
   // Trigger ID for attached trailing stop (when accepted and configured).
-  optional uint64 trailing_stop_trigger_id = 4;
+  optional uint64 trailing_stop_trigger_id = 4 [(polyester.api.id_kind) = ID_KIND_TRIGGER];
   // Gross base quantity admission resolved, scaled by the pair's
   // base_quantity_scale from GetSpotConfig. For base_qty_scaled sizing, the
   // order's quantity. For quote sizing (max_quote_debit_scaled BUY or
@@ -1869,7 +1894,7 @@ message BatchCreateOrdersRequest {
   // Optional public subaccount ID. When omitted, subaccount-scoped API keys
   // use their bound subaccount; other callers use their authenticated root
   // account.
-  optional fixed64 subaccount_id = 1;
+  optional fixed64 subaccount_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
   // Required account-scoped idempotency key for the entire ordered batch.
   // Reusing it with the same payload within 15 minutes returns each decided
   // item's original result and result time, and retries the items still
@@ -1928,12 +1953,12 @@ message ModifyOrderRequest {
   // Optional public subaccount ID. When omitted, subaccount-scoped API keys
   // use their bound subaccount; other callers use their authenticated root
   // account.
-  optional fixed64 subaccount_id = 1;
+  optional fixed64 subaccount_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
   // Target key: exactly one of order_id or client_order_id is required.
   oneof key {
     option (buf.validate.oneof).required = true;
     // Public order ID.
-    fixed64 order_id = 2 [(buf.validate.field).fixed64.gt = 0];
+    fixed64 order_id = 2 [(polyester.api.id_kind) = ID_KIND_ORDER, (buf.validate.field).fixed64.gt = 0];
     // Client order ID to resolve within the caller account: 1 to 36 ASCII
     // characters using letters, digits, period, underscore, colon, slash, or
     // hyphen.
@@ -1982,7 +2007,9 @@ message ModifyOrderRequest {
   // new total quantity at or below the order's filled quantity ends the order
   // with no successor (see ModifyBehavior), so no order takes this client
   // order ID. At most 36 ASCII characters using letters, digits, period,
-  // underscore, colon, slash, or hyphen.
+  // underscore, colon, slash, or hyphen. A new identifier starting with the
+  // reserved prefix trg: is refused with ERROR_CODE_INVALID_CLIENT_ORDER_ID;
+  // an order a trigger placed may keep its own.
   string new_client_order_id = 9 [
     (buf.validate.field).string.max_len = 36,
     (buf.validate.field).string.pattern = "^[A-Za-z0-9._:/-]+$",
@@ -2001,17 +2028,17 @@ message ModifyOrderResponse {
   // Action applied; unspecified when rejected.
   ModifyActionTaken action_taken = 1;
   // Original order ID that was amended or replaced.
-  fixed64 old_order_id = 2;
+  fixed64 old_order_id = 2 [(polyester.api.id_kind) = ID_KIND_ORDER];
   // Final active order ID; same as old_order_id for amendments.
-  fixed64 final_order_id = 3;
+  fixed64 final_order_id = 3 [(polyester.api.id_kind) = ID_KIND_ORDER];
   // Error code if rejected.
   string code = 4;
   // Trigger ID for attached take-profit after modification, when configured.
-  optional uint64 take_profit_trigger_id = 5;
+  optional uint64 take_profit_trigger_id = 5 [(polyester.api.id_kind) = ID_KIND_TRIGGER];
   // Trigger ID for attached stop-loss after modification, when configured.
-  optional uint64 stop_loss_trigger_id = 6;
+  optional uint64 stop_loss_trigger_id = 6 [(polyester.api.id_kind) = ID_KIND_TRIGGER];
   // Trigger ID for attached trailing stop after modification, when configured.
-  optional uint64 trailing_stop_trigger_id = 7;
+  optional uint64 trailing_stop_trigger_id = 7 [(polyester.api.id_kind) = ID_KIND_TRIGGER];
   // Server timestamp.
   google.protobuf.Timestamp ts = 8;
   // Server timestamp as epoch nanoseconds (for bots).
@@ -2039,7 +2066,7 @@ message BatchReplaceOrderItem {
   oneof key {
     option (buf.validate.oneof).required = true;
     // Public order ID. Exactly one of order_id or client_order_id.
-    fixed64 order_id = 1 [(buf.validate.field).fixed64.gt = 0];
+    fixed64 order_id = 1 [(polyester.api.id_kind) = ID_KIND_ORDER, (buf.validate.field).fixed64.gt = 0];
     // Client order ID: 1 to 36 ASCII characters using letters, digits,
     // period, underscore, colon, slash, or hyphen. Exactly one of order_id or
     // client_order_id.
@@ -2068,7 +2095,9 @@ message BatchReplaceOrderItem {
   // or below the order's filled quantity when the item applies ends the order
   // with no successor, so no order takes this client order ID. At most 36
   // ASCII characters using letters, digits, period, underscore, colon, slash,
-  // or hyphen.
+  // or hyphen. A new identifier starting with the reserved prefix trg: is
+  // refused with ERROR_CODE_INVALID_CLIENT_ORDER_ID; an order a trigger
+  // placed may keep its own.
   string new_client_order_id = 6 [
     (buf.validate.field).string.max_len = 36,
     (buf.validate.field).string.pattern = "^[A-Za-z0-9._:/-]+$",
@@ -2085,11 +2114,11 @@ message BatchReplaceAdmissionItem {
   // Original order targeted by the replacement: the requested order ID, or the
   // order the requested client order ID names. Rejected items keep it too. Unset
   // only when the requested client order ID names no order.
-  fixed64 old_order_id = 3;
+  fixed64 old_order_id = 3 [(polyester.api.id_kind) = ID_KIND_ORDER];
   // Assigned successor order ID, for a REPLACED item only. Unset for an AMENDED
   // item, whose order keeps old_order_id, and for rejected items. If the item
   // is refused when it applies, this successor never exists as an order.
-  fixed64 replacement_order_id = 4;
+  fixed64 replacement_order_id = 4 [(polyester.api.id_kind) = ID_KIND_ORDER];
   // Client order ID assigned to the successor, for a REPLACED item only.
   string client_order_id = 5;
   // Stable rejection code. Empty for admitted items.
@@ -2161,7 +2190,7 @@ message BatchReplaceOrdersRequest {
   // Optional public subaccount ID. When omitted, subaccount-scoped API keys
   // use their bound subaccount; other callers use their authenticated root
   // account.
-  optional fixed64 subaccount_id = 1;
+  optional fixed64 subaccount_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
   // Trading symbol shared by every replacement. An item whose order is on
   // another symbol is refused alone as an unknown order.
   uint32 symbol_id = 2 [(buf.validate.field).uint32.gt = 0];
@@ -2183,7 +2212,7 @@ message BatchReplaceOrdersRequest {
 // BatchReplaceOrdersResponse is the durable admission receipt for a batch.
 message BatchReplaceOrdersResponse {
   // Server-issued opaque identity used for status and private realtime correlation.
-  fixed64 batch_request_id = 1;
+  fixed64 batch_request_id = 1 [(polyester.api.id_kind) = ID_KIND_BATCH_REQUEST];
   // Aggregate admission status.
   BatchReplaceAdmissionStatus status = 2;
   // Per-item admission results in request order.
@@ -2208,7 +2237,7 @@ message BatchCancelItem {
   };
 
   // Public order ID. Exactly one of order_id or client_order_id.
-  fixed64 order_id = 1 [(buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE];
+  fixed64 order_id = 1 [(polyester.api.id_kind) = ID_KIND_ORDER, (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE];
   // Client order ID: 1 to 36 ASCII characters using letters, digits, period,
   // underscore, colon, slash, or hyphen. Exactly one of order_id or
   // client_order_id.
@@ -2238,7 +2267,7 @@ message BatchCancelResultItem {
   // Per-item cancellation outcome.
   Status status = 1 [(buf.validate.field).enum.defined_only = true];
   // Resolved order ID (populated on accept).
-  fixed64 order_id = 2;
+  fixed64 order_id = 2 [(polyester.api.id_kind) = ID_KIND_ORDER];
   // Echoed client order ID (when provided).
   string client_order_id = 3;
   // Error code if rejected.
@@ -2257,7 +2286,7 @@ message BatchCancelOrdersRequest {
   // Optional public subaccount ID. When omitted, subaccount-scoped API keys
   // use their bound subaccount; other callers use their authenticated root
   // account.
-  optional fixed64 subaccount_id = 1;
+  optional fixed64 subaccount_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
   // Idempotency key (required). Retrying with the same request_id and items
   // within 2 minutes returns each decided item's original result and retries
   // the items still unresolved, never canceling an order twice.

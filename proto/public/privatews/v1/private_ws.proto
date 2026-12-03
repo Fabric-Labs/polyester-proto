@@ -2,14 +2,16 @@ syntax = "proto3";
 
 package privatews.v1;
 
+import "polyester/api/options.proto";
 import "buf/validate/validate.proto";
 import "orders/v1/orders.proto";
 import "orders/v1/orders_read.proto";
+import "swap/v1/swap.proto";
 
 option go_package = "github.com/Fabric-Labs/polyester-sdk-go/gen/privatews/v1;privatewsv1";
 
 // ClientMessage is one frame a client sends on the private WebSocket,
-// `GET /v1/ws/private`, which streams the client's own orders.
+// `GET /v1/ws/private`, which streams the client's own orders and swaps.
 //
 // Encoding: the client offers one WebSocket subprotocol.
 // `polyester.v1.proto` (the default when none is offered) sends one binary
@@ -19,10 +21,9 @@ option go_package = "github.com/Fabric-Labs/polyester-sdk-go/gen/privatews/v1;pr
 // connection with code 4400.
 //
 // Authentication: the first frame is an Auth with the connect token from
-// `GET /v1/rt/token`, within 5 seconds. Each account subscription carries a
-// subscribe token from
-// `GET /v1/rt/subscribe?channel=private:spot:orders:<account>`, where access
-// to the account is checked. `<account>` is the account's public ID written
+// `GET /v1/rt/token`, within 5 seconds. Each subscription carries a token from
+// `GET /v1/rt/subscribe?channel=<channel>`, where access to the selected
+// channel and account is checked. Subscribe describes both channel names. `<account>` is the account's public ID written
 // in base58: its integer value in the Bitcoin alphabet
 // (`123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz`), most
 // significant digit first, with no padding; the same string the REST API
@@ -32,14 +33,13 @@ message ClientMessage {
   oneof op {
     // Authenticates the connection, or refreshes its token.
     Auth auth = 1;
-    // Subscribes one account's orders.
+    // Subscribes to one channel on one account.
     Subscribe subscribe = 2;
     // Renews a subscription's authorization before its token expires.
     SubscribeRefresh subscribe_refresh = 3;
     // Ends a subscription.
     Unsubscribe unsubscribe = 4;
-    // Asks a subscription to confirm it reflects every acknowledgement given
-    // before the request.
+    // Asks a subscription to reach its channel's read boundary at the request.
     Sync sync = 5;
     // Liveness request, answered with Pong.
     Ping ping = 6;
@@ -59,9 +59,11 @@ enum Channel {
   CHANNEL_UNSPECIFIED = 0;
   // The account's orders.
   ORDERS = 1;
+  // The caller's swaps on the selected funding account.
+  SWAPS = 2;
 }
 
-// Subscribe subscribes one account's orders.
+// Subscribe subscribes to one channel on one account.
 message Subscribe {
   // Client request ID, echoed in Subscribed or RequestError.
   string id = 1;
@@ -72,11 +74,11 @@ message Subscribe {
   ];
   // The sub-account's public ID, or the root account's. The subscribe token
   // must be for exactly this account's channel,
-  // `private:spot:orders:<account>`, with the ID in base58 as ClientMessage
-  // describes.
-  fixed64 account = 3;
+  // `private:spot:orders:<account>` for ORDERS or `private:swap:swaps:<account>`
+  // for SWAPS, with the ID in base58 as ClientMessage describes.
+  fixed64 account = 3 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
   // The subscribe token from
-  // `GET /v1/rt/subscribe?channel=private:spot:orders:<account>`, valid for
+  // `GET /v1/rt/subscribe?channel=<channel>`, valid for
   // 1 minute.
   string token = 4;
   // Optional resume position: the last cursor the client applied, from
@@ -102,8 +104,8 @@ message Unsubscribe {
   string sub = 2;
 }
 
-// Sync asks a subscription to catch up with every acknowledgement given
-// before the request.
+// Sync asks an ORDERS subscription to cover prior acknowledgements, or a SWAPS
+// subscription to cover swaps published before the request.
 message Sync {
   // Client request ID, echoed in Synced or RequestError.
   string id = 1;
@@ -169,8 +171,7 @@ message ServerMessage {
     Unit unit = 19;
     // The account moved on with no change.
     Covered covered = 20;
-    // The subscription reflects every acknowledgement given before it
-    // subscribed.
+    // The subscription has reached its channel's Ready boundary.
     Ready ready = 21;
     // A Sync was satisfied.
     Synced synced = 22;
@@ -209,7 +210,7 @@ message Subscribed {
   // The request ID.
   string id = 1;
   // The account's public ID.
-  fixed64 account = 2;
+  fixed64 account = 2 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
   // When the subscribe token expires, seconds since epoch (UTC). Send a
   // SubscribeRefresh before then.
   int64 expires_ts_sec = 3;
@@ -253,30 +254,34 @@ message SubscribeExpiring {
 // atomically at SnapshotEnd.
 message SnapshotBegin {
   // The account history's generation. A new value means the account's
-  // history restarted.
+  // history restarted. Zero on SWAPS.
   uint64 epoch = 1;
 }
 
-// SnapshotPage carries up to 256 of a snapshot's orders, ascending by
-// order ID across pages.
+// SnapshotPage carries only orders fields on ORDERS and only swaps fields on SWAPS.
+// ORDERS pages contain up to 256 orders, ascending by order ID.
 message SnapshotPage {
   // Every order the live view holds for the account: open orders, orders
   // accepted but not yet on the book, and recently ended orders still
   // retained. Each is complete, with its attached risk in full.
   repeated orders.v1.Order orders = 1;
+  // Up to 50 complete swaps per page, in ListSwaps order across pages:
+  // creation time descending, then the same swap ID tie-break as ListSwaps.
+  repeated swap.v1.Swap swaps = 2;
 }
 
 // SnapshotEnd ends a snapshot.
 message SnapshotEnd {
   // Opaque resume cursor at the snapshot's position.
   string cursor = 1;
-  // The number of orders in the snapshot's pages.
+  // Total orders on ORDERS or swaps on SWAPS across all staged pages.
   uint32 count = 2;
   // A checksum of the snapshot, for diagnostics.
   fixed64 digest = 3;
 }
 
-// Unit is one change to the account, applied whole.
+// Unit is one change to the account, applied whole. ORDERS carries only
+// order fields and events. SWAPS carries only swap fields.
 message Unit {
   // The cursor the client held before this unit.
   string prev_cursor = 1;
@@ -295,9 +300,16 @@ message Unit {
   // history, or orders that never got past admission. Not a cancellation.
   // An order that ends in this unit and leaves with it is also in `orders`,
   // with its final revision: apply `orders` first, then these removals.
-  repeated fixed64 removed_order_ids = 4;
+  repeated fixed64 removed_order_ids = 4 [(polyester.api.id_kind) = ID_KIND_ORDER];
   // What caused the change, in order. Never coalesced.
   repeated UnitEvent events = 5;
+  // Each changed Swap is complete. Apply it only if its version is higher
+  // than the one held. Versions can skip as each copy is cumulative.
+  repeated swap.v1.Swap swaps = 6;
+  // IDs leaving the live view after their final state was sent. The view
+  // retains up to 50 ended swaps for about five minutes, oldest ended first
+  // to leave. ListSwaps retains their history.
+  repeated fixed64 removed_swap_ids = 7 [(polyester.api.id_kind) = ID_KIND_SWAP];
 }
 
 // Covered says the account moved on with no change.
@@ -306,8 +318,9 @@ message Covered {
   string cursor = 1;
 }
 
-// Ready says the subscription reflects every acknowledgement given before
-// it subscribed, including every order read made before it.
+// Ready on ORDERS covers every acknowledgement and order read before subscribe.
+// On SWAPS it covers everything published when the subscribe arrived. A CreateSwap
+// that just returned may still be awaiting publication and arrive after Ready.
 message Ready {}
 
 // Synced answers a Sync.
@@ -317,7 +330,7 @@ message Synced {
 }
 
 // ResyncRequired replaces the subscription's state with the snapshot that
-// follows it.
+// follows it. On SWAPS install the staged replacement at SnapshotEnd.
 message ResyncRequired {
   // Why the state is replaced.
   enum Reason {
@@ -360,8 +373,9 @@ enum UnavailableReason {
 // Unavailable says the account's live view, or some of its orders, is not
 // current for now. Show what it names as stale until Available. A later
 // Unavailable replaces this one's reason and `order_ids`. The subscription
-// stays and always recovers by itself; the client does nothing.
-// Ready and Synced may still arrive meanwhile: they describe the position
+// stays registered while the server recovers.
+// SWAPS reports NOT_READY while loading and VIEW_BEHIND when stale or over capacity.
+// On ORDERS, Ready and Synced may still arrive meanwhile: they describe the position
 // already delivered, which is unchanged.
 message Unavailable {
   // Why.
@@ -369,7 +383,7 @@ message Unavailable {
   // For ORDER_UNAVAILABLE: the public IDs of the orders whose current state
   // is unknown, ascending. Empty for every other reason, which covers the
   // whole view.
-  repeated fixed64 order_ids = 2;
+  repeated fixed64 order_ids = 2 [(polyester.api.id_kind) = ID_KIND_ORDER];
 }
 
 // Available says the account's live view is current again after
@@ -452,7 +466,7 @@ message OrderEvent {
     ATTACHED_RISK = 6;
   }
   // The order's public ID.
-  fixed64 order_id = 1;
+  fixed64 order_id = 1 [(polyester.api.id_kind) = ID_KIND_ORDER];
   // The order's version after the event: the same counter as the version of the
   // order's reads, orders.v1.Order.version, which says how a client orders
   // events and reads by it. It is an unsigned 32-bit counter that increases on
@@ -471,7 +485,7 @@ message OrderEvent {
   // the REPLACED that installs the successor; the JSON encoding then omits it.
   orders.v1.CancelReason cancel_reason = 8;
   // For REPLACED: the successor's public ID; 0 otherwise.
-  fixed64 replacement_order_id = 5;
+  fixed64 replacement_order_id = 5 [(polyester.api.id_kind) = ID_KIND_ORDER];
   // For FILLED: the fill.
   Fill fill = 6;
 }
@@ -523,9 +537,9 @@ message CommandOutcome {
   // The answer.
   Kind kind = 1;
   // The command's order public ID; 0 for a cancel by criteria.
-  fixed64 order_id = 2;
+  fixed64 order_id = 2 [(polyester.api.id_kind) = ID_KIND_ORDER];
   // A replace's successor public ID; 0 otherwise.
-  fixed64 new_order_id = 3;
+  fixed64 new_order_id = 3 [(polyester.api.id_kind) = ID_KIND_ORDER];
   // The command's client order ID; empty when none.
   string client_order_id = 4;
   // The refusal, as the Orders API names the same refusal in its errors;

@@ -1240,7 +1240,7 @@
     {
       "name": "triggers.v1.ModifyTriggerRequest",
       "kind": "message",
-      "doc": "ModifyTriggerRequest applies a limited patch to an existing trigger.\n Supported for stop-loss, take-profit and trailing-stop triggers; a running\n ladder or TWAP supports only cancel and answers TRIGGER_NOT_MODIFIABLE. A\n trigger of any type that has ended answers TRIGGER_STATUS_INVALID for at\n least 60 s after it ends; after that it may answer TRIGGER_NOT_FOUND.",
+      "doc": "ModifyTriggerRequest applies a limited patch to an existing trigger.\n Supported for stop-loss, take-profit and trailing-stop triggers; a running\n ladder, TWAP or POV supports only cancel and answers\n TRIGGER_NOT_MODIFIABLE. A trigger of any type that has ended answers\n TRIGGER_STATUS_INVALID for at least 60 s after it ends; after that it may\n answer TRIGGER_NOT_FOUND.",
       "message": {
         "oneofs": [
           {
@@ -1333,7 +1333,7 @@
             "name": "trailing_distance_bps",
             "jsonName": "trailingDistanceBps",
             "number": 13,
-            "doc": "Updated trailing distance in basis points (1 bp = 0.01%), from 1 to\n 10000.",
+            "doc": "Updated trailing distance in basis points (1 bp = 0.01%). For a\n standalone trailing stop, SELL accepts 1 to 9999 inclusive and BUY\n accepts 1 to 10000 inclusive, as at creation.",
             "protoScalar": "int32",
             "jsonType": "integer",
             "format": "int32",
@@ -1581,7 +1581,7 @@
     {
       "name": "triggers.v1.PauseTriggerRequest",
       "kind": "message",
-      "doc": "PauseTriggerRequest pauses an active trigger by ID. Supported for\n stop-loss, take-profit and trailing-stop triggers; a running ladder or TWAP\n supports only cancel and answers TRIGGER_NOT_MODIFIABLE. A trigger of any\n type that has ended answers TRIGGER_STATUS_INVALID for at least 60 s after\n it ends; after that it may answer TRIGGER_NOT_FOUND.",
+      "doc": "PauseTriggerRequest pauses an active trigger by ID. Supported for\n stop-loss, take-profit and trailing-stop triggers; a running ladder, TWAP\n or POV supports only cancel and answers TRIGGER_NOT_MODIFIABLE. A trigger\n of any type that has ended answers TRIGGER_STATUS_INVALID for at least\n 60 s after it ends; after that it may answer TRIGGER_NOT_FOUND.",
       "message": {
         "fields": [
           {
@@ -1654,9 +1654,126 @@
       }
     },
     {
+      "name": "triggers.v1.PovDetails",
+      "kind": "message",
+      "doc": "PovDetails contains the execution progress of a POV trigger.\n\n The POV's participation so far is executed_qty_scaled /\n (executed_qty_scaled + eligible_volume_scaled). The exchange alone decides\n each slice's size, with its own rounding to the pair's step size, so no\n target quantity is published.",
+      "message": {
+        "fields": [
+          {
+            "name": "executed_qty_scaled",
+            "jsonName": "executedQtyScaled",
+            "number": 1,
+            "doc": "Cumulative filled child-order base quantity scaled by the pair's\n base_quantity_scale from GetSpotConfig. Kept when the POV ends.",
+            "protoScalar": "int64",
+            "jsonType": "string",
+            "format": "int64"
+          },
+          {
+            "name": "eligible_volume_scaled",
+            "jsonName": "eligibleVolumeScaled",
+            "number": 2,
+            "doc": "Exact eligible volume since the POV's creation (see PovTrigger), in base\n quantity scaled by the pair's base_quantity_scale, as an unsigned 128-bit\n integer: Connect JSON shows it as its two 64-bit halves, {hi, lo}.",
+            "protoRef": "polyester.type.v1.U128"
+          },
+          {
+            "name": "slices_placed",
+            "jsonName": "slicesPlaced",
+            "number": 3,
+            "doc": "Number of slices the POV placed.",
+            "protoScalar": "int32",
+            "jsonType": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "beyond_limit",
+            "jsonName": "beyondLimit",
+            "number": 4,
+            "doc": "True while the market's last eligible price is beyond the limit: above\n it for a BUY, below it for a SELL. The POV sends no slice and counts no\n volume meanwhile.",
+            "protoScalar": "bool",
+            "jsonType": "boolean"
+          },
+          {
+            "name": "expires_at",
+            "jsonName": "expiresAt",
+            "number": 5,
+            "doc": "The instant the POV's duration ends: its creation plus duration_ms.",
+            "protoRef": "google.protobuf.Timestamp",
+            "jsonType": "string",
+            "format": "date-time"
+          }
+        ]
+      }
+    },
+    {
+      "name": "triggers.v1.PovTrigger",
+      "kind": "message",
+      "doc": "PovTrigger configures a percent-of-volume (POV) order. It buys or sells the\n trigger's total quantity (qty_scaled) by trading a target share of the\n market's eligible volume, never at a price worse than its limit, until the\n total is filled, it is canceled, or its duration ends.\n\n Eligible volume is the base quantity the market trades in continuous\n trading from the POV's creation, at prices the POV could trade at: at or\n below the limit for a BUY, at or above it for a SELL. Trades whose taker\n is a slice of any POV order, this one's included, and auction volume do\n not count. Volume traded beyond the limit does not count later either, so\n a POV does not catch up when the price comes back, and its duration is not\n extended.\n\n The POV sends slices as immediate-or-cancel limit orders at the limit\n price, one at a time and at most one per second. Each brings its filled\n quantity toward the share participation_rate_bps of the volume it trades\n in: filled / (filled + eligible volume). A slice is at least the market's\n smallest order at the limit price (its step size, min_qty_base and\n min_notional_quote from GetSpotConfig) and at most its largest limit\n order; when what is left is below the smallest order, the POV completes.\n Its slices are ordinary orders. An order's origin.trigger_id identifies\n the parent POV and origin.child_seq identifies the slice within that POV.\n\n Funds are reserved for the full quantity at the limit price on creation.\n If a slice needs additional reserve and the available balance cannot cover\n it, the POV fails with insufficient funds. Each slice's unfilled part\n returns to the reservation, and what is left is released when the POV ends.\n A POV is RUNNING from its creation. It supports only cancel; modify,\n pause and resume answer TRIGGER_NOT_MODIFIABLE. A cancel-all or the\n dead-man switch ends it only with include_triggers, with reason\n TRIGGER_CANCEL_REASON_CANCEL_ALL. While the market is halted, in an\n auction call, post-only or cancel-only, it sends no slice, and its\n duration keeps running. When its duration ends before its quantity fills,\n it ends canceled with TRIGGER_CANCEL_REASON_EXPIRED.",
+      "message": {
+        "fields": [
+          {
+            "name": "side",
+            "jsonName": "side",
+            "number": 1,
+            "doc": "Child side. Required.",
+            "protoRef": "orders.v1.Side",
+            "validate": {
+              "required": true,
+              "enum": {
+                "definedOnly": true
+              }
+            }
+          },
+          {
+            "name": "limit_price_ticks",
+            "jsonName": "limitPriceTicks",
+            "number": 2,
+            "doc": "Positive limit price in quote units scaled by 1e9, required for both\n sides: a BUY never pays more and a SELL never takes less. The funds are\n reserved at this price. A missing or non-positive value is rejected with\n ERROR_CODE_POV_LIMIT_PRICE_REQUIRED.",
+            "protoScalar": "int64",
+            "jsonType": "string",
+            "format": "int64",
+            "validate": {
+              "number": {
+                "gt": "0"
+              }
+            }
+          },
+          {
+            "name": "participation_rate_bps",
+            "jsonName": "participationRateBps",
+            "number": 3,
+            "doc": "Target participation rate in basis points (1 bp = 0.01%), from 100\n (1%) to 5000 (50%). Other values are rejected with\n ERROR_CODE_POV_RATE_INVALID.",
+            "protoScalar": "int32",
+            "jsonType": "integer",
+            "format": "int32",
+            "validate": {
+              "number": {
+                "gte": "100",
+                "lte": "5000"
+              }
+            }
+          },
+          {
+            "name": "duration_ms",
+            "jsonName": "durationMs",
+            "number": 4,
+            "doc": "Duration in milliseconds from the POV's creation, from 60000 (1 minute)\n to 86400000 (24 hours). Other values are rejected with\n ERROR_CODE_POV_DURATION_INVALID.",
+            "protoScalar": "int64",
+            "jsonType": "string",
+            "format": "int64",
+            "validate": {
+              "number": {
+                "gte": "60000",
+                "lte": "86400000"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
       "name": "triggers.v1.ResumeTriggerRequest",
       "kind": "message",
-      "doc": "ResumeTriggerRequest resumes a paused trigger by ID. Supported for\n stop-loss, take-profit and trailing-stop triggers; a running ladder or TWAP\n supports only cancel and answers TRIGGER_NOT_MODIFIABLE. A trigger of any\n type that has ended answers TRIGGER_STATUS_INVALID for at least 60 s after\n it ends; after that it may answer TRIGGER_NOT_FOUND.",
+      "doc": "ResumeTriggerRequest resumes a paused trigger by ID. Supported for\n stop-loss, take-profit and trailing-stop triggers; a running ladder, TWAP\n or POV supports only cancel and answers TRIGGER_NOT_MODIFIABLE. A trigger\n of any type that has ended answers TRIGGER_STATUS_INVALID for at least\n 60 s after it ends; after that it may answer TRIGGER_NOT_FOUND.",
       "message": {
         "fields": [
           {
@@ -1911,7 +2028,7 @@
             "name": "trailing_distance_bps",
             "jsonName": "trailingDistanceBps",
             "number": 2,
-            "doc": "Distance in basis points (1 bp = 0.01%), from 1 to 10000.",
+            "doc": "Distance in basis points (1 bp = 0.01%). SELL accepts 1 to 9999\n inclusive and BUY accepts 1 to 10000 inclusive. A SELL distance of\n 10000 would give a zero trigger price and returns TRAILING_DISTANCE_INVALID.",
             "protoScalar": "int32",
             "jsonType": "integer",
             "format": "int32",
@@ -2030,7 +2147,8 @@
               "take_profit",
               "trailing_stop",
               "twap",
-              "ladder"
+              "ladder",
+              "pov"
             ]
           },
           {
@@ -2039,7 +2157,8 @@
               "stop",
               "trailing",
               "twap_state",
-              "ladder_state"
+              "ladder_state",
+              "pov_state"
             ]
           }
         ],
@@ -2176,6 +2295,14 @@
             "oneof": "configuration"
           },
           {
+            "name": "pov",
+            "jsonName": "pov",
+            "number": 35,
+            "doc": "POV configuration.",
+            "protoRef": "triggers.v1.PovTrigger",
+            "oneof": "configuration"
+          },
+          {
             "name": "stop",
             "jsonName": "stop",
             "number": 100,
@@ -2205,6 +2332,14 @@
             "number": 103,
             "doc": "Ladder trigger details.",
             "protoRef": "triggers.v1.LadderDetails",
+            "oneof": "runtime_details"
+          },
+          {
+            "name": "pov_state",
+            "jsonName": "povState",
+            "number": 104,
+            "doc": "POV trigger details.",
+            "protoRef": "triggers.v1.PovDetails",
             "oneof": "runtime_details"
           },
           {
@@ -2321,6 +2456,16 @@
             "name": "TRIGGER_CANCEL_REASON_PAIR_DRAIN_ATTACHED_LEG",
             "number": 12,
             "doc": "The market was disabled: the exchange ended the order's attached\n take-profit or stop-loss and canceled the order and its working exit."
+          },
+          {
+            "name": "TRIGGER_CANCEL_REASON_EXPIRED",
+            "number": 14,
+            "doc": "The POV order's duration ended before its total quantity filled. What\n it filled stays filled, and its remaining reserved funds were released."
+          },
+          {
+            "name": "TRIGGER_CANCEL_REASON_PAIR_DRAIN_POV",
+            "number": 15,
+            "doc": "The market was disabled: the exchange ended the POV order and released\n its reserved funds."
           },
           {
             "name": "TRIGGER_CANCEL_REASON_MARKET_HALTED",
@@ -2973,7 +3118,7 @@
           {
             "name": "TRIGGER_FAILURE_REASON_TWAP_CAPACITY_REACHED",
             "number": 227,
-            "doc": "The market had no room for another TWAP order."
+            "doc": "The market had no room for another TWAP or POV order."
           },
           {
             "name": "TRIGGER_FAILURE_REASON_CHILD_ORDER_INCONSISTENT",
@@ -3011,6 +3156,16 @@
             "doc": "The account's cancel-all, or its dead-man switch, with triggers included\n was stopping the trigger, so the fire placed no order; the trigger then\n ends canceled with reason TRIGGER_CANCEL_REASON_CANCEL_ALL. Only on\n EVENT_FIRE_REFUSED."
           },
           {
+            "name": "TRIGGER_FAILURE_REASON_POV_RATE_INVALID",
+            "number": 254,
+            "doc": "The POV order's participation rate was outside 100 to 5000 basis points."
+          },
+          {
+            "name": "TRIGGER_FAILURE_REASON_POV_DURATION_INVALID",
+            "number": 255,
+            "doc": "The POV order's duration was outside 60000 to 86400000 milliseconds."
+          },
+          {
             "name": "TRIGGER_FAILURE_REASON_MISSING_REASON_CODE",
             "number": 998,
             "doc": "The terminal state did not contain a failure reason."
@@ -3037,7 +3192,8 @@
               "take_profit",
               "trailing_stop",
               "twap",
-              "ladder"
+              "ladder",
+              "pov"
             ]
           }
         ],
@@ -3145,6 +3301,14 @@
             "number": 14,
             "doc": "LINEAR limit-GTC ladder.",
             "protoRef": "triggers.v1.LadderTrigger",
+            "oneof": "strategy"
+          },
+          {
+            "name": "pov",
+            "jsonName": "pov",
+            "number": 15,
+            "doc": "Percent-of-volume order.",
+            "protoRef": "triggers.v1.PovTrigger",
             "oneof": "strategy"
           }
         ]
@@ -3350,6 +3514,11 @@
             "name": "LADDER",
             "number": 5,
             "doc": "Ladder/Scaled: Multiple orders placed across a price range."
+          },
+          {
+            "name": "POV",
+            "number": 6,
+            "doc": "POV: percent-of-volume execution, trading a target share of the\n market's traded volume within a limit price."
           }
         ]
       }

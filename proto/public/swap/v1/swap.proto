@@ -6,6 +6,7 @@ import "buf/validate/validate.proto";
 import "gnostic/openapi/v3/annotations.proto";
 import "google/protobuf/timestamp.proto";
 import "polyester/api/options.proto";
+import "polyester/type/v1/swap_purpose.proto";
 import "polyester/type/v1/u128.proto";
 
 option go_package = "github.com/Fabric-Labs/polyester-sdk-go/gen/swap/v1;swapv1";
@@ -34,6 +35,7 @@ message SwapTerms {
   // omitted, the caller's root account funds it, or the sub-account an API key
   // is bound to.
   fixed64 subaccount_id = 1 [
+    (polyester.api.id_kind) = ID_KIND_ACCOUNT,
     (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
     (buf.validate.field).fixed64.gt = 0
   ];
@@ -101,6 +103,8 @@ message TwapExecution {
   // duration_ms. The slice count is duration_ms / slice_interval_ms, rounded
   // up.
   uint64 slice_interval_ms = 2 [(buf.validate.field).uint64.gte = 10000];
+  // Randomize each slice’s earliest start within its own interval. Defaults to false.
+  bool jitter_enabled = 3;
 }
 
 // Execution selects how a Swap is traded.
@@ -280,7 +284,7 @@ enum SwapOrderStatus {
 // at the Swap's protection price, on one leg of one slice.
 message SwapOrder {
   // Spot order ID, once the market accepted the order; 0 before.
-  fixed64 order_id = 1;
+  fixed64 order_id = 1 [(polyester.api.id_kind) = ID_KIND_ORDER];
   // Stable numeric pair ID from GetSpotConfig.
   uint32 symbol_id = 2;
   // Side of the order.
@@ -441,11 +445,11 @@ message SwapProgress {
 // only.
 message Swap {
   // Swap ID.
-  fixed64 swap_id = 1;
+  fixed64 swap_id = 1 [(polyester.api.id_kind) = ID_KIND_SWAP];
   // Idempotency key the Swap was created with.
   string idempotency_key = 2;
   // Sub-account public ID funding the Swap; 0 for the root account.
-  fixed64 subaccount_id = 3;
+  fixed64 subaccount_id = 3 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
   // Asset spent.
   uint32 source_asset_id = 4;
   // Asset received.
@@ -503,6 +507,8 @@ message Swap {
   // identical fields. Later changes to market step sizes or asset scales
   // leave an ended Swap's outcome unchanged. Versions may skip numbers.
   uint64 version = 24;
+  // Activity that owns this Swap. Yield conversions and emergency fund sales are read-only.
+  polyester.type.v1.SwapPurpose purpose = 25;
 }
 
 // QuoteSwapRequest asks for a quote of terms.
@@ -557,7 +563,7 @@ message GetSwapRequest {
   oneof selector {
     option (buf.validate.oneof).required = true;
     // Swap ID.
-    fixed64 swap_id = 1 [(buf.validate.field).fixed64.gt = 0];
+    fixed64 swap_id = 1 [(polyester.api.id_kind) = ID_KIND_SWAP, (buf.validate.field).fixed64.gt = 0];
     // Idempotency key the Swap was created with.
     string idempotency_key = 2 [(buf.validate.field).string.pattern = "^[A-Za-z0-9._:-]{1,128}$"];
   }
@@ -572,7 +578,7 @@ message GetSwapResponse {
 // CancelSwapRequest cancels one of the caller's Swaps.
 message CancelSwapRequest {
   // Swap ID.
-  fixed64 swap_id = 1 [(buf.validate.field).fixed64.gt = 0];
+  fixed64 swap_id = 1 [(polyester.api.id_kind) = ID_KIND_SWAP, (buf.validate.field).fixed64.gt = 0];
 }
 
 // CancelSwapResponse is the Swap as the cancel left it.
@@ -591,6 +597,7 @@ message ListSwapsRequest {
   // Swaps funded by the caller's root account are listed, or those of the
   // sub-account an API key is bound to.
   fixed64 subaccount_id = 1 [
+    (polyester.api.id_kind) = ID_KIND_ACCOUNT,
     (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
     (buf.validate.field).fixed64.gt = 0
   ];
@@ -619,7 +626,7 @@ message ListSwapsResponse {
 // newest first.
 message ListSwapOrdersRequest {
   // Swap ID.
-  fixed64 swap_id = 1 [(buf.validate.field).fixed64.gt = 0];
+  fixed64 swap_id = 1 [(polyester.api.id_kind) = ID_KIND_SWAP, (buf.validate.field).fixed64.gt = 0];
   // Maximum number of orders to return: 0 means 50, at most 200.
   uint32 limit = 2 [(buf.validate.field).uint32.lte = 200];
   // Opaque, exclusive, keyset-backed cursor from a previous response's
@@ -677,8 +684,8 @@ enum ErrorCode {
   // The Swap ended before it was canceled; the error carries its swap_id.
   // Read it with GetSwap.
   SWAP_ALREADY_FINAL = 14;
-  // The Swap converts an auto-withdraw payout and ends only with its
-  // auto-withdraw run.
+  // The holder cannot cancel an automatic withdrawal conversion, lending
+  // yield conversion or emergency fund disposal sale.
   SWAP_NOT_CANCELABLE = 15;
   // The funding account has reached its open Swap limit.
   OPEN_SWAP_LIMIT = 16;
@@ -691,7 +698,7 @@ message ErrorDetail {
   ErrorCode code = 1;
   // IDEMPOTENCY_CONFLICT and SWAP_ALREADY_FINAL only: the Swap bound to the
   // idempotency key, or the Swap that ended.
-  fixed64 swap_id = 2;
+  fixed64 swap_id = 2 [(polyester.api.id_kind) = ID_KIND_SWAP];
   // AMOUNT_OUT_OF_RANGE only: the smallest amount that currently quotes, in
   // 18-decimal units of the source asset. Guidance, not a guarantee.
   polyester.type.v1.U128 min_amount_e18 = 3;
@@ -788,7 +795,7 @@ service SwapService {
     };
   }
 
-  // GetSwap returns one of the caller's Swaps by swap_id or idempotency key.
+  // GetSwap reads every purpose by swap_id. An idempotency key selects USER.
   // It needs the SWAP permission on the Swap's funding account; the Swaps of
   // a sub-account that is not active can still be read.
   //
@@ -841,8 +848,8 @@ service SwapService {
   // - INVALID_ARGUMENT: malformed request.
   // - NOT_FOUND: SWAP_NOT_FOUND.
   // - FAILED_PRECONDITION: SWAP_ALREADY_FINAL when the Swap ended with no
-  //   cancel recorded (also after its deadline); SWAP_NOT_CANCELABLE for an
-  //   auto-withdraw conversion.
+  //   cancel recorded (also after its deadline); SWAP_NOT_CANCELABLE for a
+  //   conversion managed by automatic withdrawal, yield routing or emergency fund disposal.
   // - PERMISSION_DENIED: SWAP_NOT_PERMITTED.
   // - UNAVAILABLE, DEADLINE_EXCEEDED: SERVICE_UNAVAILABLE or an unknown
   //   outcome; retry the same request.
