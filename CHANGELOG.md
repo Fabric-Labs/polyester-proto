@@ -3,6 +3,43 @@
 Public contract publications to `develop`, newest first. Each entry lists
 the change notes it published; read them under `changes/`.
 
+## 2026-12-04 — develop-20261204T145036Z
+
+devnet 0.94.2: StaticPeg offset_increments, resource-kind references in REST, lending transfer codes, completed-sell PnL statistics, 100-amount Trading-to-Funding batches, an orders:trade scope for connected apps, Swap cancel approvals, QuickSwap address checks and partner applications, and Strategies bot resume, funding, backtest and fund-return updates.
+
+- [2026-11-27T0811Z-strategies-v1](changes/2026-11-27T0811Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-11-30T0725Z-strategies-v1](changes/2026-11-30T0725Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-11-30T0803Z-strategies-v1](changes/2026-11-30T0803Z-strategies-v1.md): changed `strategies.v1.StrategiesService`. **Breaking.**
+- [2026-11-30T2019Z-strategies-v1](changes/2026-11-30T2019Z-strategies-v1.md): added `strategies.v1.StrategiesService`, `auth.v1.PolicyService`.
+- [2026-12-02T1425Z-orders-v1](changes/2026-12-02T1425Z-orders-v1.md): changed `ai.v1.AssistantService`, `alerts.v1.PriceAlertService`, `auth.v1.AccountActivityService`, `auth.v1.AddressBookService`, `auth.v1.ApiKeyService`, `auth.v1.AuthService`, `auth.v1.ConnectedAppService`, `auth.v1.PolicyService`, `auth.v1.ResolveService`, `auth.v1.SubaccountRoleService`, `auth.v1.SubaccountService`, `auth.v1.SubaccountViewService`, `chain.deposit.v1.DepositAddressService`, `chain.guard.v1.GuardSignerService`, `chain.lifecycle.v1.LifecycleReadService`, `chain.withdraw.v1.AutoWithdrawService`, `chain.withdraw.v1.WithdrawService`, `changelog.v1.ChangelogService`, `checkpoints.v1.CheckpointService`, `claims.v1.ClaimsService`, `fees.v1.FeeService`, `ledger.read.v1.LedgerReadService`, `ledger.read.v1.StatementExportService`, `notifications.v1.NotificationService`, `orders.v1.OrdersReadService`, `orders.v1.OrdersService`, `pnl.v1.ProfitAndLossService`, `ratelimit.v1.RateLimitService`, `strategies.v1.StrategiesService`, `swap.quickswap.v1.QuickSwapBrokerService`, `swap.quickswap.v1.QuickSwapExplorerService`, `swap.quickswap.v1.QuickSwapReferralService`, `swap.quickswap.v1.QuickSwapService`, `swap.v1.SwapService`, `system.v1.SystemService`, `transfer.v1.DustConversionService`, `transfer.v1.InternalTransferService`, `triggers.v1.TriggersService`. **Breaking.**
+- [2026-12-02T2334Z-strategies-v1](changes/2026-12-02T2334Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-12-02T2338Z-strategies-v1](changes/2026-12-02T2338Z-strategies-v1.md): changed `strategies.v1.StrategiesService`. **Breaking.**
+- [2026-12-02T2349Z-strategies-v1](changes/2026-12-02T2349Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-12-03T0009Z-ledger-v1](changes/2026-12-03T0009Z-ledger-v1.md): changed `ledger.read.v1.LedgerReadService`, `orders.v1.OrdersReadService`, `ai.v1.AssistantService`.
+- [2026-12-03T0031Z-strategies-v1](changes/2026-12-03T0031Z-strategies-v1.md): removed `strategies.v1.StrategiesService`. **Breaking.**
+- [2026-12-03T0049Z-pnl-v1](changes/2026-12-03T0049Z-pnl-v1.md): changed `pnl.v1.ProfitAndLossService`. **Breaking.**
+- [2026-12-03T0120Z-strategies-v1](changes/2026-12-03T0120Z-strategies-v1.md): changed `strategies.v1.StrategiesService`. **Breaking.**
+- [2026-12-03T0121Z-strategies-v1](changes/2026-12-03T0121Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-12-03T0229Z-strategies-v1](changes/2026-12-03T0229Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-12-03T0407Z-strategies-v1](changes/2026-12-03T0407Z-strategies-v1.md): removed `strategies.v1.StrategiesService`. **Breaking.**
+- [2026-12-03T0516Z-ledger-v1](changes/2026-12-03T0516Z-ledger-v1.md): changed `ledger.read.v1.LedgerReadService`, `orders.v1.OrdersReadService`, `ai.v1.AssistantService`.
+- [2026-12-03T0600Z-strategies-v1](changes/2026-12-03T0600Z-strategies-v1.md): removed `strategies.v1.StrategiesService`. **Breaking.**
+- [2026-12-03T0931Z-strategies-v1](changes/2026-12-03T0931Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-12-03T1147Z-swap-quickswap-v1](changes/2026-12-03T1147Z-swap-quickswap-v1.md): changed `swap.quickswap.v1.QuickSwapReferralService`. **Breaking.**
+- [2026-12-03T1200Z-swap-quickswap-v1](changes/2026-12-03T1200Z-swap-quickswap-v1.md): changed `swap.quickswap.v1.QuickSwapService`. **Breaking.**
+- [2026-12-03T1208Z-swap-quickswap-v1](changes/2026-12-03T1208Z-swap-quickswap-v1.md): changed `swap.quickswap.v1.QuickSwapExplorerService`.
+- [2026-12-03T1645Z-triggers-v1](changes/2026-12-03T1645Z-triggers-v1.md): changed `triggers.v1.TriggersService`, `orders.v1.OrdersService`.
+- [2026-12-03T1820Z-strategies-v1](changes/2026-12-03T1820Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-12-03T1828Z-chain-withdraw-v1](changes/2026-12-03T1828Z-chain-withdraw-v1.md): changed `chain.withdraw.v1.WithdrawService`.
+- [2026-12-03T2025Z-transfer-v1](changes/2026-12-03T2025Z-transfer-v1.md): changed `transfer.v1.InternalTransferService`.
+- [2026-12-03T2028Z-triggers-v1](changes/2026-12-03T2028Z-triggers-v1.md): changed `triggers.v1.TriggersService`.
+- [2026-12-03T2037Z-strategies-v1](changes/2026-12-03T2037Z-strategies-v1.md): changed `strategies.v1.StrategiesService`. **Breaking.**
+- [2026-12-03T2230Z-orders-v1](changes/2026-12-03T2230Z-orders-v1.md): changed `orders.v1.OrdersService`. **Breaking.**
+- [2026-12-04T0136Z-auth-v1](changes/2026-12-04T0136Z-auth-v1.md): added `auth.v1.ConnectedAppService`.
+- [2026-12-04T0227Z-swap-quickswap-v1](changes/2026-12-04T0227Z-swap-quickswap-v1.md): changed `swap.quickswap.v1.QuickSwapService`, `swap.quickswap.v1.QuickSwapBrokerService`, `swap.quickswap.v1.QuickSwapReferralService`.
+- [2026-12-04T0854Z-strategies-v1](changes/2026-12-04T0854Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-12-04T1018Z-notifications-v1](changes/2026-12-04T1018Z-notifications-v1.md): added `notifications.v1.NotificationService`.
+
 ## 2026-12-03 — develop-20261203T073105Z
 
 devnet 0.94.1: percent-of-volume (POV) orders, a SWAPS channel on the private WebSocket, Swap purpose, opaque names for trigger-placed orders, shared OCO list IDs, Quick Swap bridge quote precision, release post banners, and Sign in with Polyester for MCP apps.

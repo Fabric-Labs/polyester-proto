@@ -101,7 +101,57 @@ message ReferralPartner {
   uint32 code_changes_remaining = 9;
 }
 
-// EnrollReferralPartnerRequest applies to become a referral partner.
+// PartnerApplicationKind is the program a partner application is for.
+enum PartnerApplicationKind {
+  // No kind; never returned.
+  APPLICATION_KIND_UNSPECIFIED = 0;
+  // The affiliate program: a referral partner with a referral code, applied
+  // for with EnrollReferralPartner.
+  APPLICATION_AFFILIATE = 1;
+  // A business partnership, applied for with SubmitPartnershipApplication.
+  // It creates no referral partner and no referral code.
+  APPLICATION_PARTNERSHIP = 2;
+}
+
+// PartnerApplicationAnswer is one question of an application form and the
+// applicant's answer, as the form showed and collected them. Leading and
+// trailing spaces are removed from both; at least one other character must
+// remain in each.
+message PartnerApplicationAnswer {
+  // The question, at most 100 characters.
+  string label = 1 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 100
+  }];
+  // The answer, at most 2000 characters. Several choices or links go in one
+  // answer, for example separated by commas or new lines.
+  string value = 2 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 2000
+  }];
+}
+
+// PartnerApplication is an account's application to a partner program.
+// Polyester reviews every application. An account has at most one, for one
+// program.
+message PartnerApplication {
+  // Program applied for.
+  PartnerApplicationKind kind = 1;
+  // Applicant's name: the referral partner's display name for an affiliate.
+  string name = 2;
+  // Email address Polyester answers the application at.
+  string email = 3;
+  // Telegram or Discord handles to reach the applicant; empty when none was
+  // given.
+  string contact = 4;
+  // The other answers, in the form's order.
+  repeated PartnerApplicationAnswer answers = 5;
+  // When the application was submitted.
+  google.protobuf.Timestamp created_at = 6;
+}
+
+// EnrollReferralPartnerRequest applies to become a referral partner: an
+// affiliate application.
 message EnrollReferralPartnerRequest {
   // Public sub-account ID of an active sub-account the caller owns, to be
   // credited with the commissions. It cannot be changed later or be used by
@@ -113,6 +163,20 @@ message EnrollReferralPartnerRequest {
     min_len: 1
     max_len: 64
   }];
+  // Email address Polyester answers the application at, at most 254
+  // characters; required.
+  string email = 3 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).string = {
+      email: true
+      max_len: 254
+    }
+  ];
+  // Telegram or Discord handles to reach the applicant, at most 128
+  // characters; optional.
+  string contact = 4 [(buf.validate.field).string.max_len = 128];
+  // The form's other questions and answers, in its order, at most 20.
+  repeated PartnerApplicationAnswer answers = 5 [(buf.validate.field).repeated.max_items = 20];
 }
 
 // EnrollReferralPartnerResponse returns the new partner, pending review, with
@@ -120,6 +184,36 @@ message EnrollReferralPartnerRequest {
 message EnrollReferralPartnerResponse {
   // The partner.
   ReferralPartner partner = 1;
+}
+
+// SubmitPartnershipApplicationRequest applies for a business partnership.
+message SubmitPartnershipApplicationRequest {
+  // Applicant's full name, at most 64 characters. Leading and trailing
+  // spaces are removed; at least one other character must remain.
+  string name = 1 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 64
+  }];
+  // Email address Polyester answers the application at, at most 254
+  // characters; required.
+  string email = 2 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).string = {
+      email: true
+      max_len: 254
+    }
+  ];
+  // Telegram or Discord handles to reach the applicant, at most 128
+  // characters; optional.
+  string contact = 3 [(buf.validate.field).string.max_len = 128];
+  // The form's other questions and answers, in its order, at most 20.
+  repeated PartnerApplicationAnswer answers = 4 [(buf.validate.field).repeated.max_items = 20];
+}
+
+// SubmitPartnershipApplicationResponse returns the application.
+message SubmitPartnershipApplicationResponse {
+  // The application.
+  PartnerApplication application = 1;
 }
 
 // GetReferralPartnerRequest reads the caller's partner record.
@@ -510,22 +604,45 @@ message GetReferralStatsResponse {
 service QuickSwapReferralService {
   option (polyester.api.docs_group) = "quickswap";
 
-  // EnrollReferralPartner applies to become a referral partner. The partner
-  // starts pending until Polyester approves it, with a random 8-character
-  // code that can be changed. Repeating the request returns the same
-  // partner.
+  // EnrollReferralPartner applies to become a referral partner: the
+  // caller's affiliate application, with the form's answers for Polyester's
+  // review. The partner starts pending until Polyester approves it, with a
+  // random 8-character code that can be changed. Repeating the request
+  // returns the same partner.
   //
   // Errors:
   // - FAILED_PRECONDITION: EARNINGS_ACCOUNT_INVALID.
-  // - ALREADY_EXISTS: REFERRAL_PARTNER_EXISTS.
+  // - ALREADY_EXISTS: REFERRAL_PARTNER_EXISTS, or PARTNER_APPLICATION_EXISTS
+  //   when the caller applied for a partnership.
   rpc EnrollReferralPartner(EnrollReferralPartnerRequest) returns (EnrollReferralPartnerResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.error_codes) = "ACTION_DENIED";
     option (polyester.api.error_codes) = "EARNINGS_ACCOUNT_INVALID";
+    option (polyester.api.error_codes) = "PARTNER_APPLICATION_EXISTS";
     option (polyester.api.error_codes) = "REFERRAL_PARTNER_EXISTS";
     option (gnostic.openapi.v3.operation) = {
       summary: "Enroll referral partner"
       description: "Apply to become a referral partner, paid into one of the caller's sub-accounts."
+      tags: "QuickSwap Referral"
+    };
+  }
+
+  // SubmitPartnershipApplication applies for a business partnership with
+  // Polyester, with the form's answers for Polyester's review. It creates no
+  // referral partner and no referral code; Polyester answers at the email
+  // address. Repeating the request returns the same application.
+  //
+  // Errors:
+  // - ALREADY_EXISTS: PARTNER_APPLICATION_EXISTS: the caller already applied
+  //   with other details, or enrolled as a referral partner.
+  // - RESOURCE_EXHAUSTED: the caller's rate limit; retry after Retry-After.
+  rpc SubmitPartnershipApplication(SubmitPartnershipApplicationRequest) returns (SubmitPartnershipApplicationResponse) {
+    option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.error_codes) = "ACTION_DENIED";
+    option (polyester.api.error_codes) = "PARTNER_APPLICATION_EXISTS";
+    option (gnostic.openapi.v3.operation) = {
+      summary: "Submit partnership application"
+      description: "Apply for a business partnership with Polyester, with the application form's answers."
       tags: "QuickSwap Referral"
     };
   }

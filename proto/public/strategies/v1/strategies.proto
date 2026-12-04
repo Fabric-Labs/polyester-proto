@@ -70,11 +70,11 @@ enum ErrorCode {
   // not carry, such as top-of-book or trade updates, or social signals; it
   // reads trading volume, which the price history does not include; its
   // markets have different quote assets; or a market it needs has no
-  // available price history at all. Only bots that trade with market orders,
-  // including exits on watched price levels, are backtested: a bot's first
-  // limit order ends its backtest as NOT_BACKTESTABLE. ExplainStrategy says
-  // so for what is known before a backtest runs: the events, markets and
-  // quote assets the bot reads. A limit order is found only while it runs.
+  // available price history at all. Every order a bot places is
+  // backtested: market and limit orders, exits on watched price levels,
+  // stop-loss, take-profit and trailing stop orders, OCOs and TWAPs.
+  // ExplainStrategy says so before a backtest runs, from the events,
+  // markets and quote assets the bot reads.
   NOT_BACKTESTABLE = 16;
   // The caller ran the most behaviour-example runs allowed per minute.
   // retry_after says when to try again.
@@ -99,10 +99,11 @@ enum ErrorCode {
   SERVICE_UNAVAILABLE = 21;
   // The funding subaccount is not a subaccount of the caller's main account.
   FUNDING_SUBACCOUNT_NOT_FOUND = 22;
-  // The bot has already stopped.
+  // The bot has already stopped: it can't be stopped or resumed.
   BOT_NOT_RUNNING = 23;
-  // The bot is already being stopped with the other stop mode. A bot is
-  // stopped once; its orders can still be cancelled directly.
+  // The bot is being stopped. To StopBot: with the other stop mode; a bot is
+  // stopped once, and its orders can still be cancelled directly. To
+  // ResumeBot: its stop stands, and a bot being stopped is never resumed.
   BOT_ALREADY_STOPPING = 24;
   // No strategy of the caller has this ID. Another account's strategy is
   // reported the same way.
@@ -172,14 +173,21 @@ enum ErrorCode {
   FUNDING_SOURCE_IS_BOT = 44;
   // The bot may still trade, so its funds can't be returned yet: it is
   // deploying, running, paused or stopping, or its stop isn't complete.
-  // Retry once the bot reads STOPPED. Shortly after the bot reads STOPPED,
-  // while its access is still being ended, an API-key call can still get
-  // BOT_NOT_STOPPED: retry with the same key and the same idempotency key
-  // after a short backoff.
+  // Retry once the bot reads STOPPED.
   BOT_NOT_STOPPED = 45;
-  // The bot's subaccount has no available balance to return, or the return
-  // under the idempotency key ended with nothing moved.
-  NOTHING_TO_RETURN = 46;
+  // The bot isn't PAUSED, so there is nothing to resume: it is being
+  // deployed or is running. A bot reads PAUSED only once its pause has been
+  // reported to the service; until then ResumeBot answers this, and a retry
+  // once the bot reads PAUSED resumes it.
+  BOT_NOT_PAUSED = 46;
+  // The funding, or a backtest's starting balances, hold less of the bot's
+  // quote asset than its settings spend, fees included: the total spend
+  // setting's value, or without one the largest per-order spend setting's
+  // value, plus the most an order's fee can hold on the bot's markets,
+  // rounded up. A list without the quote asset holds none of it.
+  // required_funding gives the least amount, and field_path names the
+  // funding or starting balance at fault.
+  FUNDING_BELOW_SPEND = 47;
 }
 
 // BotCapDetail explains BOT_CAP_REACHED.
@@ -230,7 +238,7 @@ message ErrorDetail {
   ErrorCode code = 1;
   // Request field the error is about, as a field path such as
   // settings[0].value or funding[1].asset. Set only with SETTINGS_INVALID,
-  // FUNDING_INVALID and MANIFEST_TOO_LARGE.
+  // FUNDING_INVALID, FUNDING_BELOW_SPEND and MANIFEST_TOO_LARGE.
   string field_path = 2;
   // When the same request may succeed. Set only with
   // SCENARIO_RUN_LIMIT_REACHED, PUBLISH_LIMIT_REACHED, REPORT_LIMIT_REACHED,
@@ -257,6 +265,9 @@ message ErrorDetail {
   NotesConflictDetail notes_conflict = 11;
   // Set only with LISTING_CAP_REACHED.
   ListingCapDetail listing_cap = 12;
+  // The least funding of the quote asset the settings need, fees included.
+  // Set only with FUNDING_BELOW_SPEND.
+  Money required_funding = 13;
 }
 
 // NotesConflictDetail explains NOTES_REVISION_CONFLICT.
@@ -300,16 +311,10 @@ enum NotBacktestableReason {
   // it. A window without data for a market that has history elsewhere is
   // WINDOW_HAS_NO_DATA instead.
   NO_REFERENCE_CANDLES = 4;
-  // It places limit orders, which are not backtested yet.
-  PLACES_LIMIT_ORDERS = 5;
   // It reads trading volume, such as a candle's volume or the VWAP
   // indicator, which the price history a backtest replays does
   // not include.
   READS_VOLUME = 6;
-  // It places conditional orders, such as a stop-loss, a take-profit or a
-  // trailing stop, which are not backtested yet. A backtest ends with it at
-  // the bot's first conditional order.
-  PLACES_TRIGGERS = 7;
 }
 
 // Money is an exact amount of one asset.
@@ -510,9 +515,9 @@ message MoneyCard {
   Money max_order = 2;
   // Most good-till-cancelled orders the bot may have open at once.
   uint32 max_open_gtc_orders = 3;
-  // Loss within one UTC day the manifest declares as the bot's threshold.
-  // Declared only: nothing pauses or stops a bot on it yet. Unset when the
-  // manifest declares none.
+  // Historical daily-loss threshold declared by an earlier saved version.
+  // Daily-loss protection is unavailable. A manifest declaring this field
+  // fails validation and must be edited before a new deployment.
   Money daily_loss_threshold = 4;
   // Markets the bot trades, for example BTC-USDT.
   repeated string markets = 5;
@@ -523,6 +528,18 @@ message MoneyCard {
 
 // SettingField is one setting a user may change without editing code.
 message SettingField {
+  // Spend is what a setting's amount is, when the bot spends it.
+  enum Spend {
+    // The setting is not an amount the bot spends.
+    SPEND_UNSPECIFIED = 0;
+    // The amount one order spends, such as an amount per buy. Its maximum
+    // is at most the money card's max_order.
+    PER_ORDER = 1;
+    // The most the bot spends while it runs, such as a total budget. A bot
+    // has at most one, and no per-order default above its default.
+    TOTAL = 2;
+  }
+
   // Setting name, as bot code reads it.
   string name = 1;
   // What the setting controls.
@@ -538,6 +555,10 @@ message SettingField {
   string minimum = 6;
   // Largest allowed value. Empty when unbounded.
   string maximum = 7;
+  // Whether the bot spends this amount, per order or in total. Set only on
+  // quote settings, which then have a minimum above 0, and a per-order one
+  // a maximum. SPEND_UNSPECIFIED for a setting the bot doesn't spend.
+  Spend spend = 8;
 }
 
 // VersionValidation is a version's check result: whether the bot is valid,
@@ -799,10 +820,10 @@ message Backtest {
     // Failed: failure says why.
     FAILED = 4;
     // Ended without a result because the bot cannot be backtested on
-    // candles, for example at its first limit order: not_backtestable_reason
-    // says why. It is not an error, and running it again gives the same
-    // answer. Such a bot can still be proposed and deployed without a
-    // backtest.
+    // candles, for example because it reads trading volume:
+    // not_backtestable_reason says why. It is not an error, and running it
+    // again gives the same answer. Such a bot can still be proposed and
+    // deployed without a backtest.
     NOT_BACKTESTABLE = 5;
   }
 
@@ -828,6 +849,18 @@ message Backtest {
   // Why the bot cannot be backtested. Set only when status is
   // NOT_BACKTESTABLE.
   NotBacktestableReason not_backtestable_reason = 10;
+  // The settings the backtest was started with, as resolved when it was
+  // started: every setting of the version's settings form, in form order,
+  // with its default where the request left it out, each decimal in
+  // canonical form, without leading zeros or trailing fractional zeros. Set
+  // whatever the status. Only a DONE backtest tested them: whether a deploy's
+  // settings were tested is ExplainStrategyResponse.backtest. Each value
+  // carries name and value only.
+  repeated SettingValue settings = 11;
+  // The simulated account's starting balances, as resolved when the
+  // backtest was started: one per asset, sorted by asset, each amount in
+  // canonical form. Set whatever the status.
+  repeated Money initial_balances = 12;
 }
 
 // StartBacktestRequest starts a backtest of a version.
@@ -854,7 +887,8 @@ message Backtest {
 // - effective settings: every setting of the version's settings form, by
 //   name, with its default value where the request leaves it out;
 // - effective initial balances: initial_balances, or when it is empty,
-//   1,000 of the bot's quote asset; one per asset, sorted by asset;
+//   1,000 of the bot's quote asset, or the funding its settings require when
+//   that is more (see initial_balances); one per asset, sorted by asset;
 // - every decimal in its canonical form, without leading zeros or trailing
 //   fractional zeros, so "50", "50.0" and "050" are the same amount.
 message StartBacktestRequest {
@@ -878,7 +912,11 @@ message StartBacktestRequest {
   // alone 104, and on an hourly series with an hourly schedule 208, though
   // either of those alone keeps 365 days. Only those calls are sized: calls
   // the bot gets from its orders and price levels can still take a backtest
-  // past its calls, as can a bot too busy for even one day.
+  // past its calls, as can a bot too busy for even one day. Unset also keeps
+  // the candles the backtest reads within its 2,000,000, each candle series
+  // keeping 10,000 for its warm-up: a bot called more often than hourly, by
+  // its schedule or on minute candles, fills on minute candles, so on eight
+  // markets a 30-minute schedule gets 166 days.
   google.protobuf.Timestamp start_time = 2;
   // End of the window, exclusive, floored to a whole second. Unset means the
   // end of that longest window.
@@ -888,11 +926,14 @@ message StartBacktestRequest {
   repeated SettingValue settings = 4 [(buf.validate.field).repeated.max_items = 64];
   // Starting balances of the simulated account, one per asset of the bot's
   // markets, each amount more than 0: a zero or negative amount is
-  // FUNDING_INVALID. Empty, whether left out or sent as an empty list, means
-  // 1,000 of the bot's quote asset, for example 1000 USDT, whatever its
-  // settings, such as a budget that is the amount of each buy. Part of the
-  // backtest's identity: the same run with other balances is another
-  // backtest.
+  // FUNDING_INVALID. When the settings spend (SettingField.spend), the quote
+  // asset's balance must be at least the funding a deploy of them requires
+  // (ExplainStrategyResponse.required_funding), or it is
+  // FUNDING_BELOW_SPEND; balances without the quote asset hold none of it.
+  // Empty, whether left out or sent as an empty list, means 1,000 of the
+  // bot's quote asset, for example 1000 USDT, or that required funding when
+  // it is more. Part of the backtest's identity: the same run with other
+  // balances is another backtest.
   repeated Money initial_balances = 5 [(buf.validate.field).repeated.max_items = 16];
   // Client-chosen key, unique per caller, that makes the call idempotent: the
   // same key and request return the backtest the first call started; another
@@ -981,13 +1022,18 @@ message BacktestSummary {
   uint32 attempts = 5;
 }
 
-// ExplainStrategyRequest asks for the review summary of a version.
+// ExplainStrategyRequest asks for the review summary of a version with
+// given settings.
 message ExplainStrategyRequest {
   // Version to explain.
   string version_id = 1 [(buf.validate.field).string = {
     min_len: 1
     max_len: 128
   }];
+  // Values for the version's settings form, at most 64, each setting once,
+  // checked as ProposeDeploy checks them. Settings left out take their
+  // default value, so an empty list explains the default settings.
+  repeated SettingValue settings = 2 [(buf.validate.field).repeated.max_items = 64];
 }
 
 // ExplainStrategyResponse is what a user reviews before deploying a version.
@@ -1002,9 +1048,13 @@ message ExplainStrategyResponse {
   repeated SettingField settings = 3;
   // Each behaviour example and its last result, in manifest order.
   repeated ScenarioSummary scenarios = 4;
-  // The latest eligible completed backtest with the default settings: the
-  // caller's own, finished and within retention. Omitted when there is none;
-  // backtest_absent_reason then says why.
+  // The latest eligible completed backtest with exactly the effective
+  // settings: the caller's own, of this version, finished and within
+  // retention, whose settings equal effective_settings name for name, each
+  // decimal compared in canonical form. Its starting balances are not part
+  // of the match. It is the backtest ProposeDeploy attaches to a proposal of
+  // these settings. Omitted when there is none; backtest_absent_reason then
+  // says why.
   BacktestSummary backtest = 5;
   // Why there is no backtest, for example that the bot cannot be backtested
   // on candles. Empty when backtest is set.
@@ -1015,6 +1065,20 @@ message ExplainStrategyResponse {
   // What the bot does not do, for example "stopping the bot does not sell its
   // holdings".
   repeated string limitations = 8;
+  // The effective settings explained: every setting of the settings form, in
+  // form order, with its default where the request left it out, each decimal
+  // in canonical form. backtest is the backtest of these settings. Each value
+  // carries name and value only. Empty when a setting has neither a value nor
+  // a default: such settings match no backtest.
+  repeated SettingValue effective_settings = 9;
+  // The least funding of the quote asset the effective settings need: the
+  // total spend setting's value, or without one the largest per-order spend
+  // setting's value (SettingField.spend), plus the most an order's fee can
+  // hold on the bot's markets, rounded up to the quote asset's decimals.
+  // A limit buy holds its value plus that fee, so the funding covers it.
+  // ProposeDeploy refuses less as FUNDING_BELOW_SPEND. Unset when no
+  // setting is a spend, or when a setting has neither a value nor a default.
+  Money required_funding = 10;
 }
 
 // SettingValue is one setting and its value.
@@ -1065,6 +1129,10 @@ message DeployProposalSummary {
   // Why the bot was not backtested, when it cannot be: the deploy page tells
   // the user before they approve. Unset when backtest is set.
   NotBacktestableReason not_backtestable_reason = 11;
+  // The least funding of the quote asset the proposal's settings need, as
+  // ExplainStrategy computes it; the proposal's funding covers it. Unset when
+  // no setting is a spend.
+  Money required_funding = 12;
 }
 
 // ProposeDeployRequest records a deploy proposal. It never deploys.
@@ -1108,7 +1176,7 @@ message ProposeDeployResponse {
   fixed64 proposal_id = 1 [(polyester.api.id_kind) = ID_KIND_PROPOSAL];
   // The website page where the user reviews the proposal and deploys it.
   // Its path names the proposal by its public ID in base58, as the website
-  // shows every ID, for example https://…/bots/deploy/<base58 proposal ID>.
+  // shows every ID, for example /bots/deploy/prop_2L.
   string deploy_url = 2;
   // What the proposal binds.
   DeployProposalSummary summary = 3;
@@ -1290,12 +1358,13 @@ message Bot {
     // been reported complete to the service; until then the bot reads
     // STOPPING.
     STOPPED = 4;
-    // Paused, by itself, after an environment reset, after its calls
-    // failed too many times in a row, because it found one of its own
-    // orders whose placement it hadn't recorded, because a trigger or OCO it
-    // created couldn't be confirmed, or because an order of its was changed
-    // outside it and the replacement couldn't be followed: status_reason
-    // says why. Its orders stay.
+    // Paused by itself, after an environment reset, because it found one of
+    // its own orders whose placement it hadn't recorded, because a trigger or OCO it
+    // created couldn't be confirmed, because an order of its was changed
+    // outside it and the replacement couldn't be followed, because the
+    // exchange reported an update of one of its orders that it couldn't read
+    // reliably, or because it couldn't start: status_reason says why. Its orders stay. ResumeBot runs it
+    // again, StopBot stops it.
     // Read only once the bot's pause has been reported to the service;
     // until then a paused bot reads RUNNING. A paused bot that is being
     // stopped reads STOPPING.
@@ -1310,27 +1379,37 @@ message Bot {
     PAUSE_REASON_UNSPECIFIED = 0;
     // The bot's own code paused it; status_reason carries the bot's message.
     BOT_DECIDED = 1;
-    // Its calls failed too many times in a row.
-    FAILURES_IN_A_ROW = 2;
     // The environment was reset, and every bot paused until its user starts
     // it again.
-    ENVIRONMENT_RESET = 3;
+    ENVIRONMENT_RESET = 2;
     // The bot found one of its own orders whose placement it hadn't
     // recorded, for example after a restart, and paused so you can check its
     // state; status_reason says so.
-    UNRECORDED_ORDER = 4;
+    UNRECORDED_ORDER = 3;
     // The bot created a trigger or an OCO whose result the exchange could
     // not confirm, so the bot paused rather than act without knowing whether
     // it exists; status_reason says so. A stop that keeps the bot's orders
     // completes, handing it to the subaccount as it may be; a stop that
     // cancels them waits until its result is known, and the bot reads
     // STOPPING with this reason meanwhile.
-    UNCONFIRMED_TRIGGER = 5;
+    UNCONFIRMED_TRIGGER = 4;
     // An order of the bot was changed outside the bot, and its replacement
     // ended where the bot couldn't follow it, so the bot paused rather than
     // trade on orders and positions it can't account for; status_reason
     // says so.
-    REPLACED_ORDER_UNTRACKED = 6;
+    REPLACED_ORDER_UNTRACKED = 5;
+    // The exchange reported an update of one of the bot's orders that the
+    // bot could not read reliably, so the bot paused rather than trade on
+    // orders and positions it can't account for; status_reason says so.
+    ORDER_UPDATE_UNREADABLE = 6;
+    // The bot couldn't start after it was deployed, or couldn't start again
+    // after the platform restarted; status_reason says why. Its code or
+    // manifest couldn't run, and status_reason carries the check's message;
+    // its start-up work ran past its time limit on every try; its runtime
+    // version is no longer supported; or the platform couldn't start it,
+    // for example for lack of capacity.
+    // ResumeBot tries to start it again; StopBot stops it.
+    START_FAILED = 7;
   }
 
   // Public bot ID.
@@ -1365,11 +1444,16 @@ message Bot {
   BotFunding funding = 12;
   // Share of the time since the bot was first deployed during which it was
   // running, as an exact decimal from 0 to 1 rounded to 6 decimal places,
-  // for example "0.9875". A bot runs from each start to the stop the user
-  // recorded; time it spent paused counts as running. Empty before the bot
-  // first starts.
+  // for example "0.9875". Each deployment of the bot runs from the moment its
+  // start completes and the bot first runs, never from a start that failed
+  // before it ran, until the stop the user recorded. Time it spent paused
+  // after it ran counts as running. A bot whose start failed before it ever
+  // ran has run for no time and reads "0". Empty before the bot first starts.
   string uptime_ratio = 13;
-  // When the bot last started running. Set only while it is RUNNING.
+  // When the bot started running: the moment its current deployment's start
+  // completed and it first ran. After a failed start that a later start
+  // fixed, it is that later start, not the failed one. Set only while it is
+  // RUNNING.
   google.protobuf.Timestamp running_since = 14;
   // Why the bot paused. Set only with PAUSED, which is read only once the
   // bot's pause has been reported to the service, and with STOPPING while
@@ -1539,6 +1623,27 @@ message StopBotResponse {
   StopMode mode = 2;
 }
 
+// ResumeBotRequest resumes one paused bot.
+message ResumeBotRequest {
+  // Public bot ID.
+  fixed64 bot_id = 1 [(polyester.api.id_kind) = ID_KIND_BOT, (buf.validate.field).fixed64.gt = 0];
+  // Client-chosen key, unique per caller, that makes the call idempotent: the
+  // same key and request return the same resume, of the bot's run and pause
+  // the first call resumed, with the bot's status as it stands now, and never
+  // resume the bot a second time; another request with the same key, a
+  // StopBot's included, is IDEMPOTENCY_CONFLICT. Required.
+  string idempotency_key = 2 [(buf.validate.field).string.pattern = "^[A-Za-z0-9._:-]{1,128}$"];
+}
+
+// ResumeBotResponse is the resumed bot.
+message ResumeBotResponse {
+  // The resumed bot: its ID, name, subaccount, version, creation time and
+  // status. It reads PAUSED until the bot's resumption has been reported to
+  // the service, and RUNNING after; STOPPING or STOPPED once a stop
+  // followed. GetBot reads the rest of the bot.
+  Bot bot = 1;
+}
+
 // BotFundsReturnStatus is how a return of a stopped bot's funds to its
 // owner's main account stands.
 enum BotFundsReturnStatus {
@@ -1589,7 +1694,7 @@ message ReturnBotFundsRequest {
   // Public bot ID. The bot must belong to the caller's main account.
   fixed64 bot_id = 1 [(polyester.api.id_kind) = ID_KIND_BOT, (buf.validate.field).fixed64.gt = 0];
   // Client-chosen key, unique per caller, that makes the call idempotent: the
-  // same key and bot return the same return, as it stands now, and never
+  // same key and bot return the same processing receipt and never
   // start a second one; the same key for another bot is
   // IDEMPOTENCY_CONFLICT. Required.
   string idempotency_key = 2 [(buf.validate.field).string.pattern = "^[A-Za-z0-9._:-]{1,128}$"];
@@ -1597,8 +1702,8 @@ message ReturnBotFundsRequest {
 
 // ReturnBotFundsResponse is the return the call started or joined.
 message ReturnBotFundsResponse {
-  // The return. It reads RETURN_PROCESSING while anything stays on the bot's
-  // subaccount, then RETURN_COMPLETED.
+  // Receipt issued when the request was recorded, with RETURN_PROCESSING
+  // and a return_id. Read the current outcome with GetBotFundsReturn.
   BotFundsReturn funds_return = 1;
 }
 
@@ -1616,8 +1721,11 @@ message GetBotFundsReturnRequest {
 
   // Public return ID, as ReturnBotFunds answered it.
   fixed64 return_id = 1 [(polyester.api.id_kind) = ID_KIND_FUNDS_RETURN];
-  // Public bot ID: reads the bot's latest return, the one requested last,
-  // such as to show it again after a page reload.
+  // Public bot ID: reads the bot's latest return that has started, the one
+  // requested last, such as to show it again after a page reload. A return
+  // that hasn't started yet, usually for a few seconds after ReturnBotFunds
+  // answers it, or that ended with nothing to return before it started, is
+  // skipped: read it by its return_id.
   fixed64 bot_id = 2 [(polyester.api.id_kind) = ID_KIND_BOT];
 }
 
@@ -1647,6 +1755,33 @@ message GetBotResponse {
   repeated BotDecision decisions = 6;
   // Its last errors, newest first, from the run it is on now: at most 20.
   repeated BotError errors = 7;
+  // The version of the bot as this response shows it. It grows with each
+  // change of the bot, decisions and errors included, and never repeats:
+  // a BotUpdate on the bot's private channel at a higher version is newer
+  // than this response, one at the same or a lower version is not.
+  uint64 version = 8;
+}
+
+// BotUpdate is a bot as GetBot shows it, sent on the bot's private channel
+// each time it changes. Each update is the whole of what it carries, not a
+// change to apply: keep the one with the highest version, GetBot's version
+// included, and ignore one at the same or a lower version. The channel is
+// per subaccount, and a later bot can take the subaccount over: an update
+// for another bot_id is not about the bot shown.
+message BotUpdate {
+  // The bot, as GetBotResponse.bot.
+  Bot bot = 1;
+  // Its last decisions, newest first, from the run it is on now: at most 20,
+  // fewer when they are large, as GetBotResponse.decisions, but without
+  // their logs, which are always empty here. A higher version can mean new
+  // log lines: read them with ListBotLogs.
+  repeated BotDecision decisions = 2;
+  // Its last errors, newest first, from the run it is on now: at most 20,
+  // as GetBotResponse.errors.
+  repeated BotError errors = 3;
+  // The bot's version, as GetBotResponse.version: it grows with each change
+  // and never repeats.
+  uint64 version = 4;
 }
 
 // ListBotVersionsRequest lists the versions one bot of the caller ran.
@@ -2256,6 +2391,11 @@ message StrategyBacktest {
   google.protobuf.Timestamp created_at = 5;
   // When it finished or failed. Omitted before.
   google.protobuf.Timestamp finished_at = 6;
+  // The settings the backtest was started with, as Backtest.settings gives
+  // them, whatever its status. Only a DONE backtest tested them.
+  repeated SettingValue settings = 7;
+  // Its starting balances, as Backtest.initial_balances gives them.
+  repeated Money initial_balances = 8;
 }
 
 // ListBacktestsResponse returns one page of a strategy's backtests.
@@ -2666,7 +2806,8 @@ message GetCommunityStrategyResponse {
 // own subaccount, created when the user deploys it. No call creates a
 // subaccount or deploys a bot: deploying takes the user's MFA and wallet
 // signature on the deploy page ProposeDeploy links. StopBot stops a bot,
-// which only ever reduces what it does. The one call that moves money,
+// which only ever reduces what it does; ResumeBot runs a paused bot again,
+// as its owner approved it when deploying it. The one call that moves money,
 // ReturnBotFunds, moves a stopped bot's available balances only to its
 // owner's own main account.
 //
@@ -2676,8 +2817,9 @@ message GetCommunityStrategyResponse {
 // API key must be scoped to the main account, and its policy must grant the
 // call's permission: READ_STRATEGIES for reads, DRAFT_STRATEGIES to create,
 // save, rename and delete strategies and test versions, PROPOSE_STRATEGY_DEPLOY to
-// propose deploys, STOP_STRATEGIES to stop bots, FORK_STRATEGIES to fork community
-// listings, RETURN_STRATEGY_BOT_FUNDS to return a stopped bot's funds. An API
+// propose deploys, STOP_STRATEGIES to stop bots, RESUME_STRATEGY_BOTS to resume
+// paused bots, FORK_STRATEGIES to fork community listings,
+// RETURN_STRATEGY_BOT_FUNDS to return a stopped bot's funds. An API
 // key scoped to a subaccount is refused
 // (PERMISSION_DENIED, AUTH_API_KEY_ACCESS_DENIED) even when its policy grants
 // the permission. GetStrategyReference, ListStrategyTemplates,
@@ -2689,9 +2831,10 @@ message GetCommunityStrategyResponse {
 // deletes strategies, tests versions, proposes deploys and stops bots with
 // strategies:manage; a call outside the session's scopes refuses it
 // (PERMISSION_DENIED, AUTH_SESSION_KIND_NOT_ALLOWED). No connected app
-// deploys a bot, forks a community listing or returns a bot's funds:
-// deploying takes the user's MFA and wallet signature, forking starts on the
-// website or with an API key, and a return is the owner's own. Every call is
+// deploys a bot, resumes one, forks a community listing or returns a bot's
+// funds: deploying takes the user's MFA and wallet signature, forking starts
+// on the website or with an API key, and resuming and a return are the
+// owner's own. Every call is
 // safe to retry.
 service StrategiesService {
   option (polyester.api.docs_group) = "trading";
@@ -2994,6 +3137,8 @@ service StrategiesService {
   // - INVALID_ARGUMENT: malformed request or page token.
   // - NOT_FOUND: STRATEGY_NOT_FOUND, for another account's strategy as for
   //   an unknown one.
+  // - DATA_LOSS: a backtest of the page has a record that can't be read; the
+  //   page is not returned, and a retry gives the same answer.
   // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry.
   // - PERMISSION_DENIED: AUTH_API_KEY_ACCESS_DENIED when the API key's policy
   //   does not grant READ_STRATEGIES or the key is scoped to a subaccount.
@@ -3053,8 +3198,8 @@ service StrategiesService {
   // bot's family of versions.
   //
   // Errors:
-  // - INVALID_ARGUMENT: malformed request, SETTINGS_INVALID or
-  //   FUNDING_INVALID.
+  // - INVALID_ARGUMENT: malformed request, SETTINGS_INVALID, FUNDING_INVALID
+  //   or FUNDING_BELOW_SPEND.
   // - NOT_FOUND: VERSION_NOT_FOUND.
   // - FAILED_PRECONDITION: VERSION_INVALID, WINDOW_HAS_NO_DATA or
   //   NOT_BACKTESTABLE.
@@ -3083,6 +3228,8 @@ service StrategiesService {
   // Errors:
   // - INVALID_ARGUMENT: malformed request.
   // - NOT_FOUND: BACKTEST_NOT_FOUND.
+  // - DATA_LOSS: the backtest's record can't be read; a retry gives the same
+  //   answer.
   // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry.
   // - PERMISSION_DENIED: AUTH_API_KEY_ACCESS_DENIED when the API key's policy
   //   does not grant READ_STRATEGIES or the key is scoped to a subaccount.
@@ -3122,11 +3269,12 @@ service StrategiesService {
     };
   }
 
-  // ExplainStrategy returns the review summary of a version: what a user
-  // approves when deploying it.
+  // ExplainStrategy returns the review summary of a version with the given
+  // settings: what a user approves when deploying it with them, and the
+  // backtest a proposal of those settings attaches.
   //
   // Errors:
-  // - INVALID_ARGUMENT: malformed request.
+  // - INVALID_ARGUMENT: malformed request or SETTINGS_INVALID.
   // - NOT_FOUND: VERSION_NOT_FOUND.
   // - FAILED_PRECONDITION: VERSION_INVALID.
   // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry.
@@ -3139,7 +3287,7 @@ service StrategiesService {
     option (polyester.api.authentication_methods) = API_KEY;
     option (gnostic.openapi.v3.operation) = {
       summary: "Explain Strategy"
-      description: "Get the review summary of a version: its money rules, settings, behaviour examples, latest backtest and warnings. An API key needs READ_STRATEGIES and must be scoped to the main account."
+      description: "Get the review summary of a version with the given settings: its money rules, settings, behaviour examples, the backtest of exactly those settings and warnings. An API key needs READ_STRATEGIES and must be scoped to the main account."
       tags: "Strategies Service"
     };
   }
@@ -3150,14 +3298,16 @@ service StrategiesService {
   // creates a subaccount or moves funds. The proposal records the strategy
   // and revision it came from, and the revision's version. The version must
   // be valid and have passed every behaviour example
-  // (RunScenarios); its markets must be open to bots; the funding account
-  // must hold the funding; and the caller must be under their bot cap. A
+  // (RunScenarios); its markets must be open to bots; the funding must hold
+  // at least the quote asset its settings spend, fees included
+  // (ExplainStrategyResponse.required_funding); the funding account must hold
+  // the funding; and the caller must be under their bot cap. A
   // finished backtest will be required once backtests are available. A
   // proposal expires 24 hours after it is recorded.
   //
   // Errors:
-  // - INVALID_ARGUMENT: malformed request, SETTINGS_INVALID or
-  //   FUNDING_INVALID.
+  // - INVALID_ARGUMENT: malformed request, SETTINGS_INVALID, FUNDING_INVALID
+  //   or FUNDING_BELOW_SPEND.
   // - NOT_FOUND: STRATEGY_NOT_FOUND, for another account's strategy as for
   //   an unknown one; REVISION_NOT_FOUND; or FUNDING_SUBACCOUNT_NOT_FOUND.
   // - FAILED_PRECONDITION: VERSION_INVALID, SCENARIOS_FAILING,
@@ -3393,26 +3543,24 @@ service StrategiesService {
   // the bot didn't exist. It never takes what an open order's hold reserves:
   // while the orders a KEEP_ORDERS stop kept stay open, the return stays
   // RETURN_PROCESSING, naming what they hold (held), and returns it as they
-  // fill or end. The return completes on its own; GetBotFundsReturn reads it.
+  // fill or end. The call answers as soon as the return is recorded. Replaying
+  // its key gives the original processing receipt, even after completion.
+  // Read GetBotFundsReturn by return_id until RETURN_COMPLETED or
+  // RETURN_NOTHING_MOVED. Funds that arrive later require a new key.
   // An open return blocks nothing: the bot's subaccount can't be given to
   // another bot while anything stays on it, whatever the return.
   //
   // Errors:
   // - FAILED_PRECONDITION: BOT_NOT_STOPPED while the bot may still trade
-  //   (deploying, running, paused, stopping). Shortly after the bot reads
-  //   STOPPED, while its access is still being ended, an API-key call can
-  //   still get BOT_NOT_STOPPED: retry with the same key and the same
-  //   idempotency key after a short backoff. NOTHING_TO_RETURN when the
-  //   subaccount has no available balance, or the return under the key ended
-  //   with nothing moved.
+  //   (deploying, running, paused, stopping). Retry once it reads STOPPED.
   // - ALREADY_EXISTS: IDEMPOTENCY_CONFLICT when the key names another bot's
   //   return.
   // - NOT_FOUND: BOT_NOT_FOUND when the caller has no such bot.
   // - PERMISSION_DENIED: AUTH_API_KEY_ACCESS_DENIED when the API key's policy
   //   does not grant RETURN_STRATEGY_BOT_FUNDS or the key is scoped to a
   //   subaccount; AUTH_SESSION_KIND_NOT_ALLOWED for a connected app's session.
-  // - UNAVAILABLE: SERVICE_UNAVAILABLE when the return can't be decided yet;
-  //   retry with the same key.
+  // - UNAVAILABLE: SERVICE_UNAVAILABLE when the receipt could not be
+  //   recorded or read. Retry with the same idempotency key.
   // - UNAUTHENTICATED: missing or invalid credentials.
   rpc ReturnBotFunds(ReturnBotFundsRequest) returns (ReturnBotFundsResponse) {
     option idempotency_level = IDEMPOTENT;
@@ -3427,7 +3575,9 @@ service StrategiesService {
 
   // GetBotFundsReturn reads one of the caller's returns of a stopped bot's
   // funds: by the return ID ReturnBotFunds answered, or, by bot ID, the
-  // bot's latest return, the one requested last.
+  // bot's latest return that has started, the one requested last. By bot ID,
+  // a return that hasn't started yet, or that ended with nothing to return
+  // before it started, is skipped.
   //
   // Errors:
   // - INVALID_ARGUMENT: neither or both of return_id and bot_id are set.
@@ -3499,6 +3649,51 @@ service StrategiesService {
     option (gnostic.openapi.v3.operation) = {
       summary: "Stop Bot"
       description: "Stop a bot, handing its open orders to its subaccount or cancelling them. It reads stopping until the stop is reported complete, then stopped. An API key needs STOP_STRATEGIES and must be scoped to the main account."
+      tags: "Strategies Service"
+    };
+  }
+
+  // ResumeBot runs a PAUSED bot again: it goes on with its state, its
+  // orders and its price levels, as they stood when it paused, on the
+  // version, limits and funds its owner approved when deploying it; its start
+  // handler isn't called again. A bot pauses for the reason pause_reason
+  // gives, and resuming tells the service the owner has checked what that
+  // reason asks. The resume is recorded before the call answers; the bot
+  // reads PAUSED until its resumption has been reported to the service, then
+  // RUNNING. Calling again for the same pause, under any key, returns the
+  // resume already recorded and resumes nothing more. A resume ends only the
+  // pause the bot read when it was called: if the bot paused again before it
+  // took the resume, for another reason or its own once more, it stays
+  // PAUSED with the new reason, and the owner resumes it again. A stop
+  // recorded after a resume stands. Resuming takes no MFA.
+  //
+  // Who may resume: the bot's owner only, with a session or an API key
+  // scoped to the main account whose policy grants RESUME_STRATEGY_BOTS. A
+  // member of the bot's subaccount, of any role, is refused as if the bot
+  // didn't exist; an API key scoped to a subaccount, the bot's own included,
+  // is refused.
+  //
+  // Errors:
+  // - INVALID_ARGUMENT: malformed request.
+  // - NOT_FOUND: BOT_NOT_FOUND, also for a bot the caller doesn't own.
+  // - FAILED_PRECONDITION: BOT_NOT_PAUSED while the bot is deploying or
+  //   running, a pause not yet reported to the service included;
+  //   BOT_ALREADY_STOPPING while it is being stopped; BOT_NOT_RUNNING once it
+  //   has stopped.
+  // - ALREADY_EXISTS: IDEMPOTENCY_CONFLICT.
+  // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry the same request.
+  // - PERMISSION_DENIED: AUTH_API_KEY_ACCESS_DENIED when the API key's policy
+  //   does not grant RESUME_STRATEGY_BOTS or the key is scoped to a
+  //   subaccount; AUTH_SESSION_KIND_NOT_ALLOWED for a session a connected app
+  //   holds on the user's behalf.
+  // - UNAUTHENTICATED: missing or invalid credentials.
+  rpc ResumeBot(ResumeBotRequest) returns (ResumeBotResponse) {
+    option idempotency_level = IDEMPOTENT;
+    option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.authentication_methods) = API_KEY;
+    option (gnostic.openapi.v3.operation) = {
+      summary: "Resume Bot"
+      description: "Run a paused bot again, with its state, orders and price levels as it paused. It reads paused until the resumption is reported, then running. Only the bot's owner calls it. An API key needs RESUME_STRATEGY_BOTS and must be scoped to the main account."
       tags: "Strategies Service"
     };
   }
