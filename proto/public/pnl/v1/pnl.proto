@@ -63,9 +63,13 @@ enum ProfitAndLossNotice {
   // No USD price was available for some deposits, withdrawals or transfers,
   // so the day's net flow and the returns that need it are omitted.
   PROFIT_AND_LOSS_NOTICE_FLOW_UNVALUED = 6;
-  // Fewer than 7 daily returns are available in the period, so the Sharpe
-  // ratio is omitted. return_days says how many there are.
+  // Fewer than 14 usable daily returns are available for the Sharpe ratio.
+  // The ratio is omitted; sharpe_days gives its sample size.
   PROFIT_AND_LOSS_NOTICE_SHARPE_INSUFFICIENT_DAYS = 7;
+  // Order history does not cover the period. Closed-sell figures are omitted.
+  PROFIT_AND_LOSS_NOTICE_CLOSED_TRADE_COVERAGE_UNAVAILABLE = 8;
+  // Closed-sell figures are awaiting their first publication.
+  PROFIT_AND_LOSS_NOTICE_CLOSED_TRADES_PENDING_PUBLICATION = 9;
 }
 
 // MarketProfitAndLoss is the realized side of one spot market in a period.
@@ -232,6 +236,27 @@ message DailyProfitAndLoss {
   // Signed base-10 decimal string. Omitted when a price it needs is not
   // available.
   optional string net_flow_usd = 11;
+  // Closed sells with known cost and a USD value, including break-even sells.
+  optional uint64 closed_trade_count = 12;
+  // Closed sells with strictly positive profit after their share of fees.
+  optional uint64 winning_trade_count = 13;
+  // Completed sells for which every unit had unknown cost.
+  optional uint64 untracked_closed_trade_count = 14;
+  // Completed sells whose earlier orders precede available order history.
+  optional uint64 pre_coverage_closed_trade_count = 15;
+  // Completed known-cost sells for which a USD price was unavailable.
+  optional uint64 unvalued_closed_trade_count = 16;
+  // Winning sells as a percentage of closed_trade_count. Decimal string, absent when the count is zero or unavailable.
+  optional string win_rate_pct = 17;
+  // Largest percentage decline in the flow-adjusted return since the first
+  // requested day, through this UTC close. Omitted before a final close,
+  // before funding, or when equity or net flow is unavailable in the period.
+  optional string max_drawdown_pct = 18;
+  // Annualized Sharpe ratio at this final close, using the trailing 30 UTC
+  // days from start_time onward. See GetTradingStatisticsResponse.sharpe.
+  optional string sharpe = 19;
+  // Usable daily returns in this close's Sharpe sample (0 to 30).
+  uint32 sharpe_days = 20;
 }
 
 // ListDailyProfitAndLossRequest selects the account and days.
@@ -259,9 +284,25 @@ message ListDailyProfitAndLossResponse {
   repeated DailyProfitAndLoss days = 1;
   // Opaque cursor for the next page. Empty when no more results exist.
   string next_page_token = 2 [(buf.validate.field).string.max_len = 512];
-  // When the figures were last published (UTC). Trades and transfers settled
-  // shortly before may not be included yet.
+  // Time through which the inputs of the latest PnL publication were observed
+  // (UTC). A sell closing can advance it after settlement and transfers are
+  // verified, even when amounts stay the same. A burst can share one update.
+  // Unchanged input positions keep the same timestamp for a history-only update.
   google.protobuf.Timestamp as_of = 3;
+  // Time through which inputs for the closed sells were observed (UTC). Present
+  // exactly when closed counts are present, at or before as_of. Compare both
+  // timestamps: sells closed between them can affect realized PnL and win rate
+  // differently.
+  google.protobuf.Timestamp closed_trades_as_of = 4;
+}
+
+// TradingStatisticsRange selects UTC days for one run of a trading strategy.
+message TradingStatisticsRange {
+  // First UTC day, inclusive, at 00:00 UTC. Must be today or earlier.
+  google.protobuf.Timestamp start_time = 1 [(buf.validate.field).required = true];
+  // First UTC day to leave out, at 00:00 UTC and after start_time.
+  // Omit to include the latest published day. A later end is capped there.
+  google.protobuf.Timestamp end_time = 2;
 }
 
 // GetTradingStatisticsRequest selects the account and period.
@@ -269,11 +310,14 @@ message GetTradingStatisticsRequest {
   // Optional public subaccount ID, selected as for
   // GetProfitAndLossRequest.subaccount_id.
   optional fixed64 subaccount_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT, (buf.validate.field).fixed64.gt = 0];
-  // Period to report.
-  ProfitAndLossWindow window = 2 [
-    (buf.validate.field).required = true,
-    (buf.validate.field).enum.defined_only = true
-  ];
+  // Exactly one fixed window or explicit UTC interval is required.
+  oneof period {
+    option (buf.validate.oneof).required = true;
+    // Fixed period ending on the latest day.
+    ProfitAndLossWindow window = 2 [(buf.validate.field).enum = {defined_only: true, not_in: [0]}];
+    // Explicit interval for both trading activity and daily returns.
+    TradingStatisticsRange range = 5;
+  }
   // Optional product filter; PROFIT_AND_LOSS_PRODUCT_UNSPECIFIED means every
   // product.
   ProfitAndLossProduct product = 3 [(buf.validate.field).enum.defined_only = true];
@@ -286,8 +330,10 @@ message GetTradingStatisticsRequest {
 message GetTradingStatisticsResponse {
   // Start of the period (UTC), inclusive.
   google.protobuf.Timestamp window_start = 1;
-  // When the figures were last published (UTC). Trades settled shortly
-  // before may not be included yet.
+  // Time through which the inputs of the latest PnL publication were observed
+  // (UTC). A sell closing can advance it after settlement and transfers are
+  // verified, even when amounts stay the same. A burst can share one update.
+  // Unchanged input positions keep the same timestamp for a history-only update.
   google.protobuf.Timestamp as_of = 2;
   // Fills of the account in the period.
   uint64 trade_count = 3;
@@ -315,15 +361,42 @@ message GetTradingStatisticsResponse {
   // at day closes. Non-negative base-10 decimal string. Omitted as
   // return_pct is.
   optional string max_drawdown_pct = 9;
-  // Annualized Sharpe ratio of the daily returns: their mean divided by
-  // their sample standard deviation, times the square root of 365, with no
-  // risk-free rate. Signed base-10 decimal string. Omitted with notice
-  // SHARPE_INSUFFICIENT_DAYS for fewer than 7 daily returns; omitted also
-  // when the returns do not vary, or as return_pct is.
+  // Annualized Sharpe ratio for the trailing 30 UTC days ending at the last
+  // final close. Explicit ranges exclude days before start_time. The ratio
+  // is the mean daily return divided by the sample standard deviation,
+  // multiplied by the square root of 365 (zero risk-free rate). Signed
+  // decimal string. Fewer than 14 usable returns give SHARPE_INSUFFICIENT_DAYS.
+  // Missing equity or flow, zero deviation, and TODAY also omit the ratio.
   optional string sharpe = 10;
-  // Daily returns the return figures are based on: the closed days of their
-  // period from the account's first deposit on. Today never counts.
+  // Daily returns used for the requested period's return and drawdown.
   uint32 return_days = 11;
+  // Closed sells with known cost and a USD value, including break-even sells.
+  optional uint64 closed_trade_count = 12;
+  // Closed sells with strictly positive profit after their share of fees.
+  optional uint64 winning_trade_count = 13;
+  // Completed sells for which every unit had unknown cost.
+  optional uint64 untracked_closed_trade_count = 14;
+  // Completed sells whose earlier orders precede available order history.
+  optional uint64 pre_coverage_closed_trade_count = 15;
+  // Completed known-cost sells for which a USD price was unavailable.
+  optional uint64 unvalued_closed_trade_count = 16;
+  // Winning sells as a percentage of closed_trade_count. Decimal string, absent when the count is zero or unavailable.
+  optional string win_rate_pct = 17;
+  // Highest realized profit after fees among qualifying sells. Signed decimal USD, absent when there were none.
+  optional string best_closed_trade_pnl_usd = 18;
+  // Lowest realized profit after fees among qualifying sells. Signed decimal USD, absent when there were none.
+  optional string worst_closed_trade_pnl_usd = 19;
+  // Time through which inputs for the closed sells were observed (UTC). Present
+  // exactly when closed counts are present, at or before as_of. Compare both
+  // timestamps: sells closed between them can affect realized PnL and win rate
+  // differently.
+  google.protobuf.Timestamp closed_trades_as_of = 20;
+  // Earliest covered time for the requested market when the interval starts
+  // before coverage. Absent for every-market reads or an unknown start.
+  google.protobuf.Timestamp coverage_start_time = 21;
+  // Usable returns in the Sharpe sample (0 to 30). Funded days with zero
+  // return count. Days before first funding do not.
+  uint32 sharpe_days = 22;
 }
 
 // ProfitAndLossService reports the profit and loss of the main account or one
@@ -384,7 +457,8 @@ service ProfitAndLossService {
   // ratio of its closed days.
   //
   // Errors:
-  // - INVALID_ARGUMENT: the window or subaccount is invalid.
+  // - INVALID_ARGUMENT: the period selector is missing, the UTC interval
+  //   has invalid boundaries, or the window or subaccount is invalid.
   // - PERMISSION_DENIED, NOT_FOUND: the account cannot be read.
   // - UNAVAILABLE: retry the same request.
   rpc GetTradingStatistics(GetTradingStatisticsRequest) returns (GetTradingStatisticsResponse) {
