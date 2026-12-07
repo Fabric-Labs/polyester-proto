@@ -2,9 +2,11 @@ syntax = "proto3";
 
 package swap.quickswap.v1;
 
+import "auth/v1/subaccounts.proto";
 import "buf/validate/validate.proto";
 import "chain/withdraw/v1/auto_withdraw.proto";
 import "gnostic/openapi/v3/annotations.proto";
+import "google/api/annotations.proto";
 import "google/protobuf/timestamp.proto";
 import "polyester/api/options.proto";
 import "polyester/type/v1/u128.proto";
@@ -114,7 +116,7 @@ enum VaultStatus {
   VAULT_STATUS_UNSPECIFIED = 0;
   // New QuickSwaps can credit the vault.
   VAULT_ACTIVE = 1;
-  // New QuickSwaps naming the vault are refused with AFFILIATE_VAULT_UNKNOWN.
+  // New QuickSwaps naming the vault are refused with AFFILIATE_VAULT_DISABLED.
   // QuickSwaps already created still credit it.
   VAULT_DISABLED = 2;
 }
@@ -498,23 +500,51 @@ message QuickSwapSummary {
   google.protobuf.Timestamp created_at = 9;
   // When the QuickSwap last changed.
   google.protobuf.Timestamp updated_at = 10;
-  // USD value of the credited deposit taken into execution
-  // (execution.input_amount), at the source asset's USD price when it was
-  // taken in, in base units of 18 decimals, rounded down. Set once, within
-  // minutes of that moment, and never repriced. Unset until then, and for
-  // good when no current price valued it in time or the QuickSwap predates
-  // USD values; never zero for unknown.
-  // As on QuickSwap.
+  // USD value of the credited deposit taken into execution, after the
+  // deposit network fee: deposited_amount less deposit_network_fee, rounded
+  // down to the token's smallest unit. At the
+  // source asset's USD price when it was taken in, in base units of 18
+  // decimals, rounded down. Set once, within minutes of that moment, and
+  // never repriced. Unset until then, and for good when no current price
+  // valued it in time or the QuickSwap predates USD values; never zero for
+  // unknown. As QuickSwap.deposited_value_usd.
   TokenAmount deposited_value_usd = 11;
-  // USD value of what the destination is paid (the DESTINATION withdrawal's
-  // amount: after service, broker and affiliate fees, before its network
-  // fee), at the destination asset's USD price when that payout was
-  // requested, in base units of 18 decimals, rounded down. Set only once
-  // that withdrawal is FINALIZED; unset for good when no current price
-  // valued the payout within minutes of its request or the QuickSwap
-  // predates USD values; never zero for unknown.
-  // As on QuickSwap.
+  // USD value of the destination payout before its withdrawal network fee,
+  // after service, broker and affiliate fees, at the payout amount when the
+  // value was recorded: usually the DESTINATION withdrawal's amount plus its
+  // network fee, but a payout sent again for another amount after the value
+  // was recorded keeps the value of the earlier amount. At the
+  // destination asset's USD price when that payout was requested, in base
+  // units of 18 decimals, rounded down.
+  // Set only once that withdrawal is FINALIZED; unset for good when no
+  // current price valued the payout within minutes of its request or the
+  // QuickSwap predates USD values; never zero for unknown. As
+  // QuickSwap.delivered_value_usd.
   TokenAmount delivered_value_usd = 12;
+  // When status became terminal; unset while not terminal. As
+  // QuickSwap.terminal_at: unlike updated_at, a later change to a terminal
+  // QuickSwap, such as its USD values being set, never moves it.
+  google.protobuf.Timestamp terminal_at = 13;
+  // Asset and network of the deposit the QuickSwap took, as a
+  // zipped_asset_id: the deposit whose funds it executes, or returns when it
+  // cannot execute them, such as a deposit of another asset than
+  // terms.source_zipped_asset_id (WRONG_ASSET). As Deposit.zipped_asset_id
+  // of that deposit in QuickSwap.deposits, which also lists the deposits
+  // the QuickSwap did not take. Zero while no deposit has been taken, until
+  // its asset has been identified, and when the asset is not a supported
+  // route.
+  uint32 deposited_zipped_asset_id = 14;
+  // Amount of that deposit, before the deposit network fee, in
+  // deposited_zipped_asset_id's token units, as Deposit.amount. Unset while
+  // deposited_zipped_asset_id is zero.
+  TokenAmount deposited_amount = 15;
+  // Network fee withheld from that deposit when it was taken in, in the same
+  // units, as Deposit.network_fee: deposited_amount less this fee is the
+  // amount deposited_value_usd values, rounded down to the token's smallest
+  // unit. Zero when none was charged. Unset
+  // until the deposit has been taken in, and on a deposit returned without
+  // being credited.
+  TokenAmount deposit_network_fee = 16;
 }
 
 // QuickSwapBrokerServiceGetQuickSwapRequest reads one QuickSwap belonging to this broker.
@@ -1997,6 +2027,22 @@ message RequestVaultAllowlistChangeResponse {
 // DEADLINE_EXCEEDED with 504: the outcome is unknown and a retry may create
 // another key, so list the broker's keys before retrying.
 service QuickSwapBrokerService {
+  // List recorded broker provisioning, membership, invitation, ownership and
+  // vault allowlist activity. Requires an Owner, Admin or Finance session.
+  rpc ListBrokerActivity(ListBrokerActivityRequest) returns (ListBrokerActivityResponse) {
+    option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.error_codes) = "ACTION_DENIED";
+    option (polyester.api.error_codes) = "BROKER_LIMIT";
+    option (polyester.api.error_codes) = "BROKER_NOT_FOUND";
+    option (polyester.api.error_codes) = "VAULT_NOT_FOUND";
+    option (google.api.http) = {get: "/v1/quickswap/brokers/{broker}/activity"};
+    option (gnostic.openapi.v3.operation) = {
+      summary: "List broker activity"
+      description: "Read recorded broker activity, newest first, with an Owner, Admin or Finance session."
+      tags: "QuickSwap Broker"
+    };
+  }
+
   option (polyester.api.docs_group) = "quickswap";
 
   // GetBroker returns the broker, its limits and current usage of them, and
@@ -2657,4 +2703,69 @@ service QuickSwapBrokerService {
       tags: "QuickSwap Broker"
     };
   }
+}
+
+// Filters for a broker's activity. Omitted filters match all events in the broker.
+message ListBrokerActivityRequest {
+  // Broker name.
+  string broker = 1 [(buf.validate.field).string.pattern = "^[a-z0-9][a-z0-9_-]{0,62}$"];
+  // Maximum events to return. Zero selects the default of 50. Maximum 200.
+  uint32 limit = 2 [(buf.validate.field).uint32.lte = 200];
+  // Exclusive opaque keyset cursor bound to the broker, signed-in member,
+  // vault selection, categories, actions and time bounds. Events with equal
+  // timestamps are ordered by event ID, newest first.
+  string page_token = 3 [(buf.validate.field).string.max_len = 512];
+  // Return events for these vaults. At most 100 distinct public account IDs.
+  // An unknown vault or one outside this broker returns VAULT_NOT_FOUND.
+  repeated fixed64 vault_account_ids = 4 [(polyester.api.id_kind) = ID_KIND_ACCOUNT, (buf.validate.field).repeated = {
+    max_items: 100
+    unique: true
+    items: {fixed64: {gt: 0}}
+  }];
+  // Include events that belong to no vault. Set alone for broker-level events
+  // only, or with vault IDs for both. With neither filter, all events qualify.
+  bool include_broker_events = 5;
+  // Entity categories to return. Empty matches every category. At most 16
+  // distinct values.
+  repeated auth.v1.ActivityEntityKind entity_kinds = 6 [(buf.validate.field).repeated = {
+    max_items: 16
+    unique: true
+    items: {
+      enum: {
+        defined_only: true
+        not_in: [0]
+      }
+    }
+  }];
+
+  // Actions to return. Empty matches every action. At most 32 distinct values.
+  repeated auth.v1.ActivityEventAction event_actions = 7 [(buf.validate.field).repeated = {
+    max_items: 32
+    unique: true
+    items: {
+      enum: {
+        defined_only: true
+        not_in: [0]
+      }
+    }
+  }];
+
+  // Inclusive lower time bound. Omit for no lower bound.
+  google.protobuf.Timestamp start_time = 8;
+  // Exclusive upper time bound. Omit for no upper bound. Future bounds are allowed.
+  google.protobuf.Timestamp end_time = 9;
+
+  option (buf.validate.message).cel = {
+    id: "list_broker_activity.time_range"
+    message: "end_time must be after start_time"
+    expression: "!has(this.start_time) || !has(this.end_time) || this.end_time > this.start_time"
+  };
+}
+
+// A page of activity recorded for the broker.
+message ListBrokerActivityResponse {
+  // Recorded events, newest first, including unmasked actor IP and user agent when available.
+  repeated auth.v1.ActivityEvent events = 1;
+  // Exclusive opaque cursor for the next page. Empty when no more results exist.
+  string next_page_token = 2;
 }

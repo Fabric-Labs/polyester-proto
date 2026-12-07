@@ -214,9 +214,9 @@ enum FeeKind {
 // A change in the deposit or fill price can increase or decrease the charge.
 //
 // On a same-asset bridge, those fees are charged at payout on the deposit
-// credited after the deposit network fee. If the destination token has too
-// few decimal places to express a fee exactly, the displayed amount rounds
-// up to the nearest representable amount.
+// credited after the deposit network fee. If any of those rates is nonzero
+// and the destination token has fewer decimals than the asset's platform
+// precision, the quote request returns QUOTE_UNAVAILABLE.
 message QuoteFee {
   // Fee component.
   FeeKind kind = 1;
@@ -228,20 +228,20 @@ message QuoteFee {
   // of a two-leg route, in the intermediate asset at its trading precision
   // (amount.decimals). A REFUND_NETWORK fee, though paid in the intermediate
   // asset, is in the refund route's token units and precision (0.72 USDT on
-  // a 6-decimal route is 720000 with decimals 6). Trading quote fee lines
-  // are estimates at the quoted prices, rounded up; the charge is computed
-  // on the filled amount and rounded down. On a bridge, the combined fee
-  // is the credited deposit times the total fee rate, rounded down to the
-  // asset's platform precision. Each recipient gets the increase in that
-  // rounded total as its rate is added: service first, then broker, then
-  // each affiliate in the order its AFFILIATE line appears in fees (or the
-  // referral commission shown as REFERRAL).
+  // a 6-decimal route is 720000 with decimals 6). On a trading route, each
+  // recipient's fee line is an estimate at the quoted prices, rounded up for
+  // display. For each actual fill, each recipient's rate applies to the
+  // amount received and the charge rounds down to 18 decimals. A bridge
+  // rounds the credit down to whole platform units, applies the combined
+  // rate and rounds the total fee down to whole platform units.
+  // Each recipient gets the increase in the rounded total as its rate is
+  // added: first service, then broker, then each affiliate in the order its
+  // AFFILIATE line appears in fees (or the referral shown as REFERRAL).
   // For 9,999 platform units at 2, 3 and 1 basis points respectively, the
-  // charges are 1, 3 and 1 units, totaling 5. This field displays the charge in
-  // destination token units, rounding up if necessary. It equals the charge
-  // for the same credited amount and fee terms when those units can express
-  // the charge exactly. A different deposit or deposit network fee changes
-  // the credited amount.
+  // charges are 1, 3 and 1 units, totaling 5. For the same credited amount
+  // and fee terms, every quoted bridge fee line (SERVICE, BROKER, AFFILIATE
+  // or REFERRAL) equals its payout charge exactly in destination token units.
+  // A different deposit or deposit network fee changes the credited amount.
   TokenAmount amount = 3;
   // Fee rate in basis points of what a trading leg receives or, on a
   // bridge, of the credited deposit. Zero for a network fee.
@@ -359,7 +359,9 @@ message QuickSwapQuote {
   // Fee components for deposit_amount at quoted_at: each leg's
   // service, broker and affiliate or referral fees, in that order, legs in
   // route order (a bridge has one set, charged at payout), then network fees.
-  // Affiliates are in ascending account_id order. Zero fees are omitted.
+  // Affiliates are in ascending numeric account ID order. Sorting the acc_
+  // or decimal strings lexicographically can give a different order. Zero
+  // fees are omitted.
   // See QuoteFee for trading and bridge rounding. QuickSwap.charged_fees
   // reports the service, broker, affiliate and referral fees as charged,
   // and Deposit.network_fee and Withdrawal.network_fee report the network fees.
@@ -406,9 +408,9 @@ enum DepositAddressState {
   // or held and never executes. Ends at address_retires_at. An address that
   // expires unfunded goes from ACTIVE straight to RETIRED.
   REFUND_MODE = 2;
-  // The address is retired. A deposit sent to it is not processed
-  // automatically; it is handled only through support-assisted recovery, and
-  // recovery is not guaranteed.
+  // A deposit recorded after the address retires is RETURN_ONLY with reason
+  // DEPOSIT_ADDRESS_RETIRED. It is returned directly to return_address when
+  // possible. See direct_return for its return status.
   RETIRED = 3;
 }
 
@@ -698,11 +700,68 @@ message DepositReturn {
 }
 
 // ExecutionProgress is the trading progress of a QuickSwap.
+//
+// Source reconciliation. It applies to a terminal QuickSwap that has an
+// execution and a deposit whose disposition is ELIGIBLE, with deposits and
+// withdrawals not truncated. At most one deposit is ever ELIGIBLE: the
+// consuming deposit, which funded input_amount. Its RETURN withdrawals are
+// those whose deposit_index is that deposit's index in the same response;
+// there is at most one. Except for a return that had to be sent again (see
+// below), every source base unit of input_amount is then accounted for as
+//
+//   input_amount = executed_input
+//                  + for each RETURN withdrawal of the consuming deposit:
+//                    amount + network_fee when it is FINALIZED, or
+//                    unsent_amount when it is NOT_SENT
+//                  + rounding
+//
+// Rounding is at least zero and at most one source base unit per trading
+// leg (one on a direct route, two through an intermediate asset). Orders
+// trade whole order steps at tick prices, so the source amount traded can
+// include a fraction of a base unit. executed_input rounds that down, and
+// the rest of the base unit, which no withdrawal can carry, is kept by
+// Polyester with its fees. A FINALIZED withdrawal adds no rounding: its
+// network_fee is a whole number of base units, so its amount plus
+// network_fee is exactly what was withdrawn. Rounding is never owed to the
+// user and is never returned.
+//
+// A terminal QuickSwap owes nothing of input_amount: each of its RETURN
+// withdrawals of the consuming deposit is FINALIZED or NOT_SENT. While one
+// is QUEUED, SUBMITTED or FAILED, its funds are still owed and the QuickSwap
+// is not terminal, so a difference on a terminal QuickSwap is never an
+// outstanding return. If a FINALIZED RETURN counted shows no amount, read
+// what it delivered from its flow (flow_id).
+//
+// Not covered: if a return had to be sent again after the bridge rejected an
+// earlier attempt, the network fee kept for the rejected attempt is not
+// shown and is not part of this rule; that receipt may not reconcile. The
+// RETURN listed is the later attempt alone, FINALIZED, or NOT_SENT when what
+// was left to return was below the withdrawal minimum. A terminal QuickSwap
+// does not show that its return was sent again, and the difference does not
+// show it either: a kept fee can be larger than the rounding bound or fit
+// within it. So a difference within the bound is consistent with rounding,
+// and a larger one is not rounding.
+//
+// A RETURN withdrawal whose deposit_index names another deposit returns that
+// deposit on its own, for example a deposit that confirmed after another
+// deposit consumed the QuickSwap. Its funds were never part of input_amount,
+// so it is left out. It pays that deposit's own credit, rounded down to the
+// token's smallest unit, and its state is its own: it can still be in
+// progress on a terminal QuickSwap.
+//
+// The reconciliation does not apply without an ELIGIBLE deposit or without
+// execution, because nothing was traded. A deposit that was not accepted is
+// RETURN_ONLY: the RETURN withdrawal that names it returns it, or it is
+// returned directly (direct_return). Execution is then absent, or for a TWAP
+// that was refused present with executed_input zero. A bridge trades nothing
+// and has no execution: its DESTINATION withdrawal pays the credited deposit
+// less its fees.
 message ExecutionProgress {
   // Credited amount committed to execution, in source token units.
   TokenAmount input_amount = 1;
-  // Source amount traded so far, in source token units. On a two-leg route
-  // this counts the first leg. Zero for a bridge, which trades nothing.
+  // Source amount traded so far, in source token units, rounded down to the
+  // token's smallest unit. On a two-leg route this counts the first leg. Zero
+  // for a bridge, which trades nothing.
   TokenAmount executed_input = 2;
   // Destination amount acquired so far after service, broker and affiliate
   // fees and before withdrawal network fees, in destination token units. Zero for a
@@ -919,16 +978,18 @@ message Withdrawal {
   // Recipient destination tag or memo; empty when the network uses none,
   // and on a COMPLIANCE_TRANSFER.
   string memo = 6;
-  // Amount delivered to address after the network fee, in zipped_asset_id's
-  // token units; set once FINALIZED. Like tx_hash, it is the amount recorded
-  // for this withdrawal and can be corrected for up to 24 hours after the
+  // Amount delivered to address after the network fee (network_fee), in
+  // zipped_asset_id's token units, rounded down to the token's smallest
+  // unit; set once FINALIZED. Like tx_hash, it is the amount recorded for
+  // this withdrawal and can be corrected for up to 24 hours after the
   // QuickSwap ends (terminal_at). Unset on the RETURN of a deposit returned
   // because its risk screen failed (SOURCE_SCREENING_FAILED): that return is
   // sent from the deposit address and reports no delivered amount. Unset on
   // a COMPLIANCE_TRANSFER too.
   TokenAmount amount = 7;
-  // Actual network fee withheld from this withdrawal, in the same units; set
-  // once FINALIZED. Can be corrected for up to 24 hours after the QuickSwap
+  // Actual network fee withheld from this withdrawal, in the same units,
+  // rounded down like amount; set once FINALIZED, and unset or zero when
+  // none was withheld. Can be corrected for up to 24 hours after the QuickSwap
   // ends, like amount. Unset on the RETURN of a deposit returned because its
   // risk screen failed, and on a COMPLIANCE_TRANSFER, like amount.
   TokenAmount network_fee = 8;
@@ -1145,7 +1206,7 @@ message QuickSwap {
   RequestedFees fees = 29;
   // Service, broker, affiliate and referral fees charged so far, as
   // settled: one entry per fee kind, credited account and asset, SERVICE
-  // first, then BROKER, then AFFILIATE and REFERRAL by account_id, each
+  // first, then BROKER, then AFFILIATE and REFERRAL by ascending numeric account ID, each
   // kind and account by asset_id. Grows while the QuickSwap executes or
   // pays out a bridge. Each is the rate applied to the actual execution, so
   // it can differ from the quote's fee lines. The SERVICE entries are
@@ -1153,20 +1214,28 @@ message QuickSwap {
   // earnings are its BROKER and AFFILIATE entries.
   repeated ChargedFee charged_fees = 30;
   // USD value of the credited deposit taken into execution
-  // (execution.input_amount), at the source asset's USD price when it was
-  // taken in, in base units of 18 decimals, rounded down. Set once, within
-  // minutes of that moment, and never repriced. Unset until then, and for
-  // good when no current price valued it in time or the QuickSwap predates
-  // USD values; never zero for unknown.
+  // (execution.input_amount): after the deposit network fee, so the
+  // deposit's Deposit.amount less its Deposit.network_fee, rounded down to
+  // the token's smallest unit. At the source
+  // asset's USD price when it was taken in, in base units of 18 decimals,
+  // rounded down. Set once, within minutes of that moment, and never
+  // repriced. Unset until then, and for good when no current price valued
+  // it in time or the QuickSwap predates USD values; never zero for unknown.
   // Setting it increments version.
   TokenAmount deposited_value_usd = 31;
-  // USD value of what the destination is paid (the DESTINATION withdrawal's
-  // amount: after service, broker and affiliate fees, before its network
-  // fee), at the destination asset's USD price when that payout was
-  // requested, in base units of 18 decimals, rounded down. Set only once
-  // that withdrawal is FINALIZED; unset for good when no current price
-  // valued the payout within minutes of its request or the QuickSwap
-  // predates USD values; never zero for unknown.
+  // USD value of the destination payout before its withdrawal network fee,
+  // after service, broker and affiliate fees, at the payout amount when the
+  // value was recorded: usually the DESTINATION withdrawal's
+  // Withdrawal.amount plus its Withdrawal.network_fee, up to rounding to the
+  // token's smallest unit. A payout that did not pay and was sent again for
+  // another amount after the value was recorded keeps the value of the
+  // earlier amount: it is never repriced. For a completed QuickSwap,
+  // ExplorerQuickSwap.destination_valued_amount states the amount. At the
+  // destination asset's USD price when that payout was requested, in base
+  // units of 18 decimals, rounded down. Set only once that withdrawal is
+  // FINALIZED; unset for good when no current price valued the payout
+  // within minutes of its request or the QuickSwap predates USD values;
+  // never zero for unknown.
   TokenAmount delivered_value_usd = 32;
 }
 
@@ -1176,7 +1245,7 @@ message RequestedFees {
   // Broker fee in basis points of what each leg receives, credited to the
   // broker's default vault.
   uint32 broker_bps = 1;
-  // Affiliate fees, in ascending account_id order.
+  // Affiliate fees, in ascending numeric account ID order.
   repeated AffiliateShare affiliates = 2;
 }
 
@@ -1266,9 +1335,10 @@ message QuoteQuickSwapResponse {
 message AffiliateShare {
   // Public sub-account ID of an active affiliate vault of the broker
   // (QuickSwapBrokerService.CreateAffiliateVault). Create the vault first: an
-  // unknown, disabled or other broker's vault, or the default vault, fails
-  // with AFFILIATE_VAULT_UNKNOWN; an ID that is not a public sub-account ID
-  // fails with FEES_INVALID.
+  // unknown or other broker's vault, enabled or disabled, or the default
+  // vault, fails with AFFILIATE_VAULT_UNKNOWN; a disabled affiliate vault of
+  // the broker fails with AFFILIATE_VAULT_DISABLED; an ID that is not a
+  // public sub-account ID fails with FEES_INVALID.
   fixed64 account_id = 1 [
     (polyester.api.id_kind) = ID_KIND_ACCOUNT,
     (buf.validate.field).fixed64.gt = 0
@@ -1477,10 +1547,11 @@ enum ErrorCode {
   // slot; when the response carries a Retry-After header, retry after that
   // many seconds.
   BROKER_LIMIT = 19;
-  // An affiliate names a vault that is not an active affiliate vault of the
-  // broker: unknown, not yet created, disabled, another broker's, or the
-  // default vault. Nothing is bound to the key; create or enable the vault
-  // and repeat the request.
+  // An affiliate names a vault that is not an affiliate vault of the broker:
+  // unknown, not yet created, another broker's (enabled or disabled), or the
+  // default vault. Nothing is bound to the key; correct the affiliate's
+  // account_id, or create the vault, and repeat the request. When affiliates
+  // also name a disabled vault of the broker, this code takes precedence.
   AFFILIATE_VAULT_UNKNOWN = 20;
   // No broker with this name has the caller as its key or member.
   BROKER_NOT_FOUND = 21;
@@ -1605,6 +1676,11 @@ enum ErrorCode {
   // other details, or as a referral partner. An account has one
   // application.
   PARTNER_APPLICATION_EXISTS = 58;
+  // An affiliate names an affiliate vault of the broker that is disabled
+  // (QuickSwapBrokerService.SetVaultStatus). Only the broker that owns the
+  // vault receives this code. Nothing is bound to the key; enable the vault,
+  // or remove the affiliate, and repeat the request.
+  AFFILIATE_VAULT_DISABLED = 59;
 }
 
 // ErrorDetail is attached to QuickSwap errors. ConnectRPC clients receive it
@@ -1671,8 +1747,9 @@ service QuickSwapService {
   //   DECIMALS_MISMATCH, SOURCE_WALLET_INVALID, FEES_INVALID,
   //   REFERRAL_CODE_INVALID or REFERRAL_NOT_SUPPORTED.
   // - FAILED_PRECONDITION: ROUTE_UNSUPPORTED, ROUTE_SUSPENDED,
-  //   PROTECTION_UNACHIEVABLE, AFFILIATE_VAULT_UNKNOWN, REFERRAL_CODE_UNKNOWN
-  //   or REFERRAL_PARTNER_INACTIVE.
+  //   PROTECTION_UNACHIEVABLE, AFFILIATE_VAULT_UNKNOWN,
+  //   AFFILIATE_VAULT_DISABLED, REFERRAL_CODE_UNKNOWN or
+  //   REFERRAL_PARTNER_INACTIVE.
   // - UNAVAILABLE: QUOTE_UNAVAILABLE; retry later.
   // - PERMISSION_DENIED: BROKER_DISABLED, or SOURCE_WALLET_REJECTED when the
   //   source_wallet failed risk screening; nothing is bound.
@@ -1680,6 +1757,7 @@ service QuickSwapService {
   // - UNAUTHENTICATED: missing or invalid broker API key.
   rpc QuoteQuickSwap(QuoteQuickSwapRequest) returns (QuoteQuickSwapResponse) {
     option (polyester.api.authentication_methods) = BROKER_API_KEY;
+    option (polyester.api.error_codes) = "AFFILIATE_VAULT_DISABLED";
     option (polyester.api.error_codes) = "AFFILIATE_VAULT_UNKNOWN";
     option (polyester.api.error_codes) = "AMOUNT_OUT_OF_RANGE";
     option (polyester.api.error_codes) = "BROKER_DISABLED";
@@ -1725,8 +1803,9 @@ service QuickSwapService {
   //   REFERRAL_CODE_INVALID or REFERRAL_NOT_SUPPORTED.
   // - FAILED_PRECONDITION: ROUTE_UNSUPPORTED, ROUTE_SUSPENDED,
   //   PROTECTION_UNACHIEVABLE, REFUND_ADDRESS_REQUIRED,
-  //   AFFILIATE_VAULT_UNKNOWN, REFERRAL_CODE_UNKNOWN or
-  //   REFERRAL_PARTNER_INACTIVE; nothing is bound to the key.
+  //   AFFILIATE_VAULT_UNKNOWN, AFFILIATE_VAULT_DISABLED,
+  //   REFERRAL_CODE_UNKNOWN or REFERRAL_PARTNER_INACTIVE; nothing is bound to
+  //   the key.
   // - ALREADY_EXISTS: IDEMPOTENCY_CONFLICT; the original QuickSwap stands.
   // - UNAVAILABLE: ADDRESS_UNAVAILABLE; the QuickSwap is kept and gets its
   //   address automatically; follow it with GetQuickSwap or the same request.
@@ -1745,6 +1824,7 @@ service QuickSwapService {
     option (polyester.api.authentication_methods) = BROKER_API_KEY;
     option (polyester.api.error_codes) = "ADDRESS_CONFLICT";
     option (polyester.api.error_codes) = "ADDRESS_UNAVAILABLE";
+    option (polyester.api.error_codes) = "AFFILIATE_VAULT_DISABLED";
     option (polyester.api.error_codes) = "AFFILIATE_VAULT_UNKNOWN";
     option (polyester.api.error_codes) = "AMOUNT_OUT_OF_RANGE";
     option (polyester.api.error_codes) = "BROKER_DISABLED";

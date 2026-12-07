@@ -184,10 +184,22 @@ enum ErrorCode {
   // quote asset than its settings spend, fees included: the total spend
   // setting's value, or without one the largest per-order spend setting's
   // value, plus the most an order's fee can hold on the bot's markets,
-  // rounded up. A list without the quote asset holds none of it.
-  // required_funding gives the least amount, and field_path names the
-  // funding or starting balance at fault.
+  // rounded up. A list without the quote asset holds none of it. For
+  // AddBotFunds raising a bot's total budget, the funds added hold less of
+  // the quote asset than the raise, fees included. required_funding gives
+  // the least amount, and field_path names the funding or starting balance
+  // at fault.
   FUNDING_BELOW_SPEND = 47;
+  // Another funding change of the bot isn't finished: its funds aren't
+  // confirmed or refused yet, or the bot hasn't yet received a balance
+  // update covering them (its delivery is pending). Read it with
+  // GetBotFundingChange, and add
+  // funds again once it is.
+  FUNDING_CHANGE_IN_PROGRESS = 48;
+  // The bot can't take added funds: it was deployed before funds could be
+  // added to a running bot, or it can no longer take them. Stop it, return
+  // its funds and deploy it again.
+  BOT_FUNDING_CLOSED = 49;
 }
 
 // BotCapDetail explains BOT_CAP_REACHED.
@@ -472,6 +484,11 @@ message StrategyTemplate {
   // events it handles: the card a version saved from the template unchanged
   // shows.
   MoneyCard money_card = 7;
+  // ID of the version the template is. CreateStrategy from the template
+  // records it as the new strategy's revision 1, and a later save of the same
+  // manifest and code for the same runtime version, at whatever revision,
+  // has the same ID. Code that differs only in line endings keeps the ID.
+  string version_id = 8;
 }
 
 // ListStrategyTemplatesRequest lists the bot templates.
@@ -598,18 +615,30 @@ message RunScenariosRequest {
 message ScenarioResult {
   // The example's name, from the manifest.
   string name = 1;
-  // True when the handler ran without an error, made exactly the expected
-  // orders and cancels, in order, and watches every expected level.
+  // True when every call ran without an error and the host accepted it, the
+  // orders and cancels the bot's admission records are exactly the expected
+  // ones, in order, and the bot watches every expected level. An order
+  // admission refuses never matches an expected order.
   bool passed = 2;
   // The orders the example expects, as the manifest writes them.
   repeated google.protobuf.Struct expected = 3;
-  // The orders the code made, in the same shape.
+  // What the bot's admission records of the code's orders, triggers and
+  // cancels, in the expected entries' shape, as a deployed bot's would be: an
+  // order sized and priced as it goes out (rounded to the market's
+  // increments), a trigger or OCO as its create asked. A refused one is
+  // {"refused": <what was refused>, "code": its refusal code}, such as
+  // MAX_OPEN_ORDERS, where what was refused is {"buy" or "sell": market} for
+  // an order, {"modify": market} for a change to an order or a trigger, and
+  // the trigger's or OCO's own entry ({"trigger": market, ...} or {"oco":
+  // market, ...}) for a trigger or an OCO. A cancel of an order that can't be
+  // open does nothing and shows nothing.
   repeated google.protobuf.Struct actual = 4;
   // The code's log lines, oldest first: at most 50.
   repeated string logs = 5;
-  // Why the example failed: the handler's error, or that a call took longer
-  // than allowed or the runtime failed on this run, which running the
-  // examples again retries. Empty otherwise.
+  // Why the example failed: the handler's error, the host's reason for
+  // refusing a call's whole decision, or that a call took longer than
+  // allowed or the runtime failed on this run, which running the examples
+  // again retries. Empty otherwise.
   string error = 6;
 }
 
@@ -996,9 +1025,10 @@ message ScenarioSummary {
     OUTCOME_UNSPECIFIED = 0;
     // The examples were never run.
     NOT_RUN = 1;
-    // The code made exactly the expected orders.
+    // What the bot's admission records of the code's orders is exactly the
+    // expected orders.
     PASSED = 2;
-    // The code made other orders, or failed.
+    // Admission recorded other orders, or refused one, or the code failed.
     FAILED = 3;
   }
 
@@ -1503,6 +1533,13 @@ message BotFunding {
   // What moved into the bot's subaccount when it was deployed, one entry
   // per asset.
   repeated Money initial_funding = 3;
+  // What moved into the bot's subaccount since, with AddBotFunds: the sum of
+  // its completed funding changes, one entry per asset. The bot's
+  // investment is initial_funding plus added. Empty when no change
+  // completed. Transfers made otherwise are not counted. It is the history
+  // of confirmed credits: a later core reset of the environment clears the
+  // bot's balances and keeps added.
+  repeated Money added = 4;
 }
 
 // BotStatusCount is how many of the caller's bots are in one status.
@@ -1735,6 +1772,187 @@ message GetBotFundsReturnResponse {
   BotFundsReturn funds_return = 1;
 }
 
+// BotFundingChange is one addition of funds to a running bot, from its
+// owner's main account (AddBotFunds). One change is one transfer: a change
+// that is refused ends, and the owner adds funds again.
+message BotFundingChange {
+  // Status is where the change's funds stand.
+  enum Status {
+    // Status was not specified.
+    STATUS_UNSPECIFIED = 0;
+    // The funds may be moving. Nothing for the caller to do: the change
+    // settles by itself, and a read shows it.
+    FUNDING_CHANGE_PROCESSING = 1;
+    // The credit to the bot's subaccount was confirmed, in the environment
+    // current then. A later core reset of the environment clears the
+    // credited balance, as it clears every balance; the change itself stays.
+    // delivery says whether the bot received a balance update covering it.
+    FUNDING_CHANGE_COMPLETED = 2;
+    // The change left no funds in the bot's subaccount, and won't; refusal
+    // says why. Nothing moved, except with ENVIRONMENT_RESET.
+    FUNDING_CHANGE_REFUSED = 3;
+  }
+  // Refusal is why a refused change left no funds in the bot's subaccount.
+  enum Refusal {
+    // Not refused.
+    REFUSAL_UNSPECIFIED = 0;
+    // The main account didn't hold the funds when the transfer was decided.
+    SOURCE_INSUFFICIENT_FUNDS = 1;
+    // The transfer was never sent. Add the funds again with a new key.
+    TRANSFER_NOT_SENT = 2;
+    // The transfer couldn't be admitted yet. Add the funds again with a new
+    // key.
+    TRANSFER_NOT_READY = 3;
+    // The environment had a core reset before the credit was confirmed. Its
+    // funds may have reached the bot's subaccount before the reset, which
+    // cleared every balance.
+    ENVIRONMENT_RESET = 4;
+    // The transfer was refused for another reason; nothing moved.
+    TRANSFER_REFUSED = 5;
+  }
+  // Delivery is whether the bot received a balance update covering a
+  // completed change's credit.
+  enum Delivery {
+    // The change isn't completed.
+    DELIVERY_UNSPECIFIED = 0;
+    // The bot hasn't yet received a balance update confirmed to cover the
+    // credit. An earlier balance update may already include it.
+    DELIVERY_PENDING = 1;
+    // The bot received a balance update covering the credit. It can act on
+    // it from its next event. Final: a later reset leaves it. It confirms
+    // the balance update only, not a total budget raise the change asked
+    // for: GetBot's settings show the budget the bot runs.
+    DELIVERED = 2;
+    // No balance update confirmed to cover the credit will come for this
+    // change: for example, the bot stopped or its environment had a core
+    // reset before one came, or the change completed before delivery was
+    // tracked. It doesn't mean the bot never saw the funds through its
+    // ordinary balance updates.
+    NOT_DELIVERED = 3;
+  }
+  // Public change ID: GetBotFundingChange reads the change by it.
+  fixed64 change_id = 1 [(polyester.api.id_kind) = ID_KIND_FUNDING_CHANGE];
+  // Public bot ID of the bot the funds were added to.
+  fixed64 bot_id = 2 [(polyester.api.id_kind) = ID_KIND_BOT];
+  // Where the change's funds stand.
+  Status status = 3;
+  // What the change adds, one entry per asset, as requested.
+  repeated Money funding = 4;
+  // Why a FUNDING_CHANGE_REFUSED change left no funds; unset otherwise.
+  Refusal refusal = 5;
+  // When the change was requested.
+  google.protobuf.Timestamp requested_at = 6;
+  // When Strategies recorded the change's outcome, completed or refused;
+  // unset while processing. A credit confirmed before a core reset can be
+  // recorded after it.
+  google.protobuf.Timestamp completed_at = 7;
+  // Whether the bot received a balance update covering a
+  // FUNDING_CHANGE_COMPLETED change's credit; DELIVERY_UNSPECIFIED
+  // otherwise. A bot's next AddBotFunds waits until this is DELIVERED or
+  // NOT_DELIVERED.
+  Delivery delivery = 8;
+  // The bot's total budget when the change was recorded, which the raise
+  // was checked against. Set whenever the request asked for a raise,
+  // whatever the change's status and delivery: it records the request, not
+  // the budget the bot runs, and stays as it is after later changes.
+  // GetBot's settings show the budget the bot runs.
+  Money total_budget_before = 9;
+  // The total budget the request asked for. Set with total_budget_before.
+  // The bot takes it with the balance update covering the credit, unless it
+  // can no longer take it, in which case it keeps the budget it had and the
+  // change is still DELIVERED. A change that ends NOT_DELIVERED, or is
+  // refused, leaves the budget as it was. GetBot's settings show the
+  // budget the bot runs.
+  Money total_budget_requested = 10;
+}
+
+// AddBotFundsRequest moves funds from the caller's main account into one of
+// their bots while it runs.
+message AddBotFundsRequest {
+  // Public bot ID. The bot must belong to the caller's main account.
+  fixed64 bot_id = 1 [(polyester.api.id_kind) = ID_KIND_BOT, (buf.validate.field).fixed64.gt = 0];
+  // What to add: 1 to 16 assets, each once, each one the bot's markets
+  // trade, each amount above zero.
+  repeated Money funding = 2 [(buf.validate.field).repeated = {
+    min_items: 1
+    max_items: 16
+  }];
+  // Client-chosen key, unique per caller, that makes the call idempotent: the
+  // same key and request answer the same change and never send a second
+  // transfer; the same key for another request is IDEMPOTENCY_CONFLICT.
+  // Required.
+  string idempotency_key = 3 [(buf.validate.field).string.pattern = "^[A-Za-z0-9._:-]{1,128}$"];
+  // The new value of the bot's total budget setting, the version's one
+  // setting whose spend is total, in its quote asset. Unset leaves it. It
+  // must be above the current value, within the setting's minimum and
+  // maximum, and a plain decimal of at most 28 digits in all, and the
+  // quote asset added must cover the raise, fees included. The bot takes
+  // it with the balance update covering the credit; GetBot's settings show
+  // the budget it runs. The change's DELIVERED confirms that balance
+  // update, not the budget.
+  Money total_budget = 4;
+  // Run every check without recording or moving anything. When the funding
+  // covers the raise, the response has required_funding and no change;
+  // when it doesn't, the call fails with FUNDING_BELOW_SPEND, and the
+  // error's ErrorDetail.required_funding gives the least amount. The
+  // idempotency key is not used.
+  bool validate_only = 5;
+}
+
+// AddBotFundsResponse is the change the call recorded or found.
+message AddBotFundsResponse {
+  // The change as it stands. Unset with validate_only.
+  BotFundingChange change = 1;
+  // The least quote asset to add for total_budget, fees included. Set only
+  // when the request raises the total budget and its funding covers the
+  // raise; funding that doesn't is FUNDING_BELOW_SPEND, whose
+  // ErrorDetail.required_funding gives the same amount.
+  Money required_funding = 2;
+}
+
+// GetBotFundingChangeRequest reads one funding change of the caller's: by its
+// change ID, or the latest of a bot's.
+message GetBotFundingChangeRequest {
+  // Exactly one of change_id and bot_id: a zero value counts as unset.
+  option (buf.validate.message).oneof = {
+    fields: [
+      "change_id",
+      "bot_id"
+    ]
+    required: true
+  };
+
+  // Public change ID, as AddBotFunds answered it.
+  fixed64 change_id = 1 [(polyester.api.id_kind) = ID_KIND_FUNDING_CHANGE];
+  // Public bot ID: reads the bot's latest change, the one requested last.
+  fixed64 bot_id = 2 [(polyester.api.id_kind) = ID_KIND_BOT];
+}
+
+// GetBotFundingChangeResponse is the change as it stands.
+message GetBotFundingChangeResponse {
+  // The change.
+  BotFundingChange change = 1;
+}
+
+// ListBotFundingChangesRequest lists one bot's funding changes.
+message ListBotFundingChangesRequest {
+  // Public bot ID. The bot must belong to the caller's main account.
+  fixed64 bot_id = 1 [(polyester.api.id_kind) = ID_KIND_BOT, (buf.validate.field).fixed64.gt = 0];
+  // Maximum number of changes to return: default 50, max 200.
+  uint32 limit = 2 [(buf.validate.field).uint32.lte = 200];
+  // Opaque, keyset-backed and exclusive cursor from a previous response's
+  // next_page_token. It is bound to the caller and the bot.
+  string page_token = 3 [(buf.validate.field).string.max_len = 256];
+}
+
+// ListBotFundingChangesResponse returns one page of a bot's funding changes.
+message ListBotFundingChangesResponse {
+  // Changes, newest requested first, then by change ID, descending.
+  repeated BotFundingChange changes = 1;
+  // Cursor for the next page. Empty when no more results exist.
+  string next_page_token = 2;
+}
+
 // GetBotResponse is a bot with its money rules, settings and recent
 // decisions. The bot's subaccount is read like any other, by its
 // subaccount_id: its balances with LedgerReadService.GetBalances, its open
@@ -1745,9 +1963,11 @@ message GetBotResponse {
   Bot bot = 1;
   // What the bot may do with money, from the version it runs.
   MoneyCard money_card = 2;
-  // Its settings, with their values, in settings-form order, each with its
-  // description, kind and asset from the version's settings form. Empty
-  // until the deploy flow records the deploy proposal the bot came from.
+  // Its settings, with the values the bot runs, in settings-form order,
+  // each with its description, kind and asset from the version's settings
+  // form: the deploy proposal's, with the total budget the bot last took
+  // from a funding change's raise. Empty until the deploy flow records the
+  // deploy proposal the bot came from.
   repeated SettingValue settings = 3;
   // Its last decisions, newest first, from the run it is on now: at most 20,
   // fewer when they are large. Empty until its run's first decision reaches
@@ -1985,6 +2205,43 @@ message Strategy {
   // was never published. Set only for a caller who may read the strategy,
   // under the same rule as bot.
   StrategyListing listing = 12;
+  // The behaviour examples' result of the current revision's version, as
+  // ExplainStrategy states it. Unset when revision is zero or the version
+  // did not validate.
+  ScenarioTally scenarios = 13;
+}
+
+// ScenarioTally is the result of a version's behaviour examples, counted.
+// When a save of a version that validates commits, a run of its examples is
+// queued; it runs once, asynchronously, without counting in the scenario run
+// limit, and the state shows where it is. The result is the one RunScenarios
+// answers and ExplainStrategy lists, example by example.
+message ScenarioTally {
+  // State is whether the examples have a result.
+  enum State {
+    // Not set. Never returned.
+    STATE_UNSPECIFIED = 0;
+    // No result, and no run queued: the version was saved before examples
+    // ran on save, or its run couldn't complete (for example a market of the
+    // version isn't listed, or every attempt hit a time limit). RunScenarios
+    // runs them and says why a run fails.
+    NOT_RUN = 1;
+    // A run is queued or in progress. It becomes DONE, or NOT_RUN when it
+    // can't complete.
+    RUNNING = 2;
+    // The examples ran; passed and failed count their results.
+    DONE = 3;
+  }
+
+  // Whether the examples have a result.
+  State state = 1;
+  // The version's behaviour examples: passed plus failed when state is
+  // DONE, otherwise the number the version defines.
+  uint32 total = 2;
+  // Examples that passed. Zero unless state is DONE.
+  uint32 passed = 3;
+  // Examples that failed. Zero unless state is DONE.
+  uint32 failed = 4;
 }
 
 // StrategyListing is a strategy's community listing, as its author's
@@ -2088,6 +2345,9 @@ message StrategyRevision {
   google.protobuf.Timestamp saved_at = 4;
   // How the caller that saved it signed in.
   SavedBy saved_by = 5;
+  // The behaviour examples' result of the version saved, as ExplainStrategy
+  // states it. Unset when the version did not validate.
+  ScenarioTally scenarios = 6;
 }
 
 // CreateStrategyRequest creates one strategy of the caller.
@@ -2801,6 +3061,1045 @@ message GetCommunityStrategyResponse {
   CommunityStrategy strategy = 1;
 }
 
+// GetStrategyFilmRequest reads the explanation film of one of the caller's
+// versions.
+message GetStrategyFilmRequest {
+  // The version.
+  string version_id = 1 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 128
+  }];
+  // Values for the version's settings form, at most 64, each setting once,
+  // checked as ExplainStrategy checks them. Settings left out take their
+  // default value, so an empty list asks the default settings' film.
+  repeated SettingValue settings = 2 [(buf.validate.field).repeated.max_items = 64];
+}
+
+// GetStrategyFilmResponse is the film, or why there is none.
+message GetStrategyFilmResponse {
+  // The film, or why there is none.
+  StrategyFilm film = 1;
+}
+
+// GetStrategyTemplateFilmRequest reads the explanation film of a bot
+// template.
+message GetStrategyTemplateFilmRequest {
+  // The template, from ListStrategyTemplates.
+  string template_id = 1 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 64
+  }];
+}
+
+// GetStrategyTemplateFilmResponse is the film, or why there is none.
+message GetStrategyTemplateFilmResponse {
+  // The template's film, or why there is none.
+  StrategyFilm film = 1;
+}
+
+// GetCommunityStrategyFilmRequest reads the explanation film of a public
+// community listing.
+message GetCommunityStrategyFilmRequest {
+  // Public listing ID.
+  fixed64 listing_id = 1 [(polyester.api.id_kind) = ID_KIND_LISTING, (buf.validate.field).fixed64.gt = 0];
+}
+
+// GetCommunityStrategyFilmResponse is the film, or why there is none.
+message GetCommunityStrategyFilmResponse {
+  // The listing's film, or why there is none.
+  StrategyFilm film = 1;
+}
+
+// StrategyFilm is a strategy version's explanation film: a short narrated
+// film of how the bot behaves, or why there is none. A film is an
+// illustration on simulated prices, never market history: every figure in
+// it comes from one simulated run of the bot, and its captions are checked
+// against that run. It claims nothing about how the strategy performs.
+// Reading a film never starts making one.
+message StrategyFilm {
+  // Status is whether the film can be played.
+  enum Status {
+    // Not set. Never returned.
+    STATUS_UNSPECIFIED = 0;
+    // The film is ready: data, scenes and every scene's voice are set.
+    READY = 1;
+    // The film is being made, or waits for its voice. Read again later.
+    PREPARING = 2;
+    // There is no film; absent_reason says why.
+    ABSENT = 3;
+  }
+
+  // AbsentReason is why a version has no film.
+  enum AbsentReason {
+    // Not set: the status isn't ABSENT.
+    ABSENT_REASON_UNSPECIFIED = 0;
+    // No film has been started for this version yet. For one of the
+    // caller's versions, one starts after its first backtest, deploy
+    // proposal or publication.
+    NOT_STARTED = 1;
+    // The version's behaviour examples haven't all passed. A new run where
+    // they pass makes it eligible again.
+    VERSION_NOT_READY = 2;
+    // A setting of the version has no default. A film needs every setting
+    // to have one; a new version that gives the defaults changes this.
+    SETTINGS_INCOMPLETE = 3;
+    // The bot reads data a simulated run can't give.
+    CANNOT_BE_SIMULATED = 4;
+    // Nothing the bot placed filled on any simulated price path.
+    NO_ACTION_ON_ANY_PATH = 5;
+    // The film couldn't be confirmed against the bot's own behaviour.
+    FILM_CHECK_FAILED = 6;
+    // The bot trades more markets, needs more history, or does more than a
+    // film can show.
+    TOO_LARGE = 7;
+    // Making the film took longer than allowed.
+    TIMED_OUT = 8;
+    // No script of the film passed the checks of its captions and length.
+    CHECKS_NOT_PASSED = 9;
+    // Its voice-over couldn't be recorded.
+    NARRATION_FAILED = 10;
+    // The account made its films for today; the version's next backtest,
+    // deploy proposal or publication after the reset starts one. Never
+    // returned for a template or a listing.
+    DAILY_LIMIT = 11;
+  }
+
+  // Whether the film can be played. Always set.
+  Status status = 1;
+  // Why there is no film. Set exactly when status is ABSENT.
+  AbsentReason absent_reason = 2;
+  // The version the film is for. Always set. A film never applies to
+  // another version.
+  string version_id = 3;
+  // The settings the film runs with: every setting of the version's form,
+  // in form order, at the asked value or its default, each decimal in
+  // canonical form, name and value only. Empty when a setting has neither,
+  // or when the settings aren't known yet.
+  repeated SettingValue effective_settings = 4;
+  // READY only: true when the settings asked for have no film of their own
+  // and this is the default settings' film.
+  bool default_settings_film = 5;
+  // READY only: the film's identity, the SHA-256 of its content in
+  // lowercase hex. Equal IDs are equal films, whatever the request; any
+  // change of data, scenes, timing or voice gives another ID. A player that
+  // reads a film again for fresh voice addresses starts over when it
+  // changed.
+  string film_id = 6;
+  // READY only: what a player must understand to draw the film. It goes up
+  // when a scene kind, a field's meaning or a fixed list grows. A player
+  // that doesn't know the number shows no film.
+  uint32 format = 7;
+  // READY only: what the film draws, from the run.
+  FilmData data = 8;
+  // READY only: the scenes, in play order.
+  repeated FilmScene scenes = 9;
+}
+
+// FilmScene is one scene of a film: what it shows, and the sentence the
+// narrator says over it.
+message FilmScene {
+  // Icon is a scene's icon, from a fixed list.
+  enum Icon {
+    // No icon.
+    ICON_UNSPECIFIED = 0;
+    BOT = 1;
+    WATCH = 2;
+    DIP = 3;
+    RISE = 4;
+    FALL = 5;
+    BUY = 6;
+    SELL = 7;
+    SWITCH = 8;
+    ZONE = 9;
+    CLOCK = 10;
+    FAST = 11;
+    WARNING = 12;
+    SHIELD = 13;
+    LOOP = 14;
+    CROWN = 15;
+    CASH = 16;
+    BOLT = 17;
+    FLAG = 18;
+  }
+
+  // The sentence shown and said, words separated by single spaces, no
+  // leading or trailing space, no digits: 1 to 12 words, except a primer's,
+  // which is the primer's own sentence and may be longer. Always set.
+  string caption = 1;
+  // One word of the caption on which the scene's moment lands, matched
+  // case-insensitively with punctuation stripped from both ends, the first
+  // match winning. Empty for none.
+  string cue = 2;
+  // The scene's icon. ICON_UNSPECIFIED for none.
+  Icon icon = 3;
+  // A primer's chapter line, for example "Stop loss". Empty for every
+  // other kind.
+  string title = 4;
+  // How long the scene plays, in milliseconds. Always set. A close-up's is
+  // at least 1,200 ms + its close-up's end_ms − start_ms + 2,600 ms, so its
+  // tape plays at real speed.
+  uint32 duration_ms = 5;
+  // The caption, spoken. Always set on a READY film.
+  FilmVoice voice = 6;
+  // What the scene shows. Exactly one is set.
+  oneof kind {
+    // Opens the film: what the bot does, in pictures.
+    FilmHookScene hook = 10;
+    // What the bot watches.
+    FilmWatchScene watch = 11;
+    // A rule the run follows: a side of a level.
+    FilmRuleScene rule = 12;
+    // One moment the bot acted, up close.
+    FilmTradeMomentScene trade_moment = 13;
+    // The run sped through.
+    FilmFastForwardScene fast_forward = 14;
+    // A stretch of the run: a fall, a rise or a wait.
+    FilmStretchScene stretch = 15;
+    // A term explained, the same in every film.
+    FilmPrimerScene primer = 16;
+    // A moment of a fast bot at real speed.
+    FilmCloseUpScene close_up = 17;
+    // A fast bot's decision and the readings behind it.
+    FilmDecisionScene decision = 18;
+    // Closes the film: what to remember.
+    FilmRecapScene recap = 19;
+  }
+}
+
+// FilmPane is the part of the chart a scene shows.
+enum FilmPane {
+  // The scene's default.
+  PANE_UNSPECIFIED = 0;
+  // The price chart.
+  CHART = 1;
+  // What the bot watches beside the price.
+  WATCH = 2;
+  // A measure the bot reads, on its own chart.
+  MEASURE = 3;
+  // The balance.
+  BALANCE = 4;
+}
+
+// FilmHookScene opens a film with what the bot does, in 1 to 5 pictures.
+message FilmHookScene {
+  // In order, 1 to 5.
+  repeated FilmHookPicture pictures = 1;
+}
+
+// FilmHookPicture is an icon or a coin with a short label.
+message FilmHookPicture {
+  // Exactly one is set.
+  oneof picture {
+    // An icon.
+    FilmScene.Icon icon = 1;
+    // A coin, by its asset, one of FilmData.coins.
+    string coin = 2;
+  }
+  // At most 3 words, no digits. A coin's label is its name.
+  string label = 3;
+}
+
+// FilmWatchScene shows what the bot watches.
+message FilmWatchScene {
+  // The part of the chart shown.
+  FilmPane pane = 1;
+  // The lines shown, by FilmLine.id.
+  repeated string series_ids = 2;
+  // The levels shown, by FilmLevel.id.
+  repeated string level_ids = 3;
+  // True to shade the chart's usual range: the band between an indicator's
+  // upper and lower lines. Set only on a chart that has one.
+  bool range = 4;
+  // A step the camera stays near, by FilmStep.id; empty for none.
+  string near_step_id = 5;
+  // True to frame the scene tightly.
+  bool tight = 6;
+}
+
+// FilmRuleScene shows a rule the run follows: a side of a level.
+message FilmRuleScene {
+  // Side is a side of a level.
+  enum Side {
+    // Not set. Never returned.
+    SIDE_UNSPECIFIED = 0;
+    ABOVE = 1;
+    BELOW = 2;
+  }
+  // Tone is what the side means for the bot.
+  enum Tone {
+    // Neither, or not set.
+    TONE_UNSPECIFIED = 0;
+    BUY = 1;
+    SELL = 2;
+    NEUTRAL = 3;
+  }
+  // The part of the chart shown.
+  FilmPane pane = 1;
+  // The level, by FilmLevel.id.
+  string level_id = 2;
+  // The side of the level the rule is about.
+  Side side = 3;
+  // What that side means for the bot.
+  Tone tone = 4;
+  // True when the rule applies while a position is held.
+  bool held = 5;
+}
+
+// FilmTradeMomentScene shows one moment the bot acted.
+message FilmTradeMomentScene {
+  // Does is what the step did, which the scene names.
+  enum Does {
+    // Not named.
+    DOES_UNSPECIFIED = 0;
+    BUY = 1;
+    SELL = 2;
+    STOP_LOSS = 3;
+    TAKE_PROFIT = 4;
+  }
+  // The part of the chart shown.
+  FilmPane pane = 1;
+  // The step, by FilmStep.id.
+  string step_id = 2;
+  // An earlier step shown first, by FilmStep.id; empty for none.
+  string lead_step_id = 3;
+  // True to frame the scene tightly.
+  bool tight = 4;
+  // What the step did; set, it always matches the step.
+  Does does = 5;
+}
+
+// FilmFastForwardScene speeds through the run.
+message FilmFastForwardScene {
+  // The part of the chart shown.
+  FilmPane pane = 1;
+}
+
+// FilmStretchScene shows a stretch of the run.
+message FilmStretchScene {
+  // Figure is the figure the scene shows.
+  enum Figure {
+    // Not set: read as CHANGE.
+    FIGURE_UNSPECIFIED = 0;
+    // How much the stretch changed: the balance's change, or the price's
+    // fall for held-fall.
+    CHANGE = 1;
+    // How long it lasted.
+    LENGTH = 2;
+  }
+  // Limit is the stop-loss state the scene states.
+  enum Limit {
+    // None.
+    LIMIT_UNSPECIFIED = 0;
+    // The bot uses a stop loss.
+    STOP_LOSS = 1;
+    // The bot uses no stop loss.
+    NO_STOP_LOSS = 2;
+  }
+  // The part of the chart shown.
+  FilmPane pane = 1;
+  // One of "biggest-fall", "best-run", "longest-wait" and "held-fall":
+  // FilmData's biggest_fall, best_run, longest_wait and biggest_held_fall.
+  string stretch_id = 2;
+  // The figure shown.
+  Figure figure = 3;
+  // The stop-loss state stated.
+  Limit limit = 4;
+}
+
+// FilmPrimerScene explains a term, the same in every film. Its caption,
+// cue and title are the primer's own.
+message FilmPrimerScene {
+  // Primer is a term a film can explain.
+  enum Primer {
+    // Not set. Never returned.
+    PRIMER_UNSPECIFIED = 0;
+    MARKET_ORDER = 1;
+    LIMIT_ORDER = 2;
+    TAKE_PROFIT = 3;
+    STOP_LOSS = 4;
+    TRAILING_STOP = 5;
+    OCO = 6;
+    AVERAGE_PRICE = 7;
+    SHORT = 8;
+    // Not returned until perpetuals are live.
+    FUNDING = 9;
+  }
+  // The term explained.
+  Primer primer = 1;
+}
+
+// FilmCloseUpScene shows a moment of a fast bot at real speed.
+message FilmCloseUpScene {
+  // The step, by FilmStep.id; its close-up is in FilmTape.close_ups.
+  string step_id = 1;
+}
+
+// FilmDecisionScene shows a fast bot's decision and the readings behind it.
+message FilmDecisionScene {
+  // The step, by FilmStep.id.
+  string step_id = 1;
+  // 0 to 3 readings.
+  repeated FilmReading readings = 2;
+}
+
+// FilmReading is one row of a decision: a reading of the bot, the limit it
+// is compared with, and whether it passed.
+message FilmReading {
+  // Bound is how the value is compared with its limit.
+  enum Bound {
+    // Not set. Never returned.
+    BOUND_UNSPECIFIED = 0;
+    // It passes at or under the limit.
+    AT_MOST = 1;
+    // It passes at or over the limit.
+    AT_LEAST = 2;
+  }
+  // Unit is how the value and limit are shown.
+  enum Unit {
+    // Not set. Never returned.
+    UNIT_UNSPECIFIED = 0;
+    // Basis points.
+    BPS = 1;
+    // Percent.
+    PERCENT = 2;
+  }
+  // At most 6 words, no digits.
+  string label = 1;
+  // The reading's key, one of FilmTape.plot_keys.
+  string value_key = 2;
+  // The limit's key, one of FilmTape.plot_keys.
+  string limit_key = 3;
+  // The key of whether it passed, one of FilmTape.plot_keys.
+  string pass_key = 4;
+  // How the value passes.
+  Bound bound = 5;
+  // How the value and limit are shown.
+  Unit unit = 6;
+}
+
+// FilmRecapScene closes a film with what to remember about how the bot
+// behaves. It weighs nothing up and states no return. It shows every risk
+// of FilmData.risks, in their order, with their words; it names none of its
+// own.
+message FilmRecapScene {}
+
+// FilmVoice is a scene's caption, spoken.
+message FilmVoice {
+  // Address of the recording, MPEG audio; its content never changes. A
+  // public film's address has no expiry, but stops working once no public
+  // film says the sentence, and caches may still serve it for up to 60
+  // seconds after that. An owner's film's address works for whoever holds
+  // it until url_expires_at, so keep it private. On either, read the film
+  // again for a new address, and start over if film_id has changed.
+  string url = 1;
+  // When an owner's film's address stops working. Unset for a public film.
+  google.protobuf.Timestamp url_expires_at = 2;
+  // When the voice starts, in milliseconds from the scene's start.
+  uint32 start_ms = 3;
+  // The recording's length, in milliseconds.
+  uint32 duration_ms = 4;
+  // One per word of the caption, in order: when each word starts, in
+  // milliseconds from the recording's start. Non-decreasing, each no later
+  // than its end.
+  repeated uint32 word_start_ms = 5;
+  // One per word: when each word ends, within duration_ms.
+  repeated uint32 word_end_ms = 6;
+}
+
+// FilmData is what a film draws, reduced from one simulated run of the bot.
+// Every price, reading and amount is the run's exact decimal; nothing is
+// rounded. Times are Unix seconds on the film's own illustrative dates,
+// never market history. Ids are roles, not instants: "buy-1" is the run's
+// first buy.
+message FilmData {
+  // StopState is whether the run shows a stop loss.
+  enum StopState {
+    // Not set. Never returned.
+    STOP_STATE_UNSPECIFIED = 0;
+    // It placed an exchange stop loss or trailing stop.
+    SEEN = 1;
+    // It placed none, and no sale of it can follow a price or its entry.
+    NONE = 2;
+    // Neither can be said: the film makes no stop-loss claim.
+    UNKNOWN = 3;
+    // No exchange stop, but the bot's own code sells under a price below its
+    // average entry, checked only when the bot is called.
+    BOT_RUN = 4;
+  }
+  // Risk is a risk the run showed, from a fixed list.
+  enum Risk {
+    // None.
+    RISK_UNSPECIFIED = 0;
+    // A held market fell 10% or more from its high while it was held.
+    FELL_WHILE_HOLDING = 1;
+    // The fees were at least half the gain before fees.
+    FEES_ATE_THE_GAIN = 2;
+    // The bot has no stop loss.
+    NO_STOP = 3;
+    // A quarter of the window or more passed with no fill.
+    LONG_WAITS = 4;
+    // At least half its stop exits sold below the average entry.
+    STOPPED_OUT_AT_A_LOSS = 5;
+  }
+
+  // The window's start, Unix seconds.
+  int64 start_ts_sec = 1;
+  // The window's end, Unix seconds.
+  int64 end_ts_sec = 2;
+  // The time axis every chart shares: the window cut into this many equal
+  // slots, 360 or 180; slot i spans start_ts_sec + i × (end_ts_sec −
+  // start_ts_sec) / slots to the next.
+  uint32 slots = 3;
+  // The traded markets, for example BTC-USDT, in the strategy's order. A
+  // mark or a held fall names its market by index here.
+  repeated string markets = 4;
+  // At most 4 charts.
+  repeated FilmChart charts = 5;
+  // At most 12 lines: price first, then the balance, then those a step's
+  // cause names, then the manifest's order.
+  repeated FilmLine lines = 6;
+  // How many lines the caps left out.
+  uint32 lines_left_out = 7;
+  // The levels the bot held in force, at most 360, every one a shown step
+  // names included.
+  repeated FilmLevel levels = 8;
+  // How many levels the cap left out.
+  uint32 levels_left_out = 9;
+  // The fills of the trades shown, in the run's order, at most 2,000, each
+  // with its step; a trade is shown with all its fills or not at all.
+  repeated FilmMark marks = 10;
+  // The fills not shown as marks, counted per slot, market and side. Empty
+  // when every fill is a mark.
+  repeated FilmMarkCount mark_counts = 11;
+  // The steps a scene can show, in the run's order: the trades shown, and
+  // the first three steps of each kind that filled nothing.
+  repeated FilmStep steps = 12;
+  // From the balance: the largest fall from a high to the low after it.
+  // Unset when it never fell.
+  FilmStretch biggest_fall = 13;
+  // The longest gap between two consecutive fills. Unset with fewer than
+  // two fills apart in time.
+  FilmStretch longest_wait = 14;
+  // From the balance: the largest rise from a low to the high after it.
+  // Unset when it never rose.
+  FilmStretch best_run = 15;
+  // Of each market while held, the largest drop of its close from its high
+  // since the holding began; the largest of them. Unset when none fell.
+  FilmHeldFall biggest_held_fall = 16;
+  // What the run came to, for the recap: no balance and no return.
+  FilmRecap recap = 17;
+  // Whether the run shows a stop loss.
+  StopState stop_state = 18;
+  // The risks the run showed, in the list's order, each with its words.
+  // NO_STOP is listed only when stop_state is NONE.
+  repeated FilmRisk risks = 19;
+  // Each traded market's base asset, in the markets' order.
+  repeated FilmCoin coins = 20;
+  // What calls the bot, for example "candles BTC-USDT 1d" or "on_order": a
+  // film of a bot that checks only at the daily close says so.
+  repeated string checks = 21;
+  // What the run's paths didn't show, each said as not shown here.
+  repeated FilmNotShown not_shown = 22;
+  // A fast bot's film only: the trades and quotes it reacted to.
+  FilmTape tape = 23;
+}
+
+// FilmChart is one chart: a market's price with what is drawn on it, a
+// measure of its own, or the balance.
+message FilmChart {
+  // "price <market>", "<indicator> <market> <timeframe> <parameters...>" or
+  // "balance".
+  string id = 1;
+  // Its lines, by FilmLine.id, in the order kept.
+  repeated string line_ids = 2;
+}
+
+// FilmLine is one line on a chart.
+message FilmLine {
+  // Kind is what a line draws.
+  enum Kind {
+    // Not set. Never returned.
+    KIND_UNSPECIFIED = 0;
+    // A market's price: its closes.
+    PRICE = 1;
+    // A declared indicator's value or one of its extras.
+    INDICATOR = 2;
+    // The account's value in the quote asset at each close.
+    BALANCE = 3;
+  }
+  // "price <market>", "balance", or the indicator's "<name> <market>
+  // <timeframe> <parameters...>", with " <extra>" for an extra.
+  string id = 1;
+  // What the line draws.
+  Kind kind = 2;
+  // Its chart, by FilmChart.id.
+  string chart_id = 3;
+  // Empty for the balance.
+  string market = 4;
+  // An indicator line's indicator, for example ema; empty otherwise.
+  string indicator = 5;
+  // An indicator's timeframe, for example 1d; empty otherwise.
+  string timeframe = 6;
+  // An indicator's parameters, in order; empty otherwise.
+  repeated string parameters = 7;
+  // An indicator's extra: upper, lower, signal or histogram; empty otherwise.
+  string extra = 8;
+  // The line on the time axis.
+  FilmDrawn drawn = 9;
+}
+
+// FilmDrawn is a line on the time axis: per slot its lowest and highest
+// value and which came first, and its exact value at each step. A drawn
+// line never contradicts a stated fall.
+message FilmDrawn {
+  // The lowest value per slot, one per slot from from_slot through the
+  // last slot with a value; empty where a slot has none. Exact decimals.
+  repeated string mins = 1;
+  // The highest value per slot, as mins.
+  repeated string maxs = 2;
+  // Per slot: true when its highest value came before its lowest.
+  repeated bool max_first = 3;
+  // A line's value at each step, one per FilmData.steps entry in order,
+  // exact: the value the step read, authoritative over the slots. Empty
+  // before the line's first value. A moving level's path has none.
+  repeated string at_steps = 4;
+  // The first slot with a value: mins[i] is slot from_slot + i.
+  uint32 from_slot = 5;
+}
+
+// FilmLevel is one price level the bot held in force, on its market's
+// price chart, or a level the bot's own code compares a reading with.
+message FilmLevel {
+  // Kind is what kind of level it is.
+  enum Kind {
+    // Not set. Never returned.
+    KIND_UNSPECIFIED = 0;
+    // A price the bot watches; reaching it calls the bot.
+    WATCH = 1;
+    // A limit order resting on the book.
+    LIMIT = 2;
+    // A stop loss, or an OCO's stop leg.
+    STOP_LOSS = 3;
+    // A take profit, or an OCO's take-profit leg.
+    TAKE_PROFIT = 4;
+    // A trailing stop: its price follows the market once active.
+    TRAILING_STOP = 5;
+    // A TWAP: a schedule, with no price.
+    TWAP = 6;
+    // A value the bot's own code compares a price or a reading with.
+    THRESHOLD = 7;
+    // A price under which the bot's own code sells, set from its average
+    // entry, checked only when the bot is called.
+    BOT_STOP = 8;
+    // A price over which the bot's own code sells, set from its average
+    // entry, checked only when the bot is called.
+    BOT_TAKE_PROFIT = 9;
+  }
+  // End is how a level ended.
+  enum End {
+    // Not set. Never returned.
+    END_UNSPECIFIED = 0;
+    // A resting limit order filled.
+    FILLED = 1;
+    // A trigger fired.
+    FIRED = 2;
+    // A TWAP completed, or an OCO ended with its other leg.
+    COMPLETED = 3;
+    // The bot cancelled it.
+    CANCELLED = 4;
+    // An order with an expiry expired.
+    EXPIRED = 5;
+    // The exchange refused it.
+    FAILED = 6;
+    // The price reached a watched level.
+    CROSSED = 7;
+    // The bot removed a watch.
+    REMOVED = 8;
+    // Still in force when the window ended.
+    WINDOW_END = 9;
+  }
+  // "<kind>-<n>": the n-th level of its kind, for example "stop-loss-1".
+  string id = 1;
+  // What kind of level it is.
+  Kind kind = 2;
+  // True for a leg of an OCO.
+  bool oco_leg = 3;
+  // Its market, for example BTC-USDT; empty for a threshold on a balance line.
+  string market = 4;
+  // The side of its order; unset for a watch or a threshold.
+  OrderSide side = 5;
+  // A watch or threshold: true when it is met from below, crossing above.
+  bool above = 6;
+  // Its chart, by FilmChart.id.
+  string chart_id = 7;
+  // The bot's reason when it placed it, quoted as the bot's words.
+  string reason = 8;
+  // When the call that placed it ran, Unix seconds.
+  int64 placed_ts_sec = 9;
+  // A fixed level's times in force at their price.
+  repeated FilmSpan spans = 10;
+  // A trailing stop's price over the slots it was in force.
+  FilmDrawn moving = 11;
+  // How it ended; WINDOW_END for one still in force.
+  End end = 12;
+  // When it ended, Unix seconds.
+  int64 end_ts_sec = 13;
+  // The line it is compared with, by FilmLine.id.
+  string line_id = 14;
+  // A threshold, bot stop or bot take-profit: the test of the bot's code it
+  // comes from, as the code writes it.
+  string condition = 15;
+}
+
+// FilmSpan is a time a level was in force at one price.
+message FilmSpan {
+  // When it started, Unix seconds.
+  int64 from_ts_sec = 1;
+  // When it stopped, Unix seconds.
+  int64 to_ts_sec = 2;
+  // Exact decimal.
+  string price = 3;
+}
+
+// FilmMark is one fill drawn on the chart.
+message FilmMark {
+  // Unix seconds.
+  int64 ts_sec = 1;
+  // Its market, by index in FilmData.markets.
+  uint32 market = 2;
+  // Whether it bought or sold.
+  OrderSide side = 3;
+  // Exact decimal, in the quote asset.
+  string price = 4;
+  // The base quantity it filled, exact decimal. Always set.
+  string qty = 5;
+  // Its step, by FilmStep.id. Always set.
+  string step_id = 6;
+}
+
+// FilmMarkCount counts one slot's fills of one market and side that aren't
+// drawn as marks.
+message FilmMarkCount {
+  // The slot, from 0.
+  uint32 slot = 1;
+  // By index in FilmData.markets.
+  uint32 market = 2;
+  // Bought or sold.
+  OrderSide side = 3;
+  // How many fills.
+  uint32 fills = 4;
+}
+
+// FilmStep is a moment a scene can show: a call of the bot, or a standing
+// order or trigger that filled between calls.
+message FilmStep {
+  // Kind is what a step did.
+  enum Kind {
+    // Not set. Never returned.
+    KIND_UNSPECIFIED = 0;
+    // A call that bought at the market.
+    BUY = 1;
+    // A call that sold at the market.
+    SELL = 2;
+    // A call that sold one market and bought another.
+    SWITCH = 3;
+    // A call that placed a resting order or a trigger.
+    PLACE = 4;
+    // A call that placed nothing and logged.
+    SKIP = 5;
+    // A resting limit order that filled.
+    LIMIT_FILL = 6;
+    // A stop loss that filled.
+    STOP_LOSS = 7;
+    // A take profit that filled.
+    TAKE_PROFIT = 8;
+    // A trailing stop that filled.
+    TRAILING_STOP = 9;
+    // A TWAP's slices.
+    TWAP = 10;
+  }
+  // "<kind>-<n>": the run's n-th step of its kind, for example "buy-1".
+  string id = 1;
+  // What the step did.
+  Kind kind = 2;
+  // A call's time; a fill step's first fill. Unix seconds.
+  int64 ts_sec = 3;
+  // A TWAP's last fill; else ts_sec.
+  int64 last_ts_sec = 4;
+  // What a call placed, in order; a fill step's own order.
+  repeated FilmStepAction actions = 5;
+  // A skip's first log line, quoted as the bot's words.
+  string log = 6;
+  // A fill step: the call step that placed it, by id, when it is shown.
+  string placed_by_step_id = 7;
+  // A fill step: its own level, by FilmLevel.id.
+  string level_id = 8;
+  // Why it happened: the crossings at a call, a fill step's own level, or
+  // the threshold a sale met. The cause a scene shows comes first.
+  repeated FilmCause causes = 9;
+}
+
+// FilmStepAction is one order or trigger a step placed.
+message FilmStepAction {
+  // Whether it buys or sells.
+  OrderSide side = 1;
+  // Its market, for example BTC-USDT.
+  string market = 2;
+  // market, limit, or the kind of trigger.
+  string what = 3;
+  // The bot's reason, quoted as the bot's words.
+  string reason = 4;
+  // The level it set, by FilmLevel.id; empty for none.
+  string level_id = 5;
+}
+
+// FilmCause is a crossing at a step, or a threshold met.
+message FilmCause {
+  // The line, by FilmLine.id.
+  string line_id = 1;
+  // What it crossed or met: a level or another line. Exactly one is set.
+  string level_id = 2;
+  // The other line, by FilmLine.id; empty when it is a level.
+  string other_line_id = 3;
+  // True when it crossed above, or met it from above.
+  bool above = 4;
+}
+
+// FilmStretch is a span of the window with the value at its two ends.
+message FilmStretch {
+  // Its start, Unix seconds.
+  int64 from_ts_sec = 1;
+  // The value at its start, exact decimal, in the quote asset.
+  string from_value = 2;
+  // Its end, Unix seconds.
+  int64 to_ts_sec = 3;
+  // The value at its end, exact decimal, in the quote asset.
+  string to_value = 4;
+}
+
+// FilmHeldFall is the biggest held fall and its market.
+message FilmHeldFall {
+  // By index in FilmData.markets.
+  uint32 market = 1;
+  // From the market's high since the holding began to the low after it, in
+  // its closes.
+  FilmStretch fall = 2;
+}
+
+// FilmRecap is what the run came to: no balance and no return.
+message FilmRecap {
+  // The orders that filled, at least in part.
+  uint32 filled_orders = 1;
+  // The closes at which a market was held: time in the market is their
+  // share of closes.
+  uint64 closes_held = 2;
+  // All closes of the window.
+  uint64 closes = 3;
+  // True when a held position was worth more than its average entry, fees
+  // included, at some close.
+  bool upside = 4;
+}
+
+// FilmRisk is one risk a run showed, with the words a film shows for it.
+message FilmRisk {
+  // The risk.
+  FilmData.Risk risk = 1;
+  // Its title, for example "Fees eat the gain". No digits.
+  string title = 2;
+  // What it means, in one sentence; a threshold is stated in words, for
+  // example "at least half". No digits.
+  string sentence = 3;
+}
+
+// FilmCoin is one traded asset.
+message FilmCoin {
+  // The base asset, for example BTC.
+  string asset = 1;
+  // Its market, for example BTC-USDT.
+  string market = 2;
+}
+
+// FilmNotShown is a part of the bot the film's run didn't reach, which the
+// film says it doesn't show.
+message FilmNotShown {
+  // The strategy's own words for it, when its flow names it in words; empty
+  // otherwise, and the film then says only that a branch isn't shown.
+  string label = 1;
+}
+
+// FilmTape is a fast bot's film: the trades and quotes it reacted to, on
+// the film's own illustrative tape. Prices count ticks of tick_size and
+// quantities lots of step_size.
+message FilmTape {
+  // The market's price increment, exact decimal.
+  string tick_size = 1;
+  // The market's quantity increment, exact decimal.
+  string step_size = 2;
+  // The price every relative tick count is added to, in ticks.
+  int64 base_ticks = 3;
+  // A quote's or trade's delay to the bot, in milliseconds.
+  uint32 feed_latency_ms = 4;
+  // An order's delay to the exchange, in milliseconds.
+  uint32 order_latency_ms = 5;
+  // A fill's delay until the bot's balance shows it, in milliseconds.
+  uint32 settlement_delay_ms = 6;
+  // How often the bot may be called, in milliseconds.
+  uint32 interval_ms = 7;
+  // The window's events.
+  FilmTapeCounts counts = 8;
+  // Packed rows, nine numbers each, per slot: slot index, lowest and highest
+  // bid, lowest and highest ask (ticks from base_ticks), smallest and largest
+  // quoted spread in ticks, bought lots and sold lots.
+  repeated sint64 tape = 9;
+  // The close-ups, at most one per shown step.
+  repeated FilmCloseUp close_ups = 10;
+  // The orders of the steps shown first.
+  repeated FilmTapeMoment moments = 11;
+  // When each level was in force, at millisecond precision.
+  repeated FilmTapeLevel levels = 12;
+  // One per FilmData.marks entry, in order: each fill's time in
+  // milliseconds from start_ms.
+  repeated uint32 mark_offset_ms = 13;
+  // One per FilmData.steps entry, in order: each step's time in
+  // milliseconds from start_ms, finer than its ts_sec.
+  repeated uint32 step_offset_ms = 14;
+  // The window's start, Unix milliseconds.
+  uint64 start_ms = 15;
+  // The window's end, Unix milliseconds.
+  uint64 end_ms = 16;
+  // The settings the run used, by name in lexical order.
+  repeated FilmTapeSetting settings = 17;
+  // How many recent trades the bot reads.
+  uint32 trades_read = 18;
+  // What the bot saw at each shown fast step.
+  repeated FilmTapeSnapshot snapshots = 19;
+  // The bot's plotted keys in lexical order; a reading names its key here.
+  repeated string plot_keys = 20;
+}
+
+// FilmTapeCounts counts the tape's events.
+message FilmTapeCounts {
+  // Quote updates.
+  uint32 quotes = 1;
+  // Trades.
+  uint32 trades = 2;
+  // Calls of the bot.
+  uint32 calls = 3;
+  // Events that replaced an earlier one before the bot was called.
+  uint32 replaced = 4;
+  // Events dropped before the bot saw them.
+  uint32 dropped = 5;
+}
+
+// FilmCloseUp is a short window around a step, at real speed.
+message FilmCloseUp {
+  // By FilmStep.id.
+  string step_id = 1;
+  // The window's start, Unix milliseconds.
+  uint64 start_ms = 2;
+  // The window's end, Unix milliseconds.
+  uint64 end_ms = 3;
+  // The window's events.
+  FilmTapeCounts counts = 4;
+  // Packed rows, six numbers each: milliseconds from start_ms, update id,
+  // bid and ask in ticks from base_ticks, bid and ask lots.
+  repeated sint64 quotes = 5;
+  // Packed rows, four numbers each: milliseconds from start_ms, trade id,
+  // price in ticks from base_ticks, lots (positive bought, negative sold).
+  repeated sint64 trades = 6;
+  // Packed rows, four numbers each: milliseconds from start_ms, the waking
+  // event's id (positive a trade, negative a quote), events replaced and
+  // events dropped since the previous call.
+  repeated sint64 calls = 7;
+  // In place of quotes and trades when a window is too busy: rows as
+  // FilmTape.tape, with 50 ms slots.
+  repeated sint64 slots = 8;
+  // One per call: the step it is, by FilmStep.id; empty for a call with no
+  // step shown.
+  repeated string call_step_ids = 9;
+  // The calls with readings, in call order.
+  repeated FilmCallReadings readings = 10;
+}
+
+// FilmCallReadings is what the bot plotted at one call.
+message FilmCallReadings {
+  // Zero-based index in FilmCloseUp.calls' rows.
+  uint32 call_index = 1;
+  // The values, in the order the bot plotted them.
+  repeated FilmTapeReading values = 2;
+}
+
+// FilmTapeReading is one plotted value.
+message FilmTapeReading {
+  // Zero-based index in FilmTape.plot_keys.
+  uint32 key_index = 1;
+  // A plain decimal: an optional minus, digits, and an optional fraction;
+  // never an exponent or blank.
+  string value = 2;
+}
+
+// FilmTapeMoment is one shown step's order on the tape.
+message FilmTapeMoment {
+  // By FilmStep.id.
+  string step_id = 1;
+  // Unix milliseconds of the decision.
+  uint64 at_ms = 2;
+  // The bot's reason, quoted as the bot's words.
+  string reason = 3;
+  // When it filled, Unix milliseconds; 0 when it didn't.
+  uint64 fill_ms = 4;
+  // The fill price, exact decimal.
+  string fill_price = 5;
+  // The filled quantity, exact decimal.
+  string fill_qty = 6;
+  // The order's limit price, exact decimal.
+  string limit_price = 7;
+  // The best opposite price when the order arrived, exact decimal.
+  string arrival_touch = 8;
+  // filled, partial or missed.
+  string outcome = 9;
+  // Its level, by FilmLevel.id; empty for none.
+  string level_id = 10;
+  // Unix milliseconds when the fill settled.
+  uint64 settled_ms = 11;
+}
+
+// FilmTapeLevel is when one level was in force on the tape.
+message FilmTapeLevel {
+  // By FilmLevel.id.
+  string level_id = 1;
+  // When it was placed, Unix milliseconds. installed_ms, fired_ms and
+  // ended_ms are 0 when that didn't happen.
+  uint64 installed_ms = 2;
+  // When it fired.
+  uint64 fired_ms = 3;
+  // When it ended.
+  uint64 ended_ms = 4;
+}
+
+// FilmTapeSetting is one setting the run used.
+message FilmTapeSetting {
+  // The setting, from the settings form.
+  string name = 1;
+  // number or quote, as the manifest declares it.
+  string kind = 2;
+  // Exact decimal.
+  string value = 3;
+}
+
+// FilmTapeSnapshot is what the bot saw when it decided a shown step.
+message FilmTapeSnapshot {
+  // By FilmStep.id.
+  string step_id = 1;
+  // Six numbers: age in milliseconds, update id, bid and ask in absolute
+  // ticks, bid and ask lots.
+  repeated sint64 quote = 2;
+  // Packed rows, oldest first, four numbers each: age in milliseconds,
+  // trade id, price in absolute ticks, lots (positive bought, negative
+  // sold).
+  repeated sint64 trades = 3;
+}
+
 // StrategiesService writes, tests and proposes the caller's trading bots and
 // reads them. Bots belong to the caller's main account, and each runs on its
 // own subaccount, created when the user deploys it. No call creates a
@@ -2877,8 +4176,10 @@ service StrategiesService {
   // CreateStrategy creates a strategy of the caller: blank, from a bot
   // template, or as a copy of one of the caller's own versions. A template
   // is checked and saved as revision 1, valid or not; a copied version is
-  // saved as revision 1 as it is. A blank strategy has no revision until its
-  // first SaveDraftVersion. An account has at most 100 strategies.
+  // saved as revision 1 as it is; a valid revision 1 has its behaviour
+  // examples run as a SaveDraftVersion's revision does. A blank strategy has
+  // no revision until its first SaveDraftVersion. An account has at most
+  // 100 strategies.
   //
   // Errors:
   // - INVALID_ARGUMENT: malformed request, or MANIFEST_TOO_LARGE for a
@@ -2910,7 +4211,10 @@ service StrategiesService {
   // revision, so two writers never overwrite each other. A save whose
   // content is the current revision's adds no revision and returns the
   // current revision, renaming the strategy if its name is new. Saving a
-  // version the strategy already keeps never checks it again.
+  // version the strategy already keeps never checks it again. When the save
+  // of a version that validates commits, a run of its behaviour examples is
+  // queued and runs asynchronously, without counting in the scenario run
+  // limit: the revision's scenarios state is RUNNING until it has a result.
   //
   // Errors:
   // - INVALID_ARGUMENT: malformed request, RUNTIME_VERSION_UNSUPPORTED or
@@ -2932,7 +4236,7 @@ service StrategiesService {
     option (polyester.api.authentication_methods) = API_KEY;
     option (gnostic.openapi.v3.operation) = {
       summary: "Save Draft Version"
-      description: "Check a bot and save it as the next revision of a strategy, valid or not. expected_revision must be the current revision. An API key needs DRAFT_STRATEGIES and must be scoped to the main account."
+      description: "Check a bot and save it as the next revision of a strategy, valid or not. expected_revision must be the current revision. Saving a version that validates queues a run of its behaviour examples, which runs asynchronously without counting toward the scenario run limit. An API key needs DRAFT_STRATEGIES and must be scoped to the main account."
       tags: "Strategies Service"
     };
   }
@@ -3159,7 +4463,10 @@ service StrategiesService {
   // quantity and minimum notional) are the exchange's when the version first
   // runs, unless an example's `observe.markets` says otherwise, and the
   // record keeps them: a version's recorded results stay the same, and a new
-  // version runs on the rules current then.
+  // version runs on the rules current then. Saving a version that validates
+  // queues a run of its examples (SaveDraftVersion). A call while a run of
+  // the version is in progress waits for its result; a call after it
+  // answers from its record without counting toward the per-minute limit.
   //
   // One exception: when a call takes longer than allowed or the runtime fails
   // on a run, its results are returned but not recorded, and the affected
@@ -3183,7 +4490,7 @@ service StrategiesService {
     option (polyester.api.authentication_methods) = API_KEY;
     option (gnostic.openapi.v3.operation) = {
       summary: "Run Scenarios"
-      description: "Run a version's behaviour examples against its code and record the results. A run where a call takes longer than allowed or the runtime fails is returned but not recorded, so running the examples again runs them again. An API key needs DRAFT_STRATEGIES and must be scoped to the main account."
+      description: "Run a version's behaviour examples against its code and record the results. Saving a version that validates queues a run of them; a call while it runs waits for its result, and a later call answers from its record. A run where a call takes longer than allowed or the runtime fails is returned but not recorded, so running the examples again runs them again. An API key needs DRAFT_STRATEGIES and must be scoped to the main account."
       tags: "Strategies Service"
     };
   }
@@ -3596,6 +4903,115 @@ service StrategiesService {
     };
   }
 
+  // AddBotFunds moves funds from the caller's main account into one of their
+  // bots while it runs or is paused. It records the change and sends its one
+  // transfer in the call, and answers the change: FUNDING_CHANGE_COMPLETED
+  // once the credit is confirmed in the bot's subaccount, else
+  // FUNDING_CHANGE_PROCESSING, which settles by itself, or
+  // FUNDING_CHANGE_REFUSED with its reason. A completed change's delivery
+  // says whether the bot received a balance update covering the credit. One
+  // change of a bot is open at a time, until its funds are final and, when
+  // it completed, its delivery too.
+  //
+  // With total_budget, the change also asks to raise the bot's total
+  // budget setting, the version's one setting whose spend is total: the
+  // quote asset added must cover the raise, fees included, which
+  // required_funding gives. The bot takes the new budget with the balance
+  // update covering the credit, or keeps the one it had if it can no
+  // longer take it. Delivery describes the balance update only: DELIVERED
+  // doesn't confirm the budget, and NOT_DELIVERED leaves it as it was.
+  // GetBot's settings show the budget the bot runs; the change's
+  // total_budget_before and total_budget_requested record the request. Its
+  // other settings don't change. validate_only runs every check, recording
+  // and moving nothing: it answers required_funding when the funding covers
+  // the raise, and fails with FUNDING_BELOW_SPEND, whose ErrorDetail
+  // carries required_funding, when it doesn't.
+  //
+  // Only the bot's owner calls it, on their own session, recently
+  // MFA-elevated (MFA_RECENT). API keys and sessions a connected app holds
+  // are refused. The funds come from the main account only.
+  //
+  // A key used before answers its change as it stands, whatever the bot's
+  // state since, and sends nothing. A refusal by the transfer is a
+  // FUNDING_CHANGE_REFUSED change, not an error.
+  //
+  // Errors:
+  // - INVALID_ARGUMENT: a malformed request; FUNDING_INVALID, with
+  //   field_path, for an asset twice, an asset the bot's markets don't trade
+  //   or funds can't move, an amount of zero, or more than 18 decimal places;
+  //   SETTINGS_INVALID at total_budget when the bot has no total budget
+  //   setting, or the value isn't in its quote asset, above its current
+  //   value, within its minimum and maximum, and a plain decimal of at most
+  //   28 digits; FUNDING_BELOW_SPEND, with required_funding, when the quote
+  //   asset added doesn't cover the raise.
+  // - ALREADY_EXISTS: IDEMPOTENCY_CONFLICT when the key names another
+  //   request.
+  // - PERMISSION_DENIED: MFA_ELEVATION_REQUIRED; or
+  //   AUTH_SESSION_KIND_NOT_ALLOWED for an API key or a session a connected
+  //   app holds on the user's behalf.
+  // - NOT_FOUND: BOT_NOT_FOUND when the caller has no such bot.
+  // - FAILED_PRECONDITION: BOT_NOT_RUNNING when the bot never started, or is
+  //   stopping or stopped; BOT_FUNDING_CLOSED when it can't take added funds;
+  //   FUNDING_CHANGE_IN_PROGRESS while another change of the bot is open, or
+  //   completed with its delivery pending;
+  //   INSUFFICIENT_FUNDS, with shortfall, when the main account's available
+  //   balance is below the amount. Nothing was recorded or moved.
+  // - UNAVAILABLE: SERVICE_UNAVAILABLE, also when the bot's total budget
+  //   changed while a raise was checked; retry with the same idempotency
+  //   key.
+  // - UNAUTHENTICATED: missing or invalid credentials.
+  rpc AddBotFunds(AddBotFundsRequest) returns (AddBotFundsResponse) {
+    option idempotency_level = IDEMPOTENT;
+    option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.mfa_requirement) = MFA_RECENT;
+    option (gnostic.openapi.v3.operation) = {
+      summary: "Add Bot Funds"
+      description: "Move funds from the owner's main account into a running or paused bot's subaccount, and optionally raise its total budget. Session only, recently MFA-elevated. The change's status says when the credit is confirmed, and its delivery whether the bot received a balance update covering it."
+      tags: "Strategies Service"
+    };
+  }
+
+  // GetBotFundingChange reads one of the caller's funding changes: by the
+  // change ID AddBotFunds answered, or, by bot ID, the bot's latest change,
+  // the one requested last.
+  //
+  // Errors:
+  // - INVALID_ARGUMENT: neither or both of change_id and bot_id are set.
+  // - NOT_FOUND: the caller has no such change, or no change of the bot.
+  // - PERMISSION_DENIED: AUTH_API_KEY_ACCESS_DENIED when the API key's policy
+  //   does not grant READ_STRATEGIES or the key is scoped to a subaccount.
+  // - UNAUTHENTICATED: missing or invalid credentials.
+  rpc GetBotFundingChange(GetBotFundingChangeRequest) returns (GetBotFundingChangeResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.authentication_methods) = API_KEY;
+    option (gnostic.openapi.v3.operation) = {
+      summary: "Get Bot Funding Change"
+      description: "Read one addition of funds to a bot, by its change ID, or the bot's latest by its bot ID. An API key needs READ_STRATEGIES and must be scoped to the main account."
+      tags: "Strategies Service"
+    };
+  }
+
+  // ListBotFundingChanges lists one of the caller's bots' funding changes,
+  // newest requested first.
+  //
+  // Errors:
+  // - INVALID_ARGUMENT: a malformed request or page token.
+  // - NOT_FOUND: BOT_NOT_FOUND when the caller has no such bot.
+  // - PERMISSION_DENIED: AUTH_API_KEY_ACCESS_DENIED when the API key's policy
+  //   does not grant READ_STRATEGIES or the key is scoped to a subaccount.
+  // - UNAUTHENTICATED: missing or invalid credentials.
+  rpc ListBotFundingChanges(ListBotFundingChangesRequest) returns (ListBotFundingChangesResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.authentication_methods) = API_KEY;
+    option (gnostic.openapi.v3.operation) = {
+      summary: "List Bot Funding Changes"
+      description: "List the additions of funds to one bot, newest first. An API key needs READ_STRATEGIES and must be scoped to the main account."
+      tags: "Strategies Service"
+    };
+  }
+
   // StopBot stops a bot: it makes no new decisions. KEEP_ORDERS hands its
   // open orders, protective stop-losses included, to its subaccount: they
   // stay in the book as the subaccount's own orders, which the bot no longer
@@ -3812,8 +5228,9 @@ service StrategiesService {
   // ForkStrategy copies a public community listing's published version into
   // a new strategy of the caller, as its revision 1, and records the
   // listing as its origin. The copy is the caller's own: its behaviour
-  // examples and backtests are the caller's to run, and nothing the
-  // listing's author does later changes it. Forking one's own listing makes
+  // examples run for the caller as a SaveDraftVersion's revision's do, its
+  // backtests are the caller's to run, and nothing the listing's author
+  // does later changes it. Forking one's own listing makes
   // a copy as a duplicate does, and isn't counted as a fork. An account has
   // at most 100 strategies.
   //
@@ -3855,6 +5272,75 @@ service StrategiesService {
     option (gnostic.openapi.v3.operation) = {
       summary: "Get Community Strategy"
       description: "Read a public community listing with its published version's code, manifest, settings form, flow and platform backtest."
+      tags: "Strategies Service"
+      security: [{}]
+    };
+  }
+
+  // GetStrategyFilm returns the explanation film of one of the caller's
+  // versions with the given settings, or why there is none. A film is an
+  // illustration on simulated prices, never market history: every figure in
+  // it comes from one simulated run of the bot, and its captions are checked
+  // against that run. Reading a film never starts making one. The answer is
+  // never cached by shared caches.
+  //
+  // Errors:
+  // - INVALID_ARGUMENT: malformed request, SETTINGS_INVALID, or
+  //   RUNTIME_VERSION_UNSUPPORTED.
+  // - NOT_FOUND: VERSION_NOT_FOUND, for another account's version as for an
+  //   unknown one.
+  // - FAILED_PRECONDITION: VERSION_INVALID.
+  // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry.
+  // - PERMISSION_DENIED: AUTH_API_KEY_ACCESS_DENIED when the API key's policy
+  //   does not grant READ_STRATEGIES or the key is scoped to a subaccount.
+  // - UNAUTHENTICATED: missing or invalid credentials.
+  rpc GetStrategyFilm(GetStrategyFilmRequest) returns (GetStrategyFilmResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.authentication_methods) = API_KEY;
+    option (gnostic.openapi.v3.operation) = {
+      summary: "Get Strategy Film"
+      description: "Get the explanation film of one of the caller's versions with the given settings, or why there is none. A film is an illustration on simulated prices, never market history. An API key needs READ_STRATEGIES and must be scoped to the main account. Send it as POST."
+      tags: "Strategies Service"
+    };
+  }
+
+  // GetStrategyTemplateFilm returns the explanation film of a bot template,
+  // the film a version saved from it unchanged has, or why there is none.
+  // Public: it needs no sign-in. The answer is never cached by shared caches.
+  //
+  // Errors:
+  // - INVALID_ARGUMENT: malformed request.
+  // - NOT_FOUND: TEMPLATE_NOT_FOUND.
+  // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry.
+  rpc GetStrategyTemplateFilm(GetStrategyTemplateFilmRequest) returns (GetStrategyTemplateFilmResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (polyester.api.public) = true;
+    option (gnostic.openapi.v3.operation) = {
+      summary: "Get Strategy Template Film"
+      description: "Read the explanation film of a bot template, or why there is none."
+      tags: "Strategies Service"
+      security: [{}]
+    };
+  }
+
+  // GetCommunityStrategyFilm returns the explanation film of a public
+  // community listing's published version with its default settings, or why
+  // there is none. Public: it needs no sign-in. The answer is never cached by
+  // shared caches, so an unpublished or withdrawn listing's film stops at
+  // once.
+  //
+  // Errors:
+  // - INVALID_ARGUMENT: malformed request.
+  // - NOT_FOUND: LISTING_NOT_FOUND, for an unpublished listing as for an
+  //   unknown one.
+  // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry.
+  rpc GetCommunityStrategyFilm(GetCommunityStrategyFilmRequest) returns (GetCommunityStrategyFilmResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (polyester.api.public) = true;
+    option (gnostic.openapi.v3.operation) = {
+      summary: "Get Community Strategy Film"
+      description: "Read the explanation film of a public community listing's published version, or why there is none."
       tags: "Strategies Service"
       security: [{}]
     };

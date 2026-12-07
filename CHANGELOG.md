@@ -3,6 +3,55 @@
 Public contract publications to `develop`, newest first. Each entry lists
 the change notes it published; read them under `changes/`.
 
+## 2026-12-07 — develop-20261207T184725Z
+
+devnet 0.94.3: Swap-linked order origins, multi-kind and multi-state flow filters with Zipper request IDs, selectable dust conversion with refusal reasons and PnL as a sale, bot funding top-ups, tested badges and explanation films, assistant page reading, quick replies, POV, swap-over-time and attached-exit previews, auto-withdraw and security activity notifications, and QuickSwap affiliate vault and broker activity updates.
+
+- [2026-12-04T1229Z-notifications-v1](changes/2026-12-04T1229Z-notifications-v1.md): added `notifications.v1.NotificationService`.
+- [2026-12-04T1447Z-chain-lifecycle-v1](changes/2026-12-04T1447Z-chain-lifecycle-v1.md): changed `chain.lifecycle.v1.LifecycleReadService`. **Breaking.**
+- [2026-12-04T1448Z-chain-lifecycle-v1](changes/2026-12-04T1448Z-chain-lifecycle-v1.md): added `chain.lifecycle.v1.LifecycleReadService`.
+- [2026-12-04T1451Z-transfer-v1](changes/2026-12-04T1451Z-transfer-v1.md): changed `transfer.v1.DustConversionService`.
+- [2026-12-04T1529Z-orders-v1](changes/2026-12-04T1529Z-orders-v1.md): added `orders.v1.OrdersReadService`.
+- [2026-12-04T1551Z-transfer-v1](changes/2026-12-04T1551Z-transfer-v1.md): changed `transfer.v1.DustConversionService`.
+- [2026-12-04T1740Z-ai-v1](changes/2026-12-04T1740Z-ai-v1.md): changed `ai.v1.AssistantService`. **Breaking.**
+- [2026-12-04T2144Z-pnl-v1](changes/2026-12-04T2144Z-pnl-v1.md): added `pnl.v1.ProfitAndLossService`.
+- [2026-12-04T2200Z-transfer-v1](changes/2026-12-04T2200Z-transfer-v1.md): added `transfer.v1.DustConversionService`.
+- [2026-12-04T2246Z-transfer-v1](changes/2026-12-04T2246Z-transfer-v1.md): added `transfer.v1.DustConversionService`.
+- [2026-12-05T0240Z-strategies-v1](changes/2026-12-05T0240Z-strategies-v1.md): added `strategies.v1.StrategiesService`.
+- [2026-12-05T0729Z-chain-analytics-v1](changes/2026-12-05T0729Z-chain-analytics-v1.md): changed `chain.analytics.v1.ChainAnalyticsService`.
+- [2026-12-05T1306Z-strategies-v1](changes/2026-12-05T1306Z-strategies-v1.md): added `strategies.v1.StrategiesService`.
+- [2026-12-05T1416Z-strategies-v1](changes/2026-12-05T1416Z-strategies-v1.md): added `strategies.v1.StrategiesService`.
+- [2026-12-05T1837Z-strategies-v1](changes/2026-12-05T1837Z-strategies-v1.md): added `strategies.v1.StrategiesService`.
+- [2026-12-06T0021Z-strategies-v1](changes/2026-12-06T0021Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-12-06T0657Z-strategies-v1](changes/2026-12-06T0657Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-12-06T1024Z-strategies-v1](changes/2026-12-06T1024Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-12-06T1201Z-strategies-v1](changes/2026-12-06T1201Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-12-06T1304Z-swap-quickswap-v1](changes/2026-12-06T1304Z-swap-quickswap-v1.md): added `swap.quickswap.v1.QuickSwapBrokerService`, `swap.quickswap.v1.QuickSwapExplorerService`, `swap.quickswap.v1.QuickSwapService`.
+- [2026-12-06T1304Z-triggers-v1](changes/2026-12-06T1304Z-triggers-v1.md): changed `triggers.v1.TriggersService`.
+- [2026-12-06T1308Z-pnl-v1](changes/2026-12-06T1308Z-pnl-v1.md): changed `pnl.v1.ProfitAndLossService`.
+- [2026-12-06T1325Z-ai-v1](changes/2026-12-06T1325Z-ai-v1.md): added `ai.v1.AssistantService`.
+- [2026-12-06T1349Z-pnl-v1](changes/2026-12-06T1349Z-pnl-v1.md): changed `pnl.v1.ProfitAndLossService`.
+- [2026-12-06T1627Z-strategies-v1](changes/2026-12-06T1627Z-strategies-v1.md): removed `strategies.v1.StrategiesService`. **Breaking.**
+- [2026-12-06T1759Z-ai-v1](changes/2026-12-06T1759Z-ai-v1.md): added `ai.v1.AssistantService`.
+- [2026-12-06T1823Z-ai-v1](changes/2026-12-06T1823Z-ai-v1.md): added `ai.v1.AssistantService`.
+- [2026-12-06T2000Z-ai-v1](changes/2026-12-06T2000Z-ai-v1.md): added `ai.v1.AssistantService`.
+- [2026-12-06T2039Z-notifications-v1](changes/2026-12-06T2039Z-notifications-v1.md): added `notifications.v1.NotificationService`.
+- [2026-12-06T2102Z-ai-v1](changes/2026-12-06T2102Z-ai-v1.md): changed `ai.v1.AssistantService`.
+- [2026-12-06T2111Z-ai-v1](changes/2026-12-06T2111Z-ai-v1.md): changed `ai.v1.AssistantService`.
+- [2026-12-06T2127Z-ai-v1](changes/2026-12-06T2127Z-ai-v1.md): added `ai.v1.AssistantService`.
+- [2026-12-06T2134Z-ai-v1](changes/2026-12-06T2134Z-ai-v1.md): changed `ai.v1.AssistantService`.
+- [2026-12-06T2202Z-pnl-v1](changes/2026-12-06T2202Z-pnl-v1.md): changed `pnl.v1.ProfitAndLossService`.
+- [2026-12-07T0056Z-marketdata-v1](changes/2026-12-07T0056Z-marketdata-v1.md): changed `marketdata.v1.MarketDataService`, `orders.v1.OrdersService`, `orders.v1.OrdersReadService`.
+- [2026-12-07T0132Z-swap-quickswap-v1](changes/2026-12-07T0132Z-swap-quickswap-v1.md): added `swap.quickswap.v1.QuickSwapService`, `swap.quickswap.v1.QuickSwapBrokerService`.
+- [2026-12-07T0146Z-privatews-v1](changes/2026-12-07T0146Z-privatews-v1.md): changed `orders.v1.OrdersReadService`.
+- [2026-12-07T0257Z-swap-quickswap-v1](changes/2026-12-07T0257Z-swap-quickswap-v1.md): changed `swap.quickswap.v1.QuickSwapService`, `swap.quickswap.v1.QuickSwapBrokerService`.
+- [2026-12-07T0335Z-ai-v1](changes/2026-12-07T0335Z-ai-v1.md): changed `ai.v1.AssistantService`.
+- [2026-12-07T0452Z-auth-v1](changes/2026-12-07T0452Z-auth-v1.md): added `auth.v1.AccountActivityService`, `auth.v1.SubaccountViewService`.
+- [2026-12-07T0931Z-swap-quickswap-v1](changes/2026-12-07T0931Z-swap-quickswap-v1.md): added `swap.quickswap.v1.QuickSwapBrokerService`.
+- [2026-12-07T1039Z-swap-quickswap-v1](changes/2026-12-07T1039Z-swap-quickswap-v1.md): changed `swap.quickswap.v1.QuickSwapService`, `swap.quickswap.v1.QuickSwapBrokerService`.
+- [2026-12-07T1236Z-notifications-v1](changes/2026-12-07T1236Z-notifications-v1.md): changed `notifications.v1.NotificationService`.
+- [2026-12-07T1410Z-swap-quickswap-v1](changes/2026-12-07T1410Z-swap-quickswap-v1.md): changed `swap.quickswap.v1.QuickSwapService`, `swap.quickswap.v1.QuickSwapBrokerService`.
+
 ## 2026-12-04 — develop-20261204T145036Z
 
 devnet 0.94.2: StaticPeg offset_increments, resource-kind references in REST, lending transfer codes, completed-sell PnL statistics, 100-amount Trading-to-Funding batches, an orders:trade scope for connected apps, Swap cancel approvals, QuickSwap address checks and partner applications, and Strategies bot resume, funding, backtest and fund-return updates.

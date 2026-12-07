@@ -749,6 +749,19 @@ enum ActivityEntityKind {
   ACTIVITY_ENTITY_SECURITY = 8;
   // Saved transfer destination.
   ACTIVITY_ENTITY_DESTINATION = 9;
+  // Guard signer of an account: the second signer whose approval protected
+  // whitelist changes need. Adding or removing an address needs it, and so
+  // does turning a whitelist requirement off; turning one on does not.
+  ACTIVITY_ENTITY_GUARD_SIGNER = 10;
+  // External withdraw whitelist of an account.
+  ACTIVITY_ENTITY_WITHDRAW_WHITELIST = 11;
+  // Internal transfer whitelist of an account.
+  ACTIVITY_ENTITY_INTERNAL_TRANSFER_WHITELIST = 12;
+  // Auto-withdraw rule of an account.
+  ACTIVITY_ENTITY_AUTO_WITHDRAW_RULE = 13;
+  // Crediting of bridge deposits to an account, which the account can pause
+  // and resume.
+  ACTIVITY_ENTITY_BRIDGE_DEPOSITS = 14;
 }
 
 // Action recorded by an activity event.
@@ -788,6 +801,10 @@ enum ActivityEventAction {
   ACTIVITY_ACTION_REQUESTED = 15;
   // A requested change took effect.
   ACTIVITY_ACTION_APPLIED = 16;
+  // Secret material was exported to the actor.
+  ACTIVITY_ACTION_EXPORTED = 17;
+  // An entry was added to a list.
+  ACTIVITY_ACTION_ADDED = 18;
 }
 
 // Client channel from which an activity event originated.
@@ -871,6 +888,12 @@ enum ActivitySystemReason {
   ACTIVITY_SYSTEM_BROKER_ALLOWLIST_CHANGE_RECONCILING = 5;
   // A trading bot stopped, so its access to its sub-account ended.
   ACTIVITY_SYSTEM_STRATEGY_BOT_STOPPED = 6;
+  // The change was made on the Polyester chain, and Polyester recorded it
+  // once the chain confirmed it. The event's details name the transaction.
+  ACTIVITY_SYSTEM_CHAIN_CONFIRMED = 7;
+  // An auto-withdraw rule paused itself: a payout found a destination it
+  // may not pay, or the person who set the rule may no longer change it.
+  ACTIVITY_SYSTEM_AUTO_WITHDRAW_RULE_PAUSED = 8;
 }
 
 // The actor of an activity event.
@@ -898,15 +921,19 @@ message ActivityActor {
   ActivitySystemReason system_reason = 7 [(buf.validate.field).enum = {defined_only: true}];
 }
 
-// The item an activity event affected. Exactly one ID is set, and which one
+// The item an activity event affected. At most one ID is set, and which one
 // says what the item is. A sign-in session, a failed sign-in and the
-// recovery codes have no ID, only a name.
+// recovery codes have no ID, only a name. A guard signer and a whitelist
+// address have no ID either: name holds the address.
 message ActivityItem {
   // ID of the item (opaque IDs as each item's own APIs return them).
   oneof id {
     // A main account, or the member account of a sub-account membership.
+    // Also the main account a whitelist requirement, an auto-withdraw rule
+    // or a bridge deposit pause belongs to.
     fixed64 account_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
-    // A sub-account.
+    // A sub-account. Also the sub-account a whitelist requirement, an
+    // auto-withdraw rule or a bridge deposit pause belongs to.
     fixed64 subaccount_id = 2 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
     // A sub-account invitation.
     fixed64 invite_id = 3 [(polyester.api.id_kind) = ID_KIND_INVITE];
@@ -927,7 +954,8 @@ message ActivityItem {
   }
   // Display name of the item when the event was recorded: a policy name, an
   // API key or address-book label, a sub-account label, a member's username,
-  // an MFA factor label, a connected app's name, or a session's device.
+  // an MFA factor label, a connected app's name, a session's device, or the
+  // address of a guard signer or a whitelist entry.
   string name = 11 [(buf.validate.field).string.max_len = 512];
 }
 
@@ -1246,6 +1274,95 @@ message ActivitySecurityDetails {
   bool recovery_codes_rotated = 4;
 }
 
+// The transaction that confirmed a change on the Polyester chain.
+message ActivityChainConfirmation {
+  // Hash of the transaction: 0x and 64 lowercase hex digits.
+  string transaction_hash = 1 [(buf.validate.field).string.max_len = 66];
+  // Time of the block that holds the transaction. The event's created_at is
+  // when Polyester recorded the change, which can be later.
+  google.protobuf.Timestamp block_time = 2;
+}
+
+// What a guard signer event recorded. The guard signer is the event's item,
+// named by its address.
+message ActivityGuardSignerDetails {
+  // Address of the signer the event is about, lowercase: the wallet
+  // created, the signer activated, the signer a rotation was requested to
+  // or changed to, or the signer whose key was exported.
+  string signer_address = 1 [(buf.validate.field).string.max_len = 42];
+  // Address of the signer a rotation replaces, lowercase. Set on a rotation
+  // request and on a rotation only.
+  string previous_signer_address = 2 [(buf.validate.field).string.max_len = 42];
+  // Set on an activation and on a rotation: the transaction that confirmed
+  // it. A rotation request stays open until its rotation is confirmed; it
+  // does not expire.
+  ActivityChainConfirmation chain = 3;
+}
+
+// What a whitelist event recorded, for the external withdraw whitelist and
+// the internal transfer whitelist alike. Every whitelist change is made on
+// chain; the event is recorded once the chain confirms it.
+message ActivityWhitelistDetails {
+  // Address added or removed. On the external withdraw whitelist, the
+  // destination address in its canonical form on destination_chain_id. On
+  // the internal transfer whitelist, the destination account's address,
+  // lowercase. Absent on a requirement change.
+  string address = 1 [(buf.validate.field).string.max_len = 256];
+  // Polyester chain id of the destination network. Set on an external
+  // withdraw whitelist address only.
+  uint64 destination_chain_id = 2;
+  // Whether movements are restricted to the whitelist: before and after.
+  // Set on a requirement change only.
+  ActivityBoolChange required = 3;
+  // The transaction that confirmed the change.
+  ActivityChainConfirmation chain = 4;
+}
+
+// One destination of an auto-withdraw rule.
+message ActivityAutoWithdrawDestination {
+  // Ledger asset paid.
+  uint32 asset_id = 1;
+  // Polyester chain id of the destination network.
+  uint64 destination_chain_id = 2;
+  // Destination address on destination_chain_id, in its canonical form.
+  string destination_address = 3 [(buf.validate.field).string.max_len = 385];
+}
+
+// What an auto-withdraw rule event changed. The rule belongs to the event's
+// item, the account. Each change, pause or resume creates the rule's next
+// version; GetAutoWithdrawRule returns the current one in full.
+message ActivityAutoWithdrawRuleDetails {
+  // The rule's version: before and after. From 0 on the account's first
+  // rule. Absent when the rule paused itself: its version does not change.
+  ActivityUintChange version = 1;
+  // Whether the rule is enabled: before and after. Absent when the rule
+  // paused itself: it stays enabled and carries a pause.
+  ActivityBoolChange enabled = 2;
+  // Destinations the new version pays and the previous one did not. A
+  // changed address appears as one removed and one added destination.
+  repeated ActivityAutoWithdrawDestination destinations_added = 3 [(buf.validate.field).repeated.max_items = 256];
+  // Destinations the previous version paid and the new one does not.
+  repeated ActivityAutoWithdrawDestination destinations_removed = 4 [(buf.validate.field).repeated.max_items = 256];
+  // Whether the schedule changed. The schedule itself is not shown.
+  bool schedule_changed = 5;
+  // Whether an amount limit, the USD minimum or the payout asset changed.
+  // The values themselves are not shown.
+  bool limits_changed = 6;
+  // Asset whose payout paused the rule; zero when no payout did. Set when
+  // the rule paused itself.
+  uint32 pause_asset_id = 7;
+  // Why the rule paused itself, with the values of AutoWithdrawPause.reason.
+  string pause_reason = 8 [(buf.validate.field).string.max_len = 64];
+}
+
+// What a bridge deposit pause event recorded. DISABLED is the account
+// pausing the crediting of its bridge deposits, ENABLED resuming it. The
+// account is the event's item.
+message ActivityBridgeDepositsDetails {
+  // The transaction that confirmed the change.
+  ActivityChainConfirmation chain = 1;
+}
+
 // What an activity event changed, by the kind of item it affected.
 message ActivityDetails {
   // Details of one kind of item.
@@ -1270,13 +1387,22 @@ message ActivityDetails {
     ActivityBrokerAllowlistDetails broker_allowlist = 9;
     // An MFA or recovery-code change.
     ActivitySecurityDetails security = 10;
+    // A guard signer change.
+    ActivityGuardSignerDetails guard_signer = 11;
+    // An external withdraw or internal transfer whitelist change.
+    ActivityWhitelistDetails whitelist = 12;
+    // An auto-withdraw rule change.
+    ActivityAutoWithdrawRuleDetails auto_withdraw_rule = 13;
+    // A bridge deposit pause or resume.
+    ActivityBridgeDepositsDetails bridge_deposits = 14;
   }
 }
 
 // Activity or audit event of a main account or one of its sub-accounts: who
 // did what to which item.
 message ActivityEvent {
-  // Time when the event occurred.
+  // Time when Polyester recorded the event. For a change confirmed on chain,
+  // the block time is in the event's details.
   google.protobuf.Timestamp created_at = 2;
 
   // Category of entity affected by the event.
