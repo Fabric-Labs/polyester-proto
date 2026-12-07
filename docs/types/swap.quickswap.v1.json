@@ -11,7 +11,7 @@
             "name": "account_id",
             "jsonName": "accountId",
             "number": 1,
-            "doc": "Public sub-account ID of an active affiliate vault of the broker\n (QuickSwapBrokerService.CreateAffiliateVault). Create the vault first: an\n unknown, disabled or other broker's vault, or the default vault, fails\n with AFFILIATE_VAULT_UNKNOWN; an ID that is not a public sub-account ID\n fails with FEES_INVALID.\n\nPublic ID. ConnectRPC carries it as fixed64 (a decimal string in JSON).",
+            "doc": "Public sub-account ID of an active affiliate vault of the broker\n (QuickSwapBrokerService.CreateAffiliateVault). Create the vault first: an\n unknown or other broker's vault, enabled or disabled, or the default\n vault, fails with AFFILIATE_VAULT_UNKNOWN; a disabled affiliate vault of\n the broker fails with AFFILIATE_VAULT_DISABLED; an ID that is not a\n public sub-account ID fails with FEES_INVALID.\n\nPublic ID. ConnectRPC carries it as fixed64 (a decimal string in JSON).",
             "protoScalar": "fixed64",
             "jsonType": "string",
             "format": "fixed64",
@@ -1366,7 +1366,7 @@
           {
             "name": "RETIRED",
             "number": 3,
-            "doc": "The address is retired. A deposit sent to it is not processed\n automatically; it is handled only through support-assisted recovery, and\n recovery is not guaranteed."
+            "doc": "A deposit recorded after the address retires is RETURN_ONLY with reason\n DEPOSIT_ADDRESS_RETIRED. It is returned directly to return_address when\n possible. See direct_return for its return status."
           }
         ]
       }
@@ -1712,7 +1712,7 @@
           {
             "name": "AFFILIATE_VAULT_UNKNOWN",
             "number": 20,
-            "doc": "An affiliate names a vault that is not an active affiliate vault of the\n broker: unknown, not yet created, disabled, another broker's, or the\n default vault. Nothing is bound to the key; create or enable the vault\n and repeat the request."
+            "doc": "An affiliate names a vault that is not an affiliate vault of the broker:\n unknown, not yet created, another broker's (enabled or disabled), or the\n default vault. Nothing is bound to the key; correct the affiliate's\n account_id, or create the vault, and repeat the request. When affiliates\n also name a disabled vault of the broker, this code takes precedence."
           },
           {
             "name": "BROKER_NOT_FOUND",
@@ -1903,6 +1903,11 @@
             "name": "PARTNER_APPLICATION_EXISTS",
             "number": 58,
             "doc": "The caller already applied to a partner program: for a partnership with\n other details, or as a referral partner. An account has one\n application."
+          },
+          {
+            "name": "AFFILIATE_VAULT_DISABLED",
+            "number": 59,
+            "doc": "An affiliate names an affiliate vault of the broker that is disabled\n (QuickSwapBrokerService.SetVaultStatus). Only the broker that owns the\n vault receives this code. Nothing is bound to the key; enable the vault,\n or remove the affiliate, and repeat the request."
           }
         ]
       }
@@ -1985,7 +1990,7 @@
     {
       "name": "swap.quickswap.v1.ExecutionProgress",
       "kind": "message",
-      "doc": "ExecutionProgress is the trading progress of a QuickSwap.",
+      "doc": "ExecutionProgress is the trading progress of a QuickSwap.\n\n Source reconciliation. It applies to a terminal QuickSwap that has an\n execution and a deposit whose disposition is ELIGIBLE, with deposits and\n withdrawals not truncated. At most one deposit is ever ELIGIBLE: the\n consuming deposit, which funded input_amount. Its RETURN withdrawals are\n those whose deposit_index is that deposit's index in the same response;\n there is at most one. Except for a return that had to be sent again (see\n below), every source base unit of input_amount is then accounted for as\n\n   input_amount = executed_input\n                  + for each RETURN withdrawal of the consuming deposit:\n                    amount + network_fee when it is FINALIZED, or\n                    unsent_amount when it is NOT_SENT\n                  + rounding\n\n Rounding is at least zero and at most one source base unit per trading\n leg (one on a direct route, two through an intermediate asset). Orders\n trade whole order steps at tick prices, so the source amount traded can\n include a fraction of a base unit. executed_input rounds that down, and\n the rest of the base unit, which no withdrawal can carry, is kept by\n Polyester with its fees. A FINALIZED withdrawal adds no rounding: its\n network_fee is a whole number of base units, so its amount plus\n network_fee is exactly what was withdrawn. Rounding is never owed to the\n user and is never returned.\n\n A terminal QuickSwap owes nothing of input_amount: each of its RETURN\n withdrawals of the consuming deposit is FINALIZED or NOT_SENT. While one\n is QUEUED, SUBMITTED or FAILED, its funds are still owed and the QuickSwap\n is not terminal, so a difference on a terminal QuickSwap is never an\n outstanding return. If a FINALIZED RETURN counted shows no amount, read\n what it delivered from its flow (flow_id).\n\n Not covered: if a return had to be sent again after the bridge rejected an\n earlier attempt, the network fee kept for the rejected attempt is not\n shown and is not part of this rule; that receipt may not reconcile. The\n RETURN listed is the later attempt alone, FINALIZED, or NOT_SENT when what\n was left to return was below the withdrawal minimum. A terminal QuickSwap\n does not show that its return was sent again, and the difference does not\n show it either: a kept fee can be larger than the rounding bound or fit\n within it. So a difference within the bound is consistent with rounding,\n and a larger one is not rounding.\n\n A RETURN withdrawal whose deposit_index names another deposit returns that\n deposit on its own, for example a deposit that confirmed after another\n deposit consumed the QuickSwap. Its funds were never part of input_amount,\n so it is left out. It pays that deposit's own credit, rounded down to the\n token's smallest unit, and its state is its own: it can still be in\n progress on a terminal QuickSwap.\n\n The reconciliation does not apply without an ELIGIBLE deposit or without\n execution, because nothing was traded. A deposit that was not accepted is\n RETURN_ONLY: the RETURN withdrawal that names it returns it, or it is\n returned directly (direct_return). Execution is then absent, or for a TWAP\n that was refused present with executed_input zero. A bridge trades nothing\n and has no execution: its DESTINATION withdrawal pays the credited deposit\n less its fees.",
       "message": {
         "fields": [
           {
@@ -1999,7 +2004,7 @@
             "name": "executed_input",
             "jsonName": "executedInput",
             "number": 2,
-            "doc": "Source amount traded so far, in source token units. On a two-leg route\n this counts the first leg. Zero for a bridge, which trades nothing.",
+            "doc": "Source amount traded so far, in source token units, rounded down to the\n token's smallest unit. On a two-leg route this counts the first leg. Zero\n for a bridge, which trades nothing.",
             "protoRef": "swap.quickswap.v1.TokenAmount"
           },
           {
@@ -2225,7 +2230,7 @@
     {
       "name": "swap.quickswap.v1.ExplorerQuickSwap",
       "kind": "message",
-      "doc": "ExplorerQuickSwap is the public view of one completed QuickSwap. Besides\n its assets, amounts and markets, it carries the transactions and\n addresses of its deposit and destination payout. It never carries a\n destination tag or memo, a return or refund address or transaction, the\n broker, a fee, an idempotency key or the quote. Fields may be added;\n clients ignore the ones they do not know.",
+      "doc": "ExplorerQuickSwap is the public view of one completed QuickSwap. Besides\n its assets, amounts and markets, it carries the transactions and\n addresses of its deposit and destination payout, and the network fees\n withheld from them. It never carries a destination tag or memo, a return\n or refund address or transaction, the broker, a service, broker,\n affiliate or referral fee, an idempotency key or the quote. Fields may be\n added; clients ignore the ones they do not know.\n\n Each amount and USD value states its basis. The deposit's USD value is\n after the deposit network fee: source_amount less deposit_network_fee.\n The delivery's USD value is before the withdrawal network fee, of the\n amount destination_valued_amount states: pair destination_value_usd with\n it, not with destination_amount.",
       "message": {
         "fields": [
           {
@@ -2269,14 +2274,14 @@
             "name": "source_amount",
             "jsonName": "sourceAmount",
             "number": 5,
-            "doc": "Amount deposited, in source token units, before the deposit network\n fee.",
+            "doc": "Amount deposited, in source token units, before the deposit network\n fee: what reached the deposit address.",
             "protoRef": "swap.quickswap.v1.TokenAmount"
           },
           {
             "name": "destination_amount",
             "jsonName": "destinationAmount",
             "number": 6,
-            "doc": "Amount delivered to the destination, in destination token units, after\n the withdrawal network fee.",
+            "doc": "Amount delivered to the destination, in destination token units, after\n the withdrawal network fee: what the destination address received.",
             "protoRef": "swap.quickswap.v1.TokenAmount"
           },
           {
@@ -2307,14 +2312,35 @@
             "name": "source_value_usd",
             "jsonName": "sourceValueUsd",
             "number": 10,
-            "doc": "USD value of the deposit taken into execution, fixed when it was taken\n in, as QuickSwap.deposited_value_usd: in base units of 18 decimals,\n rounded down, never repriced. Unset when it has none: not valued by a\n current price in time, or from before USD values existed; never zero\n for unknown.",
+            "doc": "USD value of the deposit taken into execution, after the deposit\n network fee (source_amount less deposit_network_fee, in source token\n units rounded down), fixed when it was taken in, as\n QuickSwap.deposited_value_usd: in base units of 18 decimals, rounded\n down, never repriced. Unset when it has none: not\n valued by a current price in time, or from before USD values existed;\n never zero for unknown.",
             "protoRef": "swap.quickswap.v1.TokenAmount"
           },
           {
             "name": "destination_value_usd",
             "jsonName": "destinationValueUsd",
             "number": 11,
-            "doc": "USD value of what the destination was paid, fixed when its payout was\n requested, as QuickSwap.delivered_value_usd. Like source_value_usd, it\n is unset when it has none, and can be set a few minutes after\n completed_at.",
+            "doc": "USD value of the destination payout before the withdrawal network fee,\n as QuickSwap.delivered_value_usd: the value of the payout amount at the\n time the value was recorded, which destination_valued_amount states.\n Like source_value_usd, it is unset when it has none, never repriced,\n and can be set a few minutes after completed_at.",
+            "protoRef": "swap.quickswap.v1.TokenAmount"
+          },
+          {
+            "name": "deposit_network_fee",
+            "jsonName": "depositNetworkFee",
+            "number": 12,
+            "doc": "Network fee withheld from the deposit on the source network when it\n was taken in, in source token units, as Deposit.network_fee of the\n deposit listed in deposits: source_amount less this fee is the amount\n source_value_usd values, rounded down to the token's smallest unit.\n Zero when none was charged; unset when it was not recorded.",
+            "protoRef": "swap.quickswap.v1.TokenAmount"
+          },
+          {
+            "name": "withdrawal_network_fee",
+            "jsonName": "withdrawalNetworkFee",
+            "number": 13,
+            "doc": "Network fee withheld from the destination payout on the destination\n network, in destination token units: the total of Withdrawal.network_fee\n over the payouts destination_amount totals, so destination_amount plus\n this fee is what those payouts withdrew. Zero when none was charged;\n unset when a payout's fee was not recorded.",
+            "protoRef": "swap.quickswap.v1.TokenAmount"
+          },
+          {
+            "name": "destination_valued_amount",
+            "jsonName": "destinationValuedAmount",
+            "number": 14,
+            "doc": "Amount destination_value_usd values, in destination token units,\n rounded down: the destination payout amount before the withdrawal\n network fee at the time the USD value was recorded. Usually\n destination_amount plus withdrawal_network_fee, up to that rounding. It\n differs only when the payout did not pay and was sent again for another\n amount after the value was recorded, as destination_value_usd is never\n repriced; a payout sent again before then is valued at its new amount.\n Unset when destination_value_usd is, and when the amount it valued was\n not recorded, as for QuickSwaps valued before this field existed. The\n amount destination_value_usd values is then unknown: do not pair that\n value with destination_amount plus withdrawal_network_fee or any other\n amount, and do not derive a fee from it.",
             "protoRef": "swap.quickswap.v1.TokenAmount"
           }
         ]
@@ -3601,6 +3627,158 @@
             "number": 1,
             "doc": "The invite.",
             "protoRef": "swap.quickswap.v1.Invite"
+          }
+        ]
+      }
+    },
+    {
+      "name": "swap.quickswap.v1.ListBrokerActivityRequest",
+      "kind": "message",
+      "doc": "Filters for a broker's activity. Omitted filters match all events in the broker.",
+      "message": {
+        "cel": [
+          {
+            "id": "list_broker_activity.time_range",
+            "message": "end_time must be after start_time",
+            "expression": "!has(this.start_time) || !has(this.end_time) || this.end_time \u003e this.start_time"
+          }
+        ],
+        "fields": [
+          {
+            "name": "broker",
+            "jsonName": "broker",
+            "number": 1,
+            "doc": "Broker name.",
+            "protoScalar": "string",
+            "jsonType": "string",
+            "validate": {
+              "string": {
+                "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$"
+              }
+            }
+          },
+          {
+            "name": "limit",
+            "jsonName": "limit",
+            "number": 2,
+            "doc": "Maximum events to return. Zero selects the default of 50. Maximum 200.",
+            "protoScalar": "uint32",
+            "jsonType": "integer",
+            "format": "int32",
+            "validate": {
+              "number": {
+                "lte": "200"
+              }
+            }
+          },
+          {
+            "name": "page_token",
+            "jsonName": "pageToken",
+            "number": 3,
+            "doc": "Exclusive opaque keyset cursor bound to the broker, signed-in member,\n vault selection, categories, actions and time bounds. Events with equal\n timestamps are ordered by event ID, newest first.",
+            "protoScalar": "string",
+            "jsonType": "string",
+            "validate": {
+              "string": {
+                "maxLen": 512
+              }
+            }
+          },
+          {
+            "idKind": "acc",
+            "name": "vault_account_ids",
+            "jsonName": "vaultAccountIds",
+            "number": 4,
+            "doc": "Return events for these vaults. At most 100 distinct public account IDs.\n An unknown vault or one outside this broker returns VAULT_NOT_FOUND.\n\nPublic ID. ConnectRPC carries it as fixed64 (a decimal string in JSON).",
+            "repeated": true,
+            "protoScalar": "fixed64",
+            "jsonType": "string",
+            "format": "fixed64",
+            "validate": {
+              "repeated": {
+                "maxItems": 100,
+                "unique": true
+              }
+            }
+          },
+          {
+            "name": "include_broker_events",
+            "jsonName": "includeBrokerEvents",
+            "number": 5,
+            "doc": "Include events that belong to no vault. Set alone for broker-level events\n only, or with vault IDs for both. With neither filter, all events qualify.",
+            "protoScalar": "bool",
+            "jsonType": "boolean"
+          },
+          {
+            "name": "entity_kinds",
+            "jsonName": "entityKinds",
+            "number": 6,
+            "doc": "Entity categories to return. Empty matches every category. At most 16\n distinct values.",
+            "repeated": true,
+            "protoRef": "auth.v1.ActivityEntityKind",
+            "validate": {
+              "repeated": {
+                "maxItems": 16,
+                "unique": true
+              }
+            }
+          },
+          {
+            "name": "event_actions",
+            "jsonName": "eventActions",
+            "number": 7,
+            "doc": "Actions to return. Empty matches every action. At most 32 distinct values.",
+            "repeated": true,
+            "protoRef": "auth.v1.ActivityEventAction",
+            "validate": {
+              "repeated": {
+                "maxItems": 32,
+                "unique": true
+              }
+            }
+          },
+          {
+            "name": "start_time",
+            "jsonName": "startTime",
+            "number": 8,
+            "doc": "Inclusive lower time bound. Omit for no lower bound.",
+            "protoRef": "google.protobuf.Timestamp",
+            "jsonType": "string",
+            "format": "date-time"
+          },
+          {
+            "name": "end_time",
+            "jsonName": "endTime",
+            "number": 9,
+            "doc": "Exclusive upper time bound. Omit for no upper bound. Future bounds are allowed.",
+            "protoRef": "google.protobuf.Timestamp",
+            "jsonType": "string",
+            "format": "date-time"
+          }
+        ]
+      }
+    },
+    {
+      "name": "swap.quickswap.v1.ListBrokerActivityResponse",
+      "kind": "message",
+      "doc": "A page of activity recorded for the broker.",
+      "message": {
+        "fields": [
+          {
+            "name": "events",
+            "jsonName": "events",
+            "number": 1,
+            "doc": "Recorded events, newest first, including unmasked actor IP and user agent when available.",
+            "repeated": true,
+            "protoRef": "auth.v1.ActivityEvent"
+          },
+          {
+            "name": "next_page_token",
+            "jsonName": "nextPageToken",
+            "number": 2,
+            "doc": "Exclusive opaque cursor for the next page. Empty when no more results exist.",
+            "protoScalar": "string",
+            "jsonType": "string"
           }
         ]
       }
@@ -5937,7 +6115,7 @@
             "name": "charged_fees",
             "jsonName": "chargedFees",
             "number": 30,
-            "doc": "Service, broker, affiliate and referral fees charged so far, as\n settled: one entry per fee kind, credited account and asset, SERVICE\n first, then BROKER, then AFFILIATE and REFERRAL by account_id, each\n kind and account by asset_id. Grows while the QuickSwap executes or\n pays out a bridge. Each is the rate applied to the actual execution, so\n it can differ from the quote's fee lines. The SERVICE entries are\n Polyester's fee, not an amount credited to the broker: the broker's\n earnings are its BROKER and AFFILIATE entries.",
+            "doc": "Service, broker, affiliate and referral fees charged so far, as\n settled: one entry per fee kind, credited account and asset, SERVICE\n first, then BROKER, then AFFILIATE and REFERRAL by ascending numeric account ID, each\n kind and account by asset_id. Grows while the QuickSwap executes or\n pays out a bridge. Each is the rate applied to the actual execution, so\n it can differ from the quote's fee lines. The SERVICE entries are\n Polyester's fee, not an amount credited to the broker: the broker's\n earnings are its BROKER and AFFILIATE entries.",
             "repeated": true,
             "protoRef": "swap.quickswap.v1.ChargedFee"
           },
@@ -5945,14 +6123,14 @@
             "name": "deposited_value_usd",
             "jsonName": "depositedValueUsd",
             "number": 31,
-            "doc": "USD value of the credited deposit taken into execution\n (execution.input_amount), at the source asset's USD price when it was\n taken in, in base units of 18 decimals, rounded down. Set once, within\n minutes of that moment, and never repriced. Unset until then, and for\n good when no current price valued it in time or the QuickSwap predates\n USD values; never zero for unknown.\n Setting it increments version.",
+            "doc": "USD value of the credited deposit taken into execution\n (execution.input_amount): after the deposit network fee, so the\n deposit's Deposit.amount less its Deposit.network_fee, rounded down to\n the token's smallest unit. At the source\n asset's USD price when it was taken in, in base units of 18 decimals,\n rounded down. Set once, within minutes of that moment, and never\n repriced. Unset until then, and for good when no current price valued\n it in time or the QuickSwap predates USD values; never zero for unknown.\n Setting it increments version.",
             "protoRef": "swap.quickswap.v1.TokenAmount"
           },
           {
             "name": "delivered_value_usd",
             "jsonName": "deliveredValueUsd",
             "number": 32,
-            "doc": "USD value of what the destination is paid (the DESTINATION withdrawal's\n amount: after service, broker and affiliate fees, before its network\n fee), at the destination asset's USD price when that payout was\n requested, in base units of 18 decimals, rounded down. Set only once\n that withdrawal is FINALIZED; unset for good when no current price\n valued the payout within minutes of its request or the QuickSwap\n predates USD values; never zero for unknown.",
+            "doc": "USD value of the destination payout before its withdrawal network fee,\n after service, broker and affiliate fees, at the payout amount when the\n value was recorded: usually the DESTINATION withdrawal's\n Withdrawal.amount plus its Withdrawal.network_fee, up to rounding to the\n token's smallest unit. A payout that did not pay and was sent again for\n another amount after the value was recorded keeps the value of the\n earlier amount: it is never repriced. For a completed QuickSwap,\n ExplorerQuickSwap.destination_valued_amount states the amount. At the\n destination asset's USD price when that payout was requested, in base\n units of 18 decimals, rounded down. Set only once that withdrawal is\n FINALIZED; unset for good when no current price valued the payout\n within minutes of its request or the QuickSwap predates USD values;\n never zero for unknown.",
             "protoRef": "swap.quickswap.v1.TokenAmount"
           }
         ]
@@ -6073,7 +6251,7 @@
             "name": "fees",
             "jsonName": "fees",
             "number": 8,
-            "doc": "Fee components for deposit_amount at quoted_at: each leg's\n service, broker and affiliate or referral fees, in that order, legs in\n route order (a bridge has one set, charged at payout), then network fees.\n Affiliates are in ascending account_id order. Zero fees are omitted.\n See QuoteFee for trading and bridge rounding. QuickSwap.charged_fees\n reports the service, broker, affiliate and referral fees as charged,\n and Deposit.network_fee and Withdrawal.network_fee report the network fees.",
+            "doc": "Fee components for deposit_amount at quoted_at: each leg's\n service, broker and affiliate or referral fees, in that order, legs in\n route order (a bridge has one set, charged at payout), then network fees.\n Affiliates are in ascending numeric account ID order. Sorting the acc_\n or decimal strings lexicographically can give a different order. Zero\n fees are omitted.\n See QuoteFee for trading and bridge rounding. QuickSwap.charged_fees\n reports the service, broker, affiliate and referral fees as charged,\n and Deposit.network_fee and Withdrawal.network_fee report the network fees.",
             "repeated": true,
             "protoRef": "swap.quickswap.v1.QuoteFee"
           },
@@ -6435,7 +6613,7 @@
             "name": "source_volume_usd",
             "jsonName": "sourceVolumeUsd",
             "number": 3,
-            "doc": "USD value of the deposited amounts that have one.",
+            "doc": "USD value of the deposited amounts that have one, after the deposit\n network fee, as ExplorerQuickSwap.source_value_usd.",
             "protoScalar": "string",
             "jsonType": "string"
           },
@@ -6443,7 +6621,7 @@
             "name": "destination_volume_usd",
             "jsonName": "destinationVolumeUsd",
             "number": 4,
-            "doc": "USD value of the delivered amounts that have one.",
+            "doc": "USD value of the delivered amounts that have one, before the withdrawal\n network fee, each at the payout amount when its value was recorded, as\n ExplorerQuickSwap.destination_value_usd.",
             "protoScalar": "string",
             "jsonType": "string"
           },
@@ -6722,14 +6900,46 @@
             "name": "deposited_value_usd",
             "jsonName": "depositedValueUsd",
             "number": 11,
-            "doc": "USD value of the credited deposit taken into execution\n (execution.input_amount), at the source asset's USD price when it was\n taken in, in base units of 18 decimals, rounded down. Set once, within\n minutes of that moment, and never repriced. Unset until then, and for\n good when no current price valued it in time or the QuickSwap predates\n USD values; never zero for unknown.\n As on QuickSwap.",
+            "doc": "USD value of the credited deposit taken into execution, after the\n deposit network fee: deposited_amount less deposit_network_fee, rounded\n down to the token's smallest unit. At the\n source asset's USD price when it was taken in, in base units of 18\n decimals, rounded down. Set once, within minutes of that moment, and\n never repriced. Unset until then, and for good when no current price\n valued it in time or the QuickSwap predates USD values; never zero for\n unknown. As QuickSwap.deposited_value_usd.",
             "protoRef": "swap.quickswap.v1.TokenAmount"
           },
           {
             "name": "delivered_value_usd",
             "jsonName": "deliveredValueUsd",
             "number": 12,
-            "doc": "USD value of what the destination is paid (the DESTINATION withdrawal's\n amount: after service, broker and affiliate fees, before its network\n fee), at the destination asset's USD price when that payout was\n requested, in base units of 18 decimals, rounded down. Set only once\n that withdrawal is FINALIZED; unset for good when no current price\n valued the payout within minutes of its request or the QuickSwap\n predates USD values; never zero for unknown.\n As on QuickSwap.",
+            "doc": "USD value of the destination payout before its withdrawal network fee,\n after service, broker and affiliate fees, at the payout amount when the\n value was recorded: usually the DESTINATION withdrawal's amount plus its\n network fee, but a payout sent again for another amount after the value\n was recorded keeps the value of the earlier amount. At the\n destination asset's USD price when that payout was requested, in base\n units of 18 decimals, rounded down.\n Set only once that withdrawal is FINALIZED; unset for good when no\n current price valued the payout within minutes of its request or the\n QuickSwap predates USD values; never zero for unknown. As\n QuickSwap.delivered_value_usd.",
+            "protoRef": "swap.quickswap.v1.TokenAmount"
+          },
+          {
+            "name": "terminal_at",
+            "jsonName": "terminalAt",
+            "number": 13,
+            "doc": "When status became terminal; unset while not terminal. As\n QuickSwap.terminal_at: unlike updated_at, a later change to a terminal\n QuickSwap, such as its USD values being set, never moves it.",
+            "protoRef": "google.protobuf.Timestamp",
+            "jsonType": "string",
+            "format": "date-time"
+          },
+          {
+            "name": "deposited_zipped_asset_id",
+            "jsonName": "depositedZippedAssetId",
+            "number": 14,
+            "doc": "Asset and network of the deposit the QuickSwap took, as a\n zipped_asset_id: the deposit whose funds it executes, or returns when it\n cannot execute them, such as a deposit of another asset than\n terms.source_zipped_asset_id (WRONG_ASSET). As Deposit.zipped_asset_id\n of that deposit in QuickSwap.deposits, which also lists the deposits\n the QuickSwap did not take. Zero while no deposit has been taken, until\n its asset has been identified, and when the asset is not a supported\n route.",
+            "protoScalar": "uint32",
+            "jsonType": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "deposited_amount",
+            "jsonName": "depositedAmount",
+            "number": 15,
+            "doc": "Amount of that deposit, before the deposit network fee, in\n deposited_zipped_asset_id's token units, as Deposit.amount. Unset while\n deposited_zipped_asset_id is zero.",
+            "protoRef": "swap.quickswap.v1.TokenAmount"
+          },
+          {
+            "name": "deposit_network_fee",
+            "jsonName": "depositNetworkFee",
+            "number": 16,
+            "doc": "Network fee withheld from that deposit when it was taken in, in the same\n units, as Deposit.network_fee: deposited_amount less this fee is the\n amount deposited_value_usd values, rounded down to the token's smallest\n unit. Zero when none was charged. Unset\n until the deposit has been taken in, and on a deposit returned without\n being credited.",
             "protoRef": "swap.quickswap.v1.TokenAmount"
           }
         ]
@@ -6851,7 +7061,7 @@
     {
       "name": "swap.quickswap.v1.QuoteFee",
       "kind": "message",
-      "doc": "QuoteFee is one fee component of a quote. On a trading route, SERVICE,\n BROKER, AFFILIATE and REFERRAL are charged separately on each fill in the\n asset received (base asset on a buy, quote on a sell).\n A change in the deposit or fill price can increase or decrease the charge.\n\n On a same-asset bridge, those fees are charged at payout on the deposit\n credited after the deposit network fee. If the destination token has too\n few decimal places to express a fee exactly, the displayed amount rounds\n up to the nearest representable amount.",
+      "doc": "QuoteFee is one fee component of a quote. On a trading route, SERVICE,\n BROKER, AFFILIATE and REFERRAL are charged separately on each fill in the\n asset received (base asset on a buy, quote on a sell).\n A change in the deposit or fill price can increase or decrease the charge.\n\n On a same-asset bridge, those fees are charged at payout on the deposit\n credited after the deposit network fee. If any of those rates is nonzero\n and the destination token has fewer decimals than the asset's platform\n precision, the quote request returns QUOTE_UNAVAILABLE.",
       "message": {
         "fields": [
           {
@@ -6874,7 +7084,7 @@
             "name": "amount",
             "jsonName": "amount",
             "number": 3,
-            "doc": "Fee in zipped_asset_id's token units; for a trading fee of the first leg\n of a two-leg route, in the intermediate asset at its trading precision\n (amount.decimals). A REFUND_NETWORK fee, though paid in the intermediate\n asset, is in the refund route's token units and precision (0.72 USDT on\n a 6-decimal route is 720000 with decimals 6). Trading quote fee lines\n are estimates at the quoted prices, rounded up; the charge is computed\n on the filled amount and rounded down. On a bridge, the combined fee\n is the credited deposit times the total fee rate, rounded down to the\n asset's platform precision. Each recipient gets the increase in that\n rounded total as its rate is added: service first, then broker, then\n each affiliate in the order its AFFILIATE line appears in fees (or the\n referral commission shown as REFERRAL).\n For 9,999 platform units at 2, 3 and 1 basis points respectively, the\n charges are 1, 3 and 1 units, totaling 5. This field displays the charge in\n destination token units, rounding up if necessary. It equals the charge\n for the same credited amount and fee terms when those units can express\n the charge exactly. A different deposit or deposit network fee changes\n the credited amount.",
+            "doc": "Fee in zipped_asset_id's token units; for a trading fee of the first leg\n of a two-leg route, in the intermediate asset at its trading precision\n (amount.decimals). A REFUND_NETWORK fee, though paid in the intermediate\n asset, is in the refund route's token units and precision (0.72 USDT on\n a 6-decimal route is 720000 with decimals 6). On a trading route, each\n recipient's fee line is an estimate at the quoted prices, rounded up for\n display. For each actual fill, each recipient's rate applies to the\n amount received and the charge rounds down to 18 decimals. A bridge\n rounds the credit down to whole platform units, applies the combined\n rate and rounds the total fee down to whole platform units.\n Each recipient gets the increase in the rounded total as its rate is\n added: first service, then broker, then each affiliate in the order its\n AFFILIATE line appears in fees (or the referral shown as REFERRAL).\n For 9,999 platform units at 2, 3 and 1 basis points respectively, the\n charges are 1, 3 and 1 units, totaling 5. For the same credited amount\n and fee terms, every quoted bridge fee line (SERVICE, BROKER, AFFILIATE\n or REFERRAL) equals its payout charge exactly in destination token units.\n A different deposit or deposit network fee changes the credited amount.",
             "protoRef": "swap.quickswap.v1.TokenAmount"
           },
           {
@@ -7728,7 +7938,7 @@
             "name": "affiliates",
             "jsonName": "affiliates",
             "number": 2,
-            "doc": "Affiliate fees, in ascending account_id order.",
+            "doc": "Affiliate fees, in ascending numeric account ID order.",
             "repeated": true,
             "protoRef": "swap.quickswap.v1.AffiliateShare"
           }
@@ -9304,7 +9514,7 @@
           {
             "name": "VAULT_DISABLED",
             "number": 2,
-            "doc": "New QuickSwaps naming the vault are refused with AFFILIATE_VAULT_UNKNOWN.\n QuickSwaps already created still credit it."
+            "doc": "New QuickSwaps naming the vault are refused with AFFILIATE_VAULT_DISABLED.\n QuickSwaps already created still credit it."
           }
         ]
       }
@@ -9369,14 +9579,14 @@
             "name": "amount",
             "jsonName": "amount",
             "number": 7,
-            "doc": "Amount delivered to address after the network fee, in zipped_asset_id's\n token units; set once FINALIZED. Like tx_hash, it is the amount recorded\n for this withdrawal and can be corrected for up to 24 hours after the\n QuickSwap ends (terminal_at). Unset on the RETURN of a deposit returned\n because its risk screen failed (SOURCE_SCREENING_FAILED): that return is\n sent from the deposit address and reports no delivered amount. Unset on\n a COMPLIANCE_TRANSFER too.",
+            "doc": "Amount delivered to address after the network fee (network_fee), in\n zipped_asset_id's token units, rounded down to the token's smallest\n unit; set once FINALIZED. Like tx_hash, it is the amount recorded for\n this withdrawal and can be corrected for up to 24 hours after the\n QuickSwap ends (terminal_at). Unset on the RETURN of a deposit returned\n because its risk screen failed (SOURCE_SCREENING_FAILED): that return is\n sent from the deposit address and reports no delivered amount. Unset on\n a COMPLIANCE_TRANSFER too.",
             "protoRef": "swap.quickswap.v1.TokenAmount"
           },
           {
             "name": "network_fee",
             "jsonName": "networkFee",
             "number": 8,
-            "doc": "Actual network fee withheld from this withdrawal, in the same units; set\n once FINALIZED. Can be corrected for up to 24 hours after the QuickSwap\n ends, like amount. Unset on the RETURN of a deposit returned because its\n risk screen failed, and on a COMPLIANCE_TRANSFER, like amount.",
+            "doc": "Actual network fee withheld from this withdrawal, in the same units,\n rounded down like amount; set once FINALIZED, and unset or zero when\n none was withheld. Can be corrected for up to 24 hours after the QuickSwap\n ends, like amount. Unset on the RETURN of a deposit returned because its\n risk screen failed, and on a COMPLIANCE_TRANSFER, like amount.",
             "protoRef": "swap.quickswap.v1.TokenAmount"
           },
           {

@@ -19,19 +19,23 @@ enum DustAssetEligibility {
   DUST_ASSET_ELIGIBILITY_ELIGIBLE = 1;
   // The asset is the conversion's target; it is never a source.
   DUST_ASSET_ELIGIBILITY_TARGET_ASSET = 2;
-  // An open market accepts an order for the balance at the current index price:
-  // sell it, or for an asset only quoted, spend it, instead.
+  // The step-rounded balance meets an open market's minimum quantity and
+  // notional for a Market Sell at its default slippage. This estimate uses
+  // current index prices. The live order price may give a different minimum.
   DUST_ASSET_ELIGIBILITY_TRADABLE = 3;
   // The balance is worth more than 10 USD.
   DUST_ASSET_ELIGIBILITY_ABOVE_VALUE_LIMIT = 4;
-  // The asset, or the quote asset of a market it trades on, has no current
-  // index price. A balance without a price is never valued at zero.
+  // The source asset has no current USD index price. Its USD value is unset.
   DUST_ASSET_ELIGIBILITY_NO_PRICE = 5;
   // The asset is not convertible.
   DUST_ASSET_ELIGIBILITY_UNSUPPORTED_ASSET = 6;
   // One conversion takes at most 20 balances, the highest-valued first; this
-  // one waits for the next conversion.
+  // one waits for the next conversion. It is not a property of the balance:
+  // a quote's source_asset_ids can select it.
   DUST_ASSET_ELIGIBILITY_SOURCE_LIMIT = 7;
+  // The account has no available Trading balance of the asset. Only a refusal
+  // of a quote's source_asset_ids names it; balance lists never hold it.
+  DUST_ASSET_ELIGIBILITY_NO_BALANCE = 8;
 }
 
 // DustConversionState is a conversion's public state.
@@ -57,8 +61,8 @@ message DustBalance {
   polyester.type.v1.U128 amount_e18 = 2;
   // Whether the balance converts, and why not otherwise.
   DustAssetEligibility eligibility = 3;
-  // The balance's USD value in 18-decimal fixed point, rounded down. Unset when
-  // the asset has no current price.
+  // The balance's USD value in 18-decimal fixed point, rounded down. Set for
+  // every asset with a current USD index price, including the target.
   polyester.type.v1.U128 usd_value_e18 = 4;
 }
 
@@ -154,6 +158,20 @@ message QuoteDustConversionRequest {
   fixed64 subaccount_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
   // Target asset id, one of ListDustBalances' targets.
   uint32 target_asset_id = 2 [(buf.validate.field).uint32.gt = 0];
+  // Optional asset ids of the balances to convert: at most 20 distinct
+  // positive ids. Empty means every eligible balance, the highest-valued 20
+  // first. Each selected balance is judged by the same rules as without a
+  // selection, except the 20-balance limit, which applies to the selection
+  // itself: a balance listed DUST_ASSET_ELIGIBILITY_SOURCE_LIMIT can be
+  // selected. Each selected balance must be eligible; otherwise the quote is
+  // refused with DUST_NOT_ELIGIBLE, naming every selected id that is not.
+  repeated uint32 source_asset_ids = 3 [(buf.validate.field).repeated = {
+    unique: true
+    max_items: 20
+    items: {
+      uint32: {gt: 0}
+    }
+  }];
 }
 
 // QuoteDustConversionResponse is a quote valid for 30 seconds.
@@ -174,7 +192,8 @@ message QuoteDustConversionResponse {
   // to the target's quantity precision.
   polyester.type.v1.U128 payout_e18 = 6;
   // Every nonzero available Trading balance, sources and others, in asset id
-  // order.
+  // order. With source_asset_ids, only the selected balances: every one a
+  // source.
   repeated DustBalance balances = 7;
   // Prices of the sources and the target, in asset id order.
   repeated DustAssetPrice prices = 8;
@@ -202,6 +221,31 @@ message CreateDustConversionResponse {
   // The conversion: completed, or still processing when its outcome is not
   // known yet.
   DustConversion conversion = 1;
+}
+
+// DustNotEligibleDetail explains a DUST_NOT_ELIGIBLE refusal of
+// CreateDustConversion or QuoteDustConversion. ConnectRPC errors carry it
+// beside ErrorDetail. REST continues to return the DUST_NOT_ELIGIBLE code in
+// its problem response, unchanged.
+message DustNotEligibleDetail {
+  // The quoted balances that no longer convert as dust or, for
+  // QuoteDustConversion, the selected ones that do not, in ascending asset id
+  // order. Empty when payout_rounds_to_zero is true.
+  repeated DustIneligibleSource sources = 1;
+  // True when every quoted balance still converts as dust but their payout,
+  // less the fee, rounds down to zero in the target asset's quantity
+  // precision. Always false for QuoteDustConversion.
+  bool payout_rounds_to_zero = 2;
+}
+
+// DustIneligibleSource is one quoted or selected balance that does not
+// convert as dust.
+message DustIneligibleSource {
+  // Canonical public unified asset id.
+  uint32 asset_id = 1;
+  // Why the balance does not convert, judged at current index prices: never
+  // DUST_ASSET_ELIGIBILITY_ELIGIBLE or DUST_ASSET_ELIGIBILITY_SOURCE_LIMIT.
+  DustAssetEligibility eligibility = 2;
 }
 
 // GetDustConversionRequest reads one of the account's conversions.
@@ -277,14 +321,17 @@ service DustConversionService {
     option (polyester.api.authentication_methods) = API_KEY;
   }
 
-  // Price the account's dust into a target. The quote is valid for 30 seconds
-  // and reserves nothing.
+  // Price the account's dust into a target: every eligible balance, or only
+  // those source_asset_ids selects. The quote is valid for 30 seconds and
+  // reserves nothing.
   //
   // Errors:
-  // - INVALID_ARGUMENT: INVALID_REQUEST (target_asset_id is not a target) or
+  // - INVALID_ARGUMENT: INVALID_REQUEST (target_asset_id is not a target, or
+  //   source_asset_ids holds 0, a repeated id or more than 20 ids) or
   //   INVALID_SUBACCOUNT_ID.
-  // - FAILED_PRECONDITION: DUST_TARGET_UNAVAILABLE (the target cannot be paid
-  //   now or has no current price) or SOURCE_ACCOUNT_INACTIVE.
+  // - FAILED_PRECONDITION: DUST_NOT_ELIGIBLE (a selected balance is not
+  //   eligible), DUST_TARGET_UNAVAILABLE (the target cannot be paid now or has
+  //   no current price) or SOURCE_ACCOUNT_INACTIVE.
   // - NOT_FOUND: SUBACCOUNT_NOT_FOUND.
   // - PERMISSION_DENIED: PERMISSION_DENIED or POLICY_DENIED.
   // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry later.
@@ -300,7 +347,8 @@ service DustConversionService {
   // Errors:
   // - FAILED_PRECONDITION: DUST_QUOTE_EXPIRED, DUST_PRICE_MOVED (the payout fell
   //   more than 1% below the quote), DUST_NOT_ELIGIBLE (a quoted balance is no
-  //   longer dust), DUST_TARGET_UNAVAILABLE, DUST_BALANCE_CHANGED (a source
+  //   longer dust, or the payout rounds to zero; over ConnectRPC a
+  //   DustNotEligibleDetail says which balances and why), DUST_TARGET_UNAVAILABLE, DUST_BALANCE_CHANGED (a source
   //   balance moved since the quote) or DUST_CONVERSION_FAILED.
   // - RESOURCE_EXHAUSTED: DUST_WINDOW_ACTIVE (the account converted within the
   //   last 6 hours or a conversion is still processing), DUST_DAILY_LIMIT or

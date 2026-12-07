@@ -7,6 +7,7 @@ import "buf/validate/validate.proto";
 import "gnostic/openapi/v3/annotations.proto";
 import "google/protobuf/timestamp.proto";
 import "polyester/api/options.proto";
+import "polyester/type/v1/u128.proto";
 
 option go_package = "github.com/Fabric-Labs/polyester-sdk-go/gen/notifications/v1;notificationsv1";
 // Document-level OpenAPI metadata for the Notification API.
@@ -64,6 +65,21 @@ enum NotificationType {
   // Category SECURITY; detail admin_key_action. If nobody on the account
   // made the change, revoke the admin key and review the account's API keys.
   ADMIN_KEY_ACTION = 5;
+  // An auto-withdraw payout completed on chain. Category AUTO_WITHDRAW;
+  // detail auto_withdraw.
+  AUTO_WITHDRAW_PAYOUT_SENT = 6;
+  // An auto-withdraw payout failed. Category AUTO_WITHDRAW; detail
+  // auto_withdraw, whose funds_location says where its funds are.
+  AUTO_WITHDRAW_PAYOUT_FAILED = 7;
+  // An auto-withdraw rule paused itself and pays nothing until it is
+  // resumed. Category AUTO_WITHDRAW; detail auto_withdraw, whose reason says
+  // why. A person who may manage the account's auto-withdraw rules resumes
+  // it with a fresh step-up, after fixing what paused it.
+  AUTO_WITHDRAW_RULE_PAUSED = 8;
+  // A fixed-amount auto-withdraw payout was skipped: the account's balance
+  // could not cover the amount, and nothing was paid. Category
+  // AUTO_WITHDRAW; detail auto_withdraw.
+  AUTO_WITHDRAW_PAYOUT_SKIPPED_INSUFFICIENT_BALANCE = 9;
 }
 
 // NotificationCategory groups notification types for filtering and counts.
@@ -75,6 +91,9 @@ enum NotificationCategory {
   // Security of the account, such as actions approved from a linked
   // Telegram account.
   SECURITY = 2;
+  // Auto-withdraw payouts and rules of the account, its sub-accounts and the
+  // QuickSwap broker vaults the caller manages payouts of.
+  AUTO_WITHDRAW = 3;
 }
 
 // ReadState filters notifications by whether the caller has read them.
@@ -119,6 +138,8 @@ message Notification {
     TelegramLinkNotice telegram_link = 13;
     // The admin API key's change.
     AdminKeyActionNotice admin_key_action = 14;
+    // The auto-withdraw payout or rule pause.
+    AutoWithdrawNotice auto_withdraw = 15;
   }
 }
 
@@ -167,6 +188,16 @@ enum TelegramApprovalAction {
   CONVERT_DUST = 10;
   // Cancel a Swap placed by the account holder.
   CANCEL_SWAP = 11;
+  // Stop a trading bot, keeping or cancelling its open orders as approved.
+  STOP_BOT = 12;
+  // Resume a paused trading bot, which trades again with its configuration
+  // and allocated funds.
+  RESUME_BOT = 13;
+  // Return a stopped trading bot's available balances to the main account.
+  RETURN_BOT_FUNDS = 14;
+  // Claim today's daily reward, paid to the main account or a sub-account it
+  // owns.
+  CLAIM_DAILY_REWARD = 15;
 }
 
 // NoticeField is one labelled value of a notice, for example "Market" and
@@ -527,6 +558,90 @@ service NotificationService {
       tags: "Notification Service"
     };
   }
+}
+
+// AutoWithdrawFundsLocation is where the funds of a failed auto-withdraw
+// payout are, as chain.withdraw.v1.AutoWithdrawStepState STEP_FAILED
+// describes it.
+enum AutoWithdrawFundsLocation {
+  // Not set: the notice is not of a failed payout.
+  FUNDS_LOCATION_UNSPECIFIED = 0;
+  // The payout failed before it left the account: the funds stay on the
+  // account.
+  FUNDS_ON_ACCOUNT = 1;
+  // Zipper rejected the withdrawal: amount_e18 less its network fee is
+  // refunded, as zTokens, to the account's smart account wallet, not to the
+  // account's balance, and the network fee is not refunded.
+  FUNDS_REFUNDED_TO_SMART_ACCOUNT_WALLET = 2;
+  // The withdrawal's execution failed after its destination transaction was
+  // sent: Zipper reviews it and settles it outside Polyester Chain; nothing
+  // is returned to the account.
+  FUNDS_SETTLED_OUTSIDE_POLYESTER_CHAIN = 3;
+}
+
+// AutoWithdrawNotice is one auto-withdraw payout outcome or rule pause, as
+// the auto-withdraw records show it. The notification's type says which.
+// Read the rule with chain.withdraw.v1.AutoWithdrawService.GetAutoWithdrawRule
+// for the account it belongs to (subaccount_id, or the main account) and its
+// runs with ListAutoWithdrawRuns; for a QuickSwap broker vault, read the run
+// with swap.quickswap.v1.QuickSwapBrokerService.GetPayout (broker and run_id)
+// and the rule with ListVaultPayoutRules.
+message AutoWithdrawNotice {
+  // Public ID of the main account the rule belongs to, or that owns the
+  // sub-account it belongs to. For a QuickSwap broker vault, the broker's
+  // main account.
+  fixed64 account_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
+  // Public ID of the sub-account the rule belongs to, such as a QuickSwap
+  // broker vault; 0 when the rule belongs to the main account.
+  fixed64 subaccount_id = 2 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
+  // Broker name when the rule belongs to a QuickSwap broker vault; empty
+  // otherwise.
+  string broker = 3;
+  // Public ID of the rule.
+  fixed64 rule_id = 4 [(polyester.api.id_kind) = ID_KIND_AUTO_WITHDRAW_RULE];
+  // The rule version: the version the run executed, or the version that
+  // paused.
+  uint32 rule_version = 5;
+  // Public ID of the run; 0 for a pause no payout caused.
+  fixed64 run_id = 6 [(polyester.api.id_kind) = ID_KIND_AUTO_WITHDRAW_RUN];
+  // Ledger asset of the payout; for a pause, the asset whose payout paused
+  // the rule, zero when no payout did.
+  uint32 asset_id = 7;
+  // The payout's amount, in 18-decimal asset units. For
+  // AUTO_WITHDRAW_PAYOUT_SENT, the gross amount withdrawn from the account,
+  // network fee included, as chain.withdraw.v1.AutoWithdrawStep.amount_e18:
+  // the destination receives it less the network fee. For
+  // AUTO_WITHDRAW_PAYOUT_FAILED, the gross amount of the attempted payout,
+  // network fee included; funds_location says where those funds are. For
+  // AUTO_WITHDRAW_PAYOUT_SKIPPED_INSUFFICIENT_BALANCE, the fixed amount the
+  // destination was to receive; the network fee comes on top of it. Unset for
+  // AUTO_WITHDRAW_RULE_PAUSED.
+  polyester.type.v1.U128 amount_e18 = 8;
+  // External destination chain identifier of the payout; 0 for a pause no
+  // payout caused.
+  uint64 destination_chain_id = 9;
+  // Canonical destination address of the payout; empty for a pause no payout
+  // caused.
+  string destination_address = 10;
+  // Destination-network transaction hash: the delivery for
+  // AUTO_WITHDRAW_PAYOUT_SENT, and for AUTO_WITHDRAW_PAYOUT_FAILED the
+  // destination transaction of a withdrawal whose execution failed after it
+  // was sent; empty otherwise.
+  string tx_hash = 11;
+  // Where the funds are; set only for AUTO_WITHDRAW_PAYOUT_FAILED.
+  AutoWithdrawFundsLocation funds_location = 12;
+  // Machine-readable reason: for AUTO_WITHDRAW_PAYOUT_FAILED, the failed
+  // step's reason (chain.withdraw.v1.AutoWithdrawStep.reason), such as
+  // withdrawal_refused, withdrawal_released or withdrawal_failed; for
+  // AUTO_WITHDRAW_RULE_PAUSED, the pause's reason
+  // (chain.withdraw.v1.AutoWithdrawPause.reason): destination_not_whitelisted,
+  // destination_invalid, authority_revoked, or reauthorization_required when
+  // the rule's signed authorization expired and a person who may manage the
+  // rule must sign it again with a fresh step-up; empty otherwise.
+  string reason = 13;
+  // When it happened: when the payout completed, failed or was skipped, or
+  // when the rule paused.
+  google.protobuf.Timestamp occurred_at = 14;
 }
 
 // TelegramLinkNotice is a Telegram account linked to the caller's account, as
