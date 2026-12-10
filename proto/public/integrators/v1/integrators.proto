@@ -1,0 +1,389 @@
+syntax = "proto3";
+
+package integrators.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/field_behavior.proto";
+import "google/protobuf/field_mask.proto";
+import "google/protobuf/timestamp.proto";
+import "polyester/api/options.proto";
+
+option go_package = "github.com/Fabric-Labs/polyester-sdk-go/gen/integrators/v1;integratorsv1";
+
+// Status of an integrator profile.
+enum IntegratorStatus {
+  // No status specified.
+  STATUS_UNSPECIFIED = 0;
+  // The integrator may be approved, and orders it places for accounts that
+  // approved it may carry its fee.
+  ACTIVE = 1;
+  // Polyester suspended the integrator: it cannot be approved, and the
+  // approvals it had are being removed. Only Polyester lifts a suspension.
+  SUSPENDED = 2;
+  // The integrator deregistered: it cannot be approved, and the approvals
+  // it had are being removed. It may register again once they are gone.
+  DEREGISTERED = 3;
+}
+
+// Domain error codes of the integrator services, carried in an
+// IntegratorErrorDetail beside the error's status code.
+enum IntegratorErrorCode {
+  // No integrator error code specified.
+  INTEGRATOR_UNSPECIFIED = 0;
+  // The call needs the account's signed-in website session; an API key or a
+  // connected app cannot make it.
+  INTEGRATOR_SESSION_REQUIRED = 1;
+  // The integrator is not active: it was suspended or deregistered, or it
+  // never registered.
+  INTEGRATOR_NOT_ACTIVE = 2;
+  // The main account already has an integrator profile. A deregistered
+  // profile registers again only once its approvals have all been removed.
+  INTEGRATOR_PROFILE_EXISTS = 3;
+  // The account already approves 10 integrators: revoke one first.
+  INTEGRATOR_APPROVAL_LIMIT_REACHED = 4;
+  // Integrators are not available yet.
+  INTEGRATOR_DISABLED = 5;
+  // No integrator profile exists for this integrator ID.
+  INTEGRATOR_NOT_FOUND = 6;
+  // The maximum fee is above the maximum the integrator declared.
+  INTEGRATOR_FEE_ABOVE_DECLARED_MAX = 7;
+  // The payout account is neither the main account nor one of its
+  // subaccounts.
+  INTEGRATOR_PAYOUT_ACCOUNT_INVALID = 8;
+}
+
+// Machine-readable detail of an integrator refusal.
+message IntegratorErrorDetail {
+  // Domain error code.
+  IntegratorErrorCode code = 1;
+  // Human-readable explanation.
+  string message = 2;
+}
+
+// An integrator as an account considering it sees it. The name and website
+// are declared by the integrator: Polyester does not check them.
+message Integrator {
+  // Integrator ID: the public account ID of the integrator's main account.
+  fixed64 integrator_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
+  // Name the integrator declared. Not checked by Polyester.
+  string name = 2;
+  // Website the integrator declared, an https URL. Not checked by Polyester.
+  string website = 3;
+  // Highest fee the integrator declared it charges, in tenths of a basis
+  // point of each fill's fee basis, 1 to 500 (0.001 % to 0.5 %). An approval
+  // may not exceed it.
+  uint32 max_fee_tenth_bps = 4;
+  // Current status.
+  IntegratorStatus status = 5;
+}
+
+// The main account's own integrator profile.
+message IntegratorProfile {
+  // The integrator as accounts see it.
+  Integrator integrator = 1;
+  // Account the integrator's fees are paid out to: the main account or one
+  // of its subaccounts.
+  fixed64 payout_account_id = 2 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
+  // Revision of the profile, raised by every change. UpdateIntegrator takes
+  // it as expected_revision.
+  uint64 revision = 3;
+  // Time the current status began.
+  google.protobuf.Timestamp status_since = 4;
+  // Time the main account first registered as an integrator.
+  google.protobuf.Timestamp registered_at = 5;
+}
+
+// Mutable fields of an integrator profile.
+message IntegratorProfileSpec {
+  // Name shown to accounts considering an approval, 1 to 64 characters,
+  // without control characters.
+  string name = 1 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 64
+  }];
+  // Website shown to accounts considering an approval: an https URL of at
+  // most 256 characters.
+  string website = 2 [(buf.validate.field).string = {
+    prefix: "https://"
+    min_len: 9
+    max_len: 256
+  }];
+  // Account the integrator's fees are paid out to: the main account or one
+  // of its subaccounts.
+  fixed64 payout_account_id = 3 [
+    (polyester.api.id_kind) = ID_KIND_ACCOUNT,
+    (buf.validate.field).fixed64.gt = 0
+  ];
+  // Highest fee the integrator charges, in tenths of a basis point of each
+  // fill's fee basis, 1 to 500 (0.001 % to 0.5 %). Lowering it does not
+  // lower the approvals accounts already gave; raising it does not raise
+  // them either.
+  uint32 max_fee_tenth_bps = 4 [(buf.validate.field).uint32 = {
+    gte: 1
+    lte: 500
+  }];
+}
+
+// Request to register the main account as an integrator.
+message RegisterIntegratorRequest {
+  // The profile to register. Every field is required.
+  IntegratorProfileSpec profile = 1 [
+    (buf.validate.field).required = true,
+    (google.api.field_behavior) = REQUIRED
+  ];
+}
+
+// The registered profile.
+message RegisterIntegratorResponse {
+  // The profile, active.
+  IntegratorProfile profile = 1;
+}
+
+// Request to read the main account's own integrator profile.
+message GetIntegratorProfileRequest {}
+
+// The main account's integrator profile.
+message GetIntegratorProfileResponse {
+  // The profile.
+  IntegratorProfile profile = 1;
+}
+
+// Request to change the main account's integrator profile.
+message UpdateIntegratorRequest {
+  // Candidate values for the fields update_mask selects.
+  IntegratorProfileSpec profile = 1 [
+    (buf.validate.field).required = true,
+    (google.api.field_behavior) = REQUIRED
+  ];
+  // Fields to change, relative to profile: name, website,
+  // payout_account_id, max_fee_tenth_bps. Required, non-empty, and never
+  // "*".
+  google.protobuf.FieldMask update_mask = 2 [
+    (buf.validate.field).required = true,
+    (google.api.field_behavior) = REQUIRED
+  ];
+  // Revision of the latest read. A stale revision fails with a conflict
+  // before no-op detection.
+  uint64 expected_revision = 3 [
+    (buf.validate.field).uint64.gt = 0,
+    (google.api.field_behavior) = REQUIRED
+  ];
+}
+
+// The updated profile.
+message UpdateIntegratorResponse {
+  // The profile.
+  IntegratorProfile profile = 1;
+}
+
+// Request to deregister the main account as an integrator.
+message DeregisterIntegratorRequest {}
+
+// The deregistered profile.
+message DeregisterIntegratorResponse {
+  // The profile, deregistered.
+  IntegratorProfile profile = 1;
+}
+
+// IntegratorRegistrationService lets a main account register as an
+// integrator: a trading app, bot platform or broker that places spot orders
+// for accounts that approved it and adds its own fee, on top of Polyester's
+// fee, to those orders. Any main account may register, with no deposit.
+// Every call needs the main account's own signed-in website session; an API
+// key or a connected app is refused with PermissionDenied and
+// INTEGRATOR_SESSION_REQUIRED, and a subaccount member is refused with
+// PermissionDenied and AUTH_SUBACCOUNT_ACCESS_DENIED. Changes need an
+// MFA-elevated session, as they name the account fees are paid out to.
+service IntegratorRegistrationService {
+  option (polyester.api.docs_group) = "account";
+
+  // Register the main account as an integrator. Its account ID becomes its
+  // integrator ID. Refused with FailedPrecondition and
+  // INTEGRATOR_PROFILE_EXISTS when it already has a profile, unless that
+  // profile is deregistered and all its approvals are gone; such a profile
+  // becomes active again, and accounts approve it again.
+  rpc RegisterIntegrator(RegisterIntegratorRequest) returns (RegisterIntegratorResponse) {
+    option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.mfa_requirement) = MFA_RECENT;
+    option (polyester.api.hidden) = true;
+  }
+
+  // Read the main account's own integrator profile. NotFound with
+  // INTEGRATOR_NOT_FOUND when it has none.
+  rpc GetIntegratorProfile(GetIntegratorProfileRequest) returns (GetIntegratorProfileResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.hidden) = true;
+  }
+
+  // Change the main account's integrator profile. Only an active profile
+  // changes; any other is FailedPrecondition with INTEGRATOR_NOT_ACTIVE. A
+  // stale expected_revision is Aborted with AUTH_REVISION_CONFLICT.
+  rpc UpdateIntegrator(UpdateIntegratorRequest) returns (UpdateIntegratorResponse) {
+    option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.mfa_requirement) = MFA_RECENT;
+    option (polyester.api.hidden) = true;
+  }
+
+  // Deregister the main account as an integrator. Every approval of it is
+  // then removed; orders accounts place meanwhile may still carry its fee
+  // under the approvals they gave. Only an active profile deregisters; any
+  // other is FailedPrecondition with INTEGRATOR_NOT_ACTIVE. Fees already
+  // earned are still paid out to the payout account.
+  rpc DeregisterIntegrator(DeregisterIntegratorRequest) returns (DeregisterIntegratorResponse) {
+    option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.mfa_requirement) = MFA_RECENT;
+    option (polyester.api.hidden) = true;
+  }
+}
+
+// An account's approval of an integrator.
+message IntegratorFeeApproval {
+  // Account the approval belongs to: the main account or a subaccount.
+  fixed64 account_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
+  // Approved integrator.
+  fixed64 integrator_id = 2 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
+  // Highest fee the integrator may charge on the account's orders, in tenths
+  // of a basis point of each fill's fee basis, 1 to 500 (0.001 % to 0.5 %).
+  uint32 max_fee_tenth_bps = 3;
+  // Time the approval, or its latest change, was given.
+  google.protobuf.Timestamp approved_at = 4;
+}
+
+// Request to read an integrator for the approval page.
+message GetIntegratorRequest {
+  // Integrator ID.
+  fixed64 integrator_id = 1 [
+    (polyester.api.id_kind) = ID_KIND_ACCOUNT,
+    (buf.validate.field).fixed64.gt = 0,
+    (google.api.field_behavior) = REQUIRED
+  ];
+}
+
+// The integrator.
+message GetIntegratorResponse {
+  // The integrator, as it declared itself.
+  Integrator integrator = 1;
+}
+
+// Request to approve an integrator on an account, or to change the maximum
+// of an approval.
+message ApproveIntegratorFeeRequest {
+  // Account that approves: the main account or a subaccount.
+  fixed64 account_id = 1 [
+    (polyester.api.id_kind) = ID_KIND_ACCOUNT,
+    (buf.validate.field).fixed64.gt = 0,
+    (google.api.field_behavior) = REQUIRED
+  ];
+  // Integrator to approve.
+  fixed64 integrator_id = 2 [
+    (polyester.api.id_kind) = ID_KIND_ACCOUNT,
+    (buf.validate.field).fixed64.gt = 0,
+    (google.api.field_behavior) = REQUIRED
+  ];
+  // Highest fee the integrator may charge on the account's orders, in tenths
+  // of a basis point of each fill's fee basis, 1 to 500 (0.001 % to 0.5 %),
+  // and at most the integrator's declared maximum.
+  uint32 max_fee_tenth_bps = 3 [
+    (buf.validate.field).uint32 = {
+      gte: 1
+      lte: 500
+    },
+    (google.api.field_behavior) = REQUIRED
+  ];
+}
+
+// The approval.
+message ApproveIntegratorFeeResponse {
+  // The approval as it now stands.
+  IntegratorFeeApproval approval = 1;
+}
+
+// Request to revoke an approval.
+message RevokeIntegratorFeeRequest {
+  // Account the approval belongs to.
+  fixed64 account_id = 1 [
+    (polyester.api.id_kind) = ID_KIND_ACCOUNT,
+    (buf.validate.field).fixed64.gt = 0,
+    (google.api.field_behavior) = REQUIRED
+  ];
+  // Integrator to revoke.
+  fixed64 integrator_id = 2 [
+    (polyester.api.id_kind) = ID_KIND_ACCOUNT,
+    (buf.validate.field).fixed64.gt = 0,
+    (google.api.field_behavior) = REQUIRED
+  ];
+}
+
+// Empty response returned once the approval is gone.
+message RevokeIntegratorFeeResponse {}
+
+// Request to list an account's approvals.
+message ListIntegratorFeeApprovalsRequest {
+  // Account whose approvals to list: the main account or a subaccount.
+  fixed64 account_id = 1 [
+    (polyester.api.id_kind) = ID_KIND_ACCOUNT,
+    (buf.validate.field).fixed64.gt = 0,
+    (google.api.field_behavior) = REQUIRED
+  ];
+}
+
+// The account's approvals.
+message ListIntegratorFeeApprovalsResponse {
+  // Active approvals, oldest integrator ID first. An account has at most 10.
+  repeated IntegratorFeeApproval approvals = 1;
+}
+
+// IntegratorApprovalService lets an account approve integrators. An
+// integrator may add its own fee, on top of Polyester's fee, only to the
+// orders it places for an account that approved it, and only up to the
+// maximum the account approved. Each account (the main account or a
+// subaccount) approves on its own, at most 10 integrators. The main
+// account's owner approves for the main account and every subaccount it
+// owns; a member approves for a subaccount only as its admin. Anyone else is
+// refused with PermissionDenied and AUTH_SUBACCOUNT_ACCESS_DENIED.
+service IntegratorApprovalService {
+  option (polyester.api.docs_group) = "account";
+
+  // Read an integrator, to show the approval page. NotFound with
+  // INTEGRATOR_NOT_FOUND when no integrator has that ID.
+  rpc GetIntegrator(GetIntegratorRequest) returns (GetIntegratorResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.hidden) = true;
+  }
+
+  // Approve an integrator on an account, or change an approval's maximum.
+  // A new approval, or a higher maximum, needs MFA enrolled and a fresh
+  // step-up proof: it lets someone else charge the account. A lower or
+  // equal maximum needs only the session. Refused with FailedPrecondition
+  // and INTEGRATOR_NOT_ACTIVE for an integrator that is not active,
+  // INTEGRATOR_FEE_ABOVE_DECLARED_MAX above its declared maximum, and
+  // INTEGRATOR_APPROVAL_LIMIT_REACHED for an 11th integrator. API keys and
+  // connected apps are refused with INTEGRATOR_SESSION_REQUIRED.
+  rpc ApproveIntegratorFee(ApproveIntegratorFeeRequest) returns (ApproveIntegratorFeeResponse) {
+    option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.mfa_requirement) = MFA_CONDITIONAL;
+    option (polyester.api.hidden) = true;
+  }
+
+  // Revoke an approval. From then on, new orders naming the integrator are
+  // refused; orders already open keep the fee they were placed with, so
+  // cancel them to stop it. Revoking an approval that does not exist
+  // succeeds. API keys and connected apps are refused with
+  // INTEGRATOR_SESSION_REQUIRED.
+  rpc RevokeIntegratorFee(RevokeIntegratorFeeRequest) returns (RevokeIntegratorFeeResponse) {
+    option idempotency_level = IDEMPOTENT;
+    option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.hidden) = true;
+  }
+
+  // List an account's approvals. An API key needs the
+  // READ_INTEGRATOR_FEE_APPROVALS permission and a main-account scope.
+  rpc ListIntegratorFeeApprovals(ListIntegratorFeeApprovalsRequest) returns (ListIntegratorFeeApprovalsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.hidden) = true;
+  }
+}

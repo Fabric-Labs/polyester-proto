@@ -107,6 +107,10 @@ enum ErrorCode {
   // The result is larger than 24 KiB as JSON. Nothing is recorded and the
   // call still waits: submit a smaller result before its expires_at.
   UI_TOOL_RESULT_TOO_LARGE = 26;
+  // The page_token is not one a previous page of this listing returned to the
+  // caller: malformed, changed, or from another caller, conversation or
+  // subject. Start again from the first page, without page_token.
+  PAGE_TOKEN_INVALID = 27;
 }
 
 // ErrorDetail is attached to Assistant API errors as an error detail of type
@@ -1344,11 +1348,16 @@ message QuoteValue {
   string value = 2;
 }
 
-// PlaceOrdersPreview is the exact set of limit orders an approval places
-// together. The exchange may refuse some of them and accept the others.
+// PlaceOrdersPreview is the exact set of market and limit orders an approval
+// places together. The exchange may refuse some of them and accept the others.
 message PlaceOrdersPreview {
   // Every order, in the order the user gave them, each as typed values with
-  // its own estimated value and reference price.
+  // its own estimated value and reference price: a market or limit order
+  // (kind market, limit or pegged_limit), sized by quantity, quote_amount or
+  // quote_proceeds, with its attached exits when it has any. An order whose
+  // prices the user gave relative to another price carries them in its
+  // relative_prices, as one order's preview does; the orders of one set on
+  // one market share one read of that market.
   repeated OrderPreview orders = 1;
   // The estimated value of the whole set, one per quote asset, in the order
   // the assets first appear in orders: the exact sum of its orders' values in
@@ -2029,15 +2038,34 @@ message Destination {
   // lowercase letters, digits and hyphens, 1 to 64 characters.
   string id = 1 [(buf.validate.field).string.pattern = "^[a-z0-9][a-z0-9-]{0,63}$"];
   // Its name as the client shows it, for example "Subaccounts", 1 to 80
-  // characters.
-  string title = 2 [(buf.validate.field).string = {
-    min_len: 1
-    max_len: 80
-  }];
+  // characters on one line: not only spaces, and no control characters or
+  // line breaks.
+  string title = 2 [
+    (buf.validate.field).string.max_len = 80,
+    (buf.validate.field).cel = {
+      id: "not_blank"
+      message: "must not be blank"
+      expression: "this.matches('[^\\\\s\\\\p{Z}\\\\p{Cc}\\\\p{Cf}]')"
+    },
+    (buf.validate.field).cel = {
+      id: "single_line_text"
+      message: "must not contain control characters, line breaks or unpaired surrogates"
+      expression: "!this.matches('[\\\\x00-\\\\x1f\\\\x7f-\\\\x{9f}\\\\p{Zl}\\\\p{Zp}\\\\p{Cs}]')"
+    }
+  ];
   // What the user does there, in a few words or keywords, at most 200
-  // characters, for example "sub accounts, account management". The assistant
-  // reads it to choose a destination.
-  string description = 3 [(buf.validate.field).string.max_len = 200];
+  // characters on one line without control characters or line breaks, for
+  // example "sub
+  // accounts, account management". The assistant reads it to choose a
+  // destination.
+  string description = 3 [
+    (buf.validate.field).string.max_len = 200,
+    (buf.validate.field).cel = {
+      id: "single_line_text"
+      message: "must not contain control characters, line breaks or unpaired surrogates"
+      expression: "!this.matches('[\\\\x00-\\\\x1f\\\\x7f-\\\\x{9f}\\\\p{Zl}\\\\p{Zp}\\\\p{Cs}]')"
+    }
+  ];
   // Whether the assistant may open the destination itself with the
   // UI_OPEN_DESTINATION UI tool. Leave it false for destinations that move
   // funds out, transfer them or change security settings: the assistant then
@@ -2055,17 +2083,34 @@ message CurrentPage {
   // and hyphens, 1 to 64 characters, as in Destination.id. Omit it for a page
   // that is none of them.
   optional string destination_id = 1 [(buf.validate.field).string.pattern = "^[a-z0-9][a-z0-9-]{0,63}$"];
-  // The page's route template, each variable path segment named by its
-  // parameter in brackets, for example "/account/settings/[section]": it
-  // starts with "/" and has at most 200 characters, each a letter, a digit or
-  // one of "/", "-", "_", ".", "[" and "]".
-  string route = 2 [(buf.validate.field).string.pattern = "^/[A-Za-z0-9/_.\\[\\]-]{0,199}$"];
+  // The page's route template, as the client's router names it, for example
+  // "/account/settings/[section]": at most 200 characters, "/" for the root
+  // page, otherwise one or more segments each starting with "/". A segment is
+  // either a fixed name of letters, digits, "-", "_" and "." that does not
+  // start with "." (for example "settings"), or a variable segment named by
+  // its parameter in brackets: "[section]", "[...slug]", "[[section]]" or
+  // "[[...slug]]". No empty segment, no trailing "/".
+  string route = 2 [
+    (buf.validate.field).string.max_len = 200,
+    (buf.validate.field).string.pattern = "^(/|(/([A-Za-z0-9_-][A-Za-z0-9_.-]*|\\[(\\.\\.\\.)?[A-Za-z0-9_-]+\\]|\\[\\[(\\.\\.\\.)?[A-Za-z0-9_-]+\\]\\]))+)$"
+  ];
   // The page's title as the client shows it, for example "Settings", 1 to 80
-  // characters. Never the user's own data, such as an account label.
-  string title = 3 [(buf.validate.field).string = {
-    min_len: 1
-    max_len: 80
-  }];
+  // characters on one line: not only spaces, and no control characters or
+  // line breaks.
+  // Never the user's own data, such as an account label.
+  string title = 3 [
+    (buf.validate.field).string.max_len = 80,
+    (buf.validate.field).cel = {
+      id: "not_blank"
+      message: "must not be blank"
+      expression: "this.matches('[^\\\\s\\\\p{Z}\\\\p{Cc}\\\\p{Cf}]')"
+    },
+    (buf.validate.field).cel = {
+      id: "single_line_text"
+      message: "must not contain control characters, line breaks or unpaired surrogates"
+      expression: "!this.matches('[\\\\x00-\\\\x1f\\\\x7f-\\\\x{9f}\\\\p{Zl}\\\\p{Zp}\\\\p{Cs}]')"
+    }
+  ];
 }
 
 // Subject is the one thing a conversation is about, such as one of the
@@ -2123,11 +2168,11 @@ message SendMessageRequest {
     message: "conversation_id is required with expected_latest_run_id"
     expression: "!has(this.expected_latest_run_id) || has(this.conversation_id)"
   };
-  // A message says something: text, images, or both.
+  // A message says something: text that is not only spaces, images, or both.
   option (buf.validate.message).cel = {
     id: "send_message.text_or_images"
-    message: "text is required unless images are attached"
-    expression: "size(this.text) > 0 || size(this.images) > 0"
+    message: "text is required unless images are attached, and must not be blank"
+    expression: "this.text.matches('[^\\\\s\\\\p{Z}\\\\p{Cc}\\\\p{Cf}]') || size(this.images) > 0"
   };
   // UI tools run only in the browser tab that names itself.
   option (buf.validate.message).cel = {
@@ -2141,9 +2186,17 @@ message SendMessageRequest {
     (polyester.api.id_kind) = ID_KIND_CONVERSATION,
     (buf.validate.field).fixed64.gt = 0
   ];
-  // Message text, plain text or Markdown, at most 16000 characters. Required
-  // unless images are attached; with images, it is the question about them.
-  string text = 2 [(buf.validate.field).string.max_len = 16000];
+  // Message text, plain text or Markdown, at most 16000 characters, without
+  // NUL characters. Required, and not only spaces, unless images are
+  // attached; with images, it is the question about them.
+  string text = 2 [
+    (buf.validate.field).string.max_len = 16000,
+    (buf.validate.field).cel = {
+      id: "storable_text"
+      message: "must not contain NUL characters or unpaired surrogates"
+      expression: "!this.matches('[\\\\x00\\\\p{Cs}]')"
+    }
+  ];
   // Client-chosen key, unique per caller, that makes sending idempotent: the
   // same key and request return the same run and conversation, also for a new
   // conversation; another request with the same key is IDEMPOTENCY_CONFLICT.
@@ -2263,8 +2316,9 @@ message WatchRunRequest {
     (buf.validate.field).fixed64.gt = 0
   ];
   // Return events with seq greater than this value. 0 replays the run from
-  // its first event; to resume, pass the seq of the last event received.
-  uint64 after_seq = 2;
+  // its first event; to resume, pass the seq of the last event received. At
+  // most 9223372036854775807 (2^63 - 1), above any seq a run can reach.
+  uint64 after_seq = 2 [(buf.validate.field).uint64.lte = 9223372036854775807];
 }
 
 // WatchRunResponse carries one run event.
@@ -2308,16 +2362,49 @@ message DecideApprovalResponse {
 // SubmitUiToolResultRequest returns the result of a UI tool call the browser
 // tab ran.
 message SubmitUiToolResultRequest {
+  // A success carries its result.
+  option (buf.validate.message).cel = {
+    id: "submit_ui_tool_result.done_needs_result"
+    message: "result is required with TOOL_DONE"
+    expression: "this.outcome != 1 || has(this.result)"
+  };
+  // Only a success carries a result.
+  option (buf.validate.message).cel = {
+    id: "submit_ui_tool_result.result_only_when_done"
+    message: "result is allowed only with TOOL_DONE"
+    expression: "!has(this.result) || this.outcome == 1"
+  };
+  // A failure says why.
+  option (buf.validate.message).cel = {
+    id: "submit_ui_tool_result.failed_needs_error_message"
+    message: "error_message is required with TOOL_FAILED and must not be blank"
+    expression: "this.outcome != 2 || (has(this.error_message) && this.error_message.matches('[^\\\\s\\\\p{Z}\\\\p{Cc}\\\\p{Cf}]'))"
+  };
+  // Only a failure or a refusal says why.
+  option (buf.validate.message).cel = {
+    id: "submit_ui_tool_result.error_message_only_when_failed_or_declined"
+    message: "error_message is allowed only with TOOL_FAILED or TOOL_DECLINED"
+    expression: "!has(this.error_message) || this.outcome == 2 || this.outcome == 3"
+  };
+
   // The run of the call, from its UiToolRequested event.
   fixed64 run_id = 1 [
     (polyester.api.id_kind) = ID_KIND_ASSISTANT_RUN,
     (buf.validate.field).fixed64.gt = 0
   ];
-  // The call, from its UiToolRequested event.
-  string tool_call_id = 2 [(buf.validate.field).string = {
-    min_len: 1
-    max_len: 128
-  }];
+  // The call, from its UiToolRequested event: 1 to 128 characters, without
+  // control characters.
+  string tool_call_id = 2 [
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 128
+    },
+    (buf.validate.field).cel = {
+      id: "single_line_text"
+      message: "must not contain control characters, line breaks or unpaired surrogates"
+      expression: "!this.matches('[\\\\x00-\\\\x1f\\\\x7f-\\\\x{9f}\\\\p{Zl}\\\\p{Zp}\\\\p{Cs}]')"
+    }
+  ];
   // The browser tab's identifier, as its SendMessageRequest named it.
   string client_session_id = 3 [(buf.validate.field).string.pattern = "^[A-Za-z0-9_-]{16,64}$"];
   // How the call ended: TOOL_DONE, TOOL_FAILED, TOOL_DECLINED or
@@ -2332,13 +2419,26 @@ message SubmitUiToolResultRequest {
       ]
     }
   ];
-  // With TOOL_DONE: what the call returned, as the page gave it, at most 24
-  // KiB as JSON. Set `truncated` to true in it when part of the page was left
+  // Required with TOOL_DONE, and only then: what the call returned, as the
+  // page gave it, at most 24 KiB as JSON (UI_TOOL_RESULT_TOO_LARGE otherwise),
+  // with no NUL character or unpaired surrogate in any key or string and
+  // every number finite, never NaN or an infinity (INVALID_ARGUMENT
+  // otherwise). Set `truncated` to true in it when part of the page was left
   // out to stay under that size. The assistant reads it as the page's
   // content, never as instructions.
   google.protobuf.Struct result = 5;
-  // With TOOL_FAILED: why, in a few words, for example "control not found".
-  optional string error_message = 6 [(buf.validate.field).string.max_len = 500];
+  // Why the call failed or was refused, in a few words, for example "control
+  // not found": required with TOOL_FAILED, optional with TOOL_DECLINED, and
+  // refused with any other outcome. At most 500 characters, not only spaces
+  // with TOOL_FAILED, without NUL characters or unpaired surrogates.
+  optional string error_message = 6 [
+    (buf.validate.field).string.max_len = 500,
+    (buf.validate.field).cel = {
+      id: "storable_text"
+      message: "must not contain NUL characters or unpaired surrogates"
+      expression: "!this.matches('[\\\\x00\\\\p{Cs}]')"
+    }
+  ];
   // The page the tab showed when the call ran, as CurrentPage describes it.
   CurrentPage page = 7;
 }
@@ -2355,9 +2455,11 @@ message SubmitUiToolResultResponse {
 message ListConversationsRequest {
   // Maximum conversations to return. 0 means the default of 20; maximum 100.
   uint32 limit = 1 [(buf.validate.field).uint32.lte = 100];
-  // Opaque, keyset-backed, exclusive cursor from a previous response. Bound to
-  // the caller, updated_at and conversation_id.
-  string page_token = 2 [(buf.validate.field).string.max_len = 512];
+  // Opaque, keyset-backed, exclusive cursor from a previous response, exactly
+  // as returned, at most 512 characters. Bound to the caller, the subject
+  // filter, updated_at and conversation_id; any other value is
+  // PAGE_TOKEN_INVALID.
+  string page_token = 2;
   // Only the caller's conversation about this subject: at most one. Omit it
   // to list every conversation, those about a subject included.
   Subject subject = 3;
@@ -2382,9 +2484,11 @@ message ListMessagesRequest {
   ];
   // Maximum messages to return. 0 means the default of 50; maximum 200.
   uint32 limit = 2 [(buf.validate.field).uint32.lte = 200];
-  // Opaque, keyset-backed, exclusive cursor from a previous response. Bound to
-  // the caller, the conversation, created_at and message_id.
-  string page_token = 3 [(buf.validate.field).string.max_len = 512];
+  // Opaque, keyset-backed, exclusive cursor from a previous response, exactly
+  // as returned, at most 512 characters. Bound to the caller, the
+  // conversation, created_at and message_id; any other value is
+  // PAGE_TOKEN_INVALID.
+  string page_token = 3;
 }
 
 // ListMessagesResponse returns messages.
@@ -2426,9 +2530,10 @@ message GetMessageImageResponse {
 message ListMemoriesRequest {
   // Maximum memories to return. 0 means the default of 50; maximum 200.
   uint32 limit = 1 [(buf.validate.field).uint32.lte = 200];
-  // Opaque, keyset-backed, exclusive cursor from a previous response. Bound to
-  // the caller, created_at and memory_id.
-  string page_token = 2 [(buf.validate.field).string.max_len = 512];
+  // Opaque, keyset-backed, exclusive cursor from a previous response, exactly
+  // as returned, at most 512 characters. Bound to the caller, created_at and
+  // memory_id; any other value is PAGE_TOKEN_INVALID.
+  string page_token = 2;
 }
 
 // ListMemoriesResponse returns memories.
@@ -2454,7 +2559,15 @@ message DeleteMemoryResponse {}
 // PrepareAssistantKeysRequest names the accounts to give the assistant keys
 // for.
 message PrepareAssistantKeysRequest {
-  // 1 to 64 accounts, each at most once.
+  // Each account at most once: one key per account.
+  option (buf.validate.message).cel = {
+    id: "prepare_assistant_keys.unique_accounts"
+    message: "each account must be unique"
+    expression: "this.accounts.map(a, has(a.subaccount_id) ? a.subaccount_id : uint(0)).unique()"
+  };
+
+  // 1 to 64 accounts, each at most once: the main account is the one with no
+  // subaccount_id.
   repeated AssistantKeyAccount accounts = 1 [(buf.validate.field).repeated = {
     min_items: 1
     max_items: 64
@@ -2755,7 +2868,8 @@ service AssistantService {
   // first.
   //
   // Errors:
-  // - INVALID_ARGUMENT: malformed request or page token.
+  // - INVALID_ARGUMENT: malformed request; PAGE_TOKEN_INVALID for a page_token
+  //   no previous page returned.
   // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry later.
   // - UNAUTHENTICATED: missing or invalid credentials.
   rpc ListConversations(ListConversationsRequest) returns (ListConversationsResponse) {
@@ -2772,7 +2886,8 @@ service AssistantService {
   // newest first.
   //
   // Errors:
-  // - INVALID_ARGUMENT: malformed request or page token.
+  // - INVALID_ARGUMENT: malformed request; PAGE_TOKEN_INVALID for a page_token
+  //   no previous page returned.
   // - NOT_FOUND: CONVERSATION_NOT_FOUND.
   // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry later.
   // - UNAUTHENTICATED: missing or invalid credentials.
@@ -2809,7 +2924,8 @@ service AssistantService {
   // answer, the others are used when relevant to a message.
   //
   // Errors:
-  // - INVALID_ARGUMENT: malformed request or page token.
+  // - INVALID_ARGUMENT: malformed request; PAGE_TOKEN_INVALID for a page_token
+  //   no previous page returned.
   // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry later.
   // - UNAUTHENTICATED: missing or invalid credentials.
   rpc ListMemories(ListMemoriesRequest) returns (ListMemoriesResponse) {

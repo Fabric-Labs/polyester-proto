@@ -405,10 +405,14 @@ message ListTransfersRequest {
   // rows are returned oldest first.
   bool reversed = 3;
   // Optional lower transfer timestamp bound in microseconds since epoch (UTC),
-  // inclusive.
+  // inclusive. Omit or 0 for 7 days before the upper bound. The range from
+  // lower to upper bound is at most 31 days; a longer one is refused with
+  // ERROR_CODE_TIME_RANGE_TOO_LONG.
   uint64 ts_min_us = 4;
   // Optional upper transfer timestamp bound in microseconds since epoch (UTC),
-  // inclusive. Omit for no upper bound; an explicit zero returns an empty page.
+  // inclusive. Omit for now, or for ts_min_us when it is later than the
+  // server's clock, which may run behind yours; an explicit zero returns an
+  // empty page.
   optional uint64 ts_max_us = 5;
   // Optional filter by transfer reason.
   ledger.v1.TransferCode transfer_code = 6 [(buf.validate.field).enum = {defined_only: true}];
@@ -416,7 +420,13 @@ message ListTransfersRequest {
   uint32 ledger = 7;
   // Opaque keyset cursor from a previous response. The cursor is exclusive and
   // bound to the authenticated account, sub-account scope, filters, timestamp
-  // bounds, and sort direction.
+  // bounds, and sort direction. It keeps the time range of the first page, so
+  // its pages stay in that range even when the bounds were omitted. Cursors
+  // page within the range; to read further back, call again with an older
+  // range. Omit it, or send it empty, for the first page. A token that
+  // cannot continue this request, a blank one or one longer than 512
+  // characters included, fails with invalid_argument
+  // (ERROR_CODE_PAGE_TOKEN_INVALID).
   string page_token = 9 [(buf.validate.field).string.max_len = 512];
 }
 
@@ -566,6 +576,8 @@ service LedgerReadService {
 
   // List finalized transfer history for an account.
   // Supports optional subaccount, asset, inclusive time-bound, ordering, and cursor filters.
+  // Each call reads a time range of at most 31 days, the last 7 days when the
+  // lower bound is omitted; cursors page within it.
   rpc ListTransfers(ListTransfersRequest) returns (ListTransfersResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
@@ -626,6 +638,14 @@ enum ErrorCode {
   // balances the account history holds; ErrorDetail.history_available_from
   // is that instant.
   ERROR_CODE_STATEMENT_HISTORY_UNAVAILABLE = 19;
+  // The time range of a list request is longer than 31 days. Nothing was
+  // read. Ask for at most 31 days per call, and step the range back to read
+  // older history.
+  ERROR_CODE_TIME_RANGE_TOO_LONG = 20;
+  // The page_token cannot continue this request: it is malformed, or was
+  // issued for another account scope. Request the first page again without
+  // a page_token.
+  ERROR_CODE_PAGE_TOKEN_INVALID = 21;
 }
 
 // ErrorDetail is attached to ConnectRPC errors for structured error handling.

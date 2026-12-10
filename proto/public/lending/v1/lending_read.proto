@@ -1,0 +1,347 @@
+syntax = "proto3";
+
+package lending.v1;
+
+import "buf/validate/validate.proto";
+import "gnostic/openapi/v3/annotations.proto";
+import "google/protobuf/timestamp.proto";
+import "lending/v1/lending.proto";
+import "polyester/api/options.proto";
+import "polyester/type/v1/u128.proto";
+
+option go_package = "github.com/Fabric-Labs/polyester-sdk-go/gen/lending/v1;lendingv1";
+option (gnostic.openapi.v3.document) = {
+  tags: [
+    {
+      name: "Lending Pools"
+      description: "Public, read-only view of the lending pools: supply, borrowing, rates, caps and their history."
+    }
+  ]
+};
+
+// PoolStatus says whether a lending pool is open.
+enum PoolStatus {
+  // Not set.
+  POOL_STATUS_UNSPECIFIED = 0;
+  // The pool is open. Whether it takes supply and lends right now is in
+  // Pool.supply_available and Pool.borrow_available.
+  ENABLED = 1;
+  // The pool is closed: it takes no supply and lends nothing.
+  DISABLED = 2;
+}
+
+// RateInterval is the length of one point of a pool's rate history.
+enum RateInterval {
+  // Not set. Refused.
+  INTERVAL_UNSPECIFIED = 0;
+  // One point per minute.
+  ONE_MINUTE = 1;
+  // One point per hour.
+  ONE_HOUR = 2;
+}
+
+// PoolRecordPosition is a position in the pool's own ordered record of
+// operations: the point at which a pool's figures were read. Compare two
+// positions by epoch first, then by sequence: the larger is the later. A
+// sequence restarts when the epoch rises.
+message PoolRecordPosition {
+  // Epoch of the pool's record.
+  uint64 epoch = 1;
+  // Sequence of the record within its epoch.
+  uint64 sequence = 2;
+}
+
+// PoolCurve is the pool's borrow rate curve: the borrow APR the pool targets
+// at each utilization. It rises linearly from base_borrow_apr_percent at 0%
+// utilization to kink_borrow_apr_percent at kink_utilization_percent, then
+// linearly to full_borrow_apr_percent at 100%. Rates and utilizations are
+// decimal strings in percent, for example "4.5" for 4.5%.
+message PoolCurve {
+  // Borrow APR at 0% utilization, in percent.
+  string base_borrow_apr_percent = 1;
+  // Utilization at which the curve's slope changes, in percent, above 0 and
+  // below 100.
+  string kink_utilization_percent = 2;
+  // Borrow APR at kink_utilization_percent, in percent.
+  string kink_borrow_apr_percent = 3;
+  // Borrow APR at 100% utilization, in percent.
+  string full_borrow_apr_percent = 4;
+  // The highest utilization the pool lends to, in percent: no new borrowing
+  // takes utilization above it. At least kink_utilization_percent, at most
+  // 100.
+  string utilization_cap_percent = 5;
+  // The highest borrow APR the pool's rate can reach, in percent. At least
+  // full_borrow_apr_percent.
+  string borrow_apr_ceiling_percent = 6;
+}
+
+// PoolCovering is a loss the pool is covering. While it covers, the pool
+// takes no supply, pays no withdrawal and lends nothing; withdrawals wait in
+// the queue. Each lender's supplied amount already excludes its share of the
+// pending loss. Covering ends as soon as the loss is paid, which can be at
+// any moment.
+message PoolCovering {
+  // The part of the loss not yet paid, in units of the asset × 10^18.
+  polyester.type.v1.U128 pending_loss_e18 = 1;
+  // When the pool next decides whether to cut the pending loss from its
+  // lenders. It is not a promise: the pool keeps covering past it for as
+  // long as money to pay the loss can still arrive, and covering can end
+  // before it.
+  google.protobuf.Timestamp next_cut_decision_time = 2;
+}
+
+// Pool is one lending pool, its figures read together at one position of
+// the pool's record. Amounts are in units of the pool's asset × 10^18.
+// Rates and ratios are decimal strings in percent, for example "4.5" for
+// 4.5%. Fields may be added; clients ignore the ones they do not know.
+message Pool {
+  // Asset the pool lends, as the asset ID balances use.
+  uint32 asset_id = 1;
+  // Kind of the pool.
+  PoolKind pool_kind = 2;
+  // Whether the pool is open.
+  PoolStatus status = 3;
+  // True when the pool takes new supply now. False while it is closed, at
+  // its supply cap, covering a loss, or otherwise not taking supply.
+  bool supply_available = 4;
+  // True when the pool lends now. False while it is closed, at its borrow
+  // cap or utilization cap, covering a loss, while borrowing is paused or
+  // closed, or otherwise not lending.
+  bool borrow_available = 5;
+  // Total the lenders can claim from the pool: what they supplied plus the
+  // interest distributed to them, less any loss. Interest charged and not
+  // yet distributed is not in it.
+  polyester.type.v1.U128 supplied_e18 = 6;
+  // Total the borrowers owe the pool, interest charged to date included.
+  polyester.type.v1.U128 borrowed_e18 = 7;
+  // Share of the supply that is borrowed, in percent.
+  string utilization_percent = 8;
+  // The borrow APR in force, in percent.
+  string borrow_apr_percent = 9;
+  // The APY lenders earn at the borrow APR, utilization and protocol spread
+  // in force at position, in percent, compounded at the pool's accrual
+  // interval. It is derived at that position only: a figure read at another
+  // position may differ.
+  string lender_apy_percent = 10;
+  // The most the pool takes in supply.
+  polyester.type.v1.U128 supply_cap_e18 = 11;
+  // The most the pool lends.
+  polyester.type.v1.U128 borrow_cap_e18 = 12;
+  // How much more the pool takes in supply before it reaches its supply
+  // cap; 0 at the cap.
+  polyester.type.v1.U128 supply_headroom_e18 = 13;
+  // How much more the pool lends before it reaches its borrow cap; 0 at the
+  // cap.
+  polyester.type.v1.U128 borrow_headroom_e18 = 14;
+  // How much lenders can withdraw at once now; a larger withdrawal pays
+  // this much and queues the rest.
+  polyester.type.v1.U128 withdrawable_now_e18 = 15;
+  // Number of withdrawals waiting in the pool's queue.
+  uint64 withdrawal_queue_entries = 16;
+  // Total amount waiting in the pool's withdrawal queue.
+  polyester.type.v1.U128 withdrawal_queue_amount_e18 = 17;
+  // The pool's borrow rate curve.
+  PoolCurve curve = 18;
+  // Interest charged to borrowers and not yet distributed. It reaches
+  // lenders, less the protocol spread, when the pool distributes it, usually
+  // within seconds. It is no one's balance yet and can still be reversed:
+  // never add it to a supplied amount.
+  polyester.type.v1.U128 interest_charged_undistributed_e18 = 19;
+  // The loss the pool is covering. Present only while the pool covers a
+  // loss; absent otherwise.
+  PoolCovering covering = 20;
+  // Position of the pool's record at which every figure of this pool was
+  // read, the caps and the curve included.
+  PoolRecordPosition position = 21;
+}
+
+// ListPoolsRequest lists the lending pools.
+message ListPoolsRequest {
+  // Only pools of this kind; unset for every kind, so the zero value is
+  // meaningful and only unknown numbers are refused.
+  PoolKind pool_kind = 1 [(buf.validate.field).enum.defined_only = true];
+}
+
+// ListPoolsResponse is every lending pool matching the request: a finite
+// list, not paginated, ordered by asset_id ascending, then by pool kind.
+message ListPoolsResponse {
+  // The pools.
+  repeated Pool pools = 1;
+}
+
+// GetPoolRequest names one lending pool.
+message GetPoolRequest {
+  // Asset the pool lends: an asset ID above 0 and below 2^29.
+  uint32 asset_id = 1 [(buf.validate.field).uint32 = {
+    gt: 0
+    lt: 536870912
+  }];
+  // Kind of the pool. Required.
+  PoolKind pool_kind = 2 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).enum.defined_only = true
+  ];
+}
+
+// GetPoolResponse is one lending pool.
+message GetPoolResponse {
+  // The pool.
+  Pool pool = 1;
+}
+
+// RatePoint is one interval of a pool's rate history: the pool's figures at
+// the end of the interval.
+message RatePoint {
+  // Start of the interval, inclusive; it ends one interval later,
+  // exclusive.
+  google.protobuf.Timestamp start_time = 1;
+  // Borrow APR in force at the end of the interval, in percent.
+  string borrow_apr_percent = 2;
+  // Utilization at the end of the interval, in percent.
+  string utilization_percent = 3;
+  // Total the lenders could claim at the end of the interval, in units of
+  // the asset × 10^18, as Pool.supplied_e18.
+  polyester.type.v1.U128 supplied_e18 = 4;
+  // Total the borrowers owed at the end of the interval, in units of the
+  // asset × 10^18, as Pool.borrowed_e18.
+  polyester.type.v1.U128 borrowed_e18 = 5;
+}
+
+// RateGap is a span of time for which the history has no figures. No point
+// starts inside it. A gap is never a span of zero rates: show it as a gap.
+message RateGap {
+  // Start of the gap, inclusive.
+  google.protobuf.Timestamp start_time = 1;
+  // End of the gap, exclusive.
+  google.protobuf.Timestamp end_time = 2;
+}
+
+// GetPoolRateHistoryRequest asks for one pool's rate history over a time
+// window.
+message GetPoolRateHistoryRequest {
+  option (buf.validate.message).cel = {
+    id: "get_pool_rate_history_request.window"
+    message: "end_time must be after start_time"
+    expression: "!has(this.start_time) || !has(this.end_time) || this.end_time > this.start_time"
+  };
+
+  // Asset the pool lends: an asset ID above 0 and below 2^29.
+  uint32 asset_id = 1 [(buf.validate.field).uint32 = {
+    gt: 0
+    lt: 536870912
+  }];
+  // Kind of the pool. Required.
+  PoolKind pool_kind = 2 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).enum.defined_only = true
+  ];
+  // Length of each point. Required.
+  RateInterval interval = 3 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).enum.defined_only = true
+  ];
+  // Start of the window, inclusive. Required; from 1970-01-01T00:00:00Z
+  // inclusive to year 10000 exclusive. A binary timestamp whose nanos are
+  // outside 0 to 999,999,999 is refused INVALID_ARGUMENT by the service.
+  google.protobuf.Timestamp start_time = 4 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).timestamp = {
+      gte: {seconds: 0}
+      lte: {
+        seconds: 253402300799
+        nanos: 999999999
+      }
+    }
+  ];
+  // End of the window, exclusive, after start_time. Required, with the same
+  // bounds and nanos rule as start_time. The window
+  // has no span bound: the read is keyset-paged, at most 1500 points a page.
+  google.protobuf.Timestamp end_time = 5 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).timestamp = {
+      gte: {seconds: 0}
+      lte: {
+        seconds: 253402300799
+        nanos: 999999999
+      }
+    }
+  ];
+  // Maximum number of points to return; 0 means 500, at most 1500.
+  uint32 limit = 6 [(buf.validate.field).uint32.lte = 1500];
+  // Opaque keyset cursor from a previous next_page_token, exclusive. It is
+  // bound to the pool, the interval, the window and the oldest-first order
+  // by start_time, which is unique per point, and not to limit, which may
+  // change between pages. Reuse it with the same pool, interval and window.
+  // Empty for the first page.
+  // A page_token that is not unpadded base64url of a possible length (a
+  // length of 1, 5, 9... cannot encode anything) or is longer than 256
+  // characters is malformed: INVALID_ARGUMENT, before the read. A well-formed
+  // one that is not a token of this request answers PAGE_TOKEN_INVALID.
+  string page_token = 7 [(buf.validate.field).string = {
+    max_len: 256
+    pattern: "^([A-Za-z0-9_-]{4})*([A-Za-z0-9_-]{2,3})?$"
+  }];
+}
+
+// GetPoolRateHistoryResponse is one page of a pool's rate history.
+message GetPoolRateHistoryResponse {
+  // The points, oldest first.
+  repeated RatePoint points = 1;
+  // The gaps that overlap the span of time this page covers, oldest first.
+  // A gap that crosses a page boundary is returned on each page it overlaps,
+  // with the same bounds.
+  repeated RateGap gaps = 2;
+  // Cursor for the next page. Empty when no more results exist.
+  string next_page_token = 3;
+}
+
+// LendingReadService serves the public, read-only view of the lending pools.
+// Its methods need no authentication and are rate-limited per client
+// address.
+service LendingReadService {
+  option (polyester.api.docs_group) = "trading";
+
+  // List the lending pools with their supply, borrowing, rates, caps and
+  // state, each read at one position of its own record.
+  //
+  // Errors: INVALID_ARGUMENT for an unknown pool kind.
+  rpc ListPools(ListPoolsRequest) returns (ListPoolsResponse) {
+    option (polyester.api.public) = true;
+    option (gnostic.openapi.v3.operation) = {
+      summary: "List lending pools"
+      description: "List the lending pools with their supply, borrowing, rates, caps and state."
+      tags: "Lending Pools"
+    };
+  }
+
+  // Get one lending pool by its asset and pool kind.
+  //
+  // Errors: POOL_NOT_FOUND when no pool exists for the asset and kind;
+  // INVALID_ARGUMENT when the pool kind is missing or unknown.
+  rpc GetPool(GetPoolRequest) returns (GetPoolResponse) {
+    option (polyester.api.public) = true;
+    option (gnostic.openapi.v3.operation) = {
+      summary: "Get a lending pool"
+      description: "Get one lending pool by its asset and pool kind."
+      tags: "Lending Pools"
+    };
+  }
+
+  // Get one pool's borrow APR, utilization, supply and borrowing over a time
+  // window, one point per minute or per hour, oldest first, with any span
+  // that has no figures marked as a gap.
+  //
+  // Errors: POOL_NOT_FOUND when no pool exists for the asset and kind;
+  // PAGE_TOKEN_INVALID for a well-formed page_token that is not a token of
+  // this request or is no longer valid; INVALID_ARGUMENT for a malformed
+  // page_token, a missing pool kind, interval or window bound, or an end_time
+  // not after start_time.
+  rpc GetPoolRateHistory(GetPoolRateHistoryRequest) returns (GetPoolRateHistoryResponse) {
+    option (polyester.api.public) = true;
+    option (gnostic.openapi.v3.operation) = {
+      summary: "Get a lending pool's rate history"
+      description: "Get one pool's borrow APR, utilization, supply and borrowing over a time window, one point per minute or per hour, oldest first, with gaps marked."
+      tags: "Lending Pools"
+    };
+  }
+}

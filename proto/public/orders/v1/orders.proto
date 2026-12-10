@@ -79,8 +79,10 @@ enum FeeAsset {
 // DECREMENT cancels both orders when their quantities are equal. A resting
 // order that keeps a quantity keeps its place in the queue; an incoming order
 // that keeps one goes on matching and may rest. A base-quantity order's reduced
-// quantity is its original quantity less the prevented quantity. Self-trade
-// prevention does not reduce orig_qty_scaled on a quote-sized IOC order (sized
+// quantity is its original quantity less the prevented quantity, and
+// Order.stp_reduced_quantity reports the cumulative quantity prevention
+// removed from each order. Self-trade prevention does not reduce
+// orig_qty_scaled on a quote-sized IOC order (sized
 // by max_quote_debit_scaled on a BUY or quote_proceeds_scaled on a SELL). If
 // canceled with CANCEL_REASON_STP_DECREMENT, it keeps its original quantity
 // when it had no fill, or reports orig_qty_scaled equal to cum_qty_scaled when
@@ -149,12 +151,10 @@ message MarketIoc {
   // (1e-9 quote units, not the pair's tick size). It need not be on the
   // pair's tick grid; only the protection price derived from it is, as
   // MarketIoc describes. When omitted, admission uses server-side reference
-  // pricing. A reference too far from the server's is refused with
+  // pricing. An explicit zero or negative reference is refused with
+  // ERROR_CODE_BAD_PRICE. A reference too far from the server's is refused with
   // ERROR_CODE_STALE_QUOTE.
-  int64 client_ref_price_ticks = 3 [
-    (buf.validate.field).int64.gt = 0,
-    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
-  ];
+  optional int64 client_ref_price_ticks = 3 [(buf.validate.field).int64.gt = 0];
 }
 
 // LimitGtc configures a good-til-canceled limit order.
@@ -284,7 +284,8 @@ message OrderIntent {
     expression: "this.side != 2 || this.fee_asset == 0 || this.fee_asset == 1"
   };
 
-  // Stable numeric pair ID from GetSpotConfig.
+  // Stable numeric pair ID from GetSpotConfig. An order naming no pair is
+  // refused with ERROR_CODE_SYMBOL_REQUIRED.
   uint32 symbol_id = 1 [
     (buf.validate.field).uint32.gt = 0,
     (google.api.field_behavior) = REQUIRED
@@ -352,7 +353,8 @@ message OrderIntent {
   // Asset charged for fees. Defaults to QUOTE. BASE is available only for BUY
   // orders on a pair whose allow_buy_fee_from_base is true in GetSpotConfig;
   // SELL orders must use QUOTE. Otherwise the order is refused with
-  // ERROR_CODE_FEE_ASSET_NOT_ALLOWED.
+  // ERROR_CODE_FEE_ASSET_NOT_ALLOWED. A value that names no fee asset is
+  // refused with ERROR_CODE_INVALID_FEE_ASSET.
   FeeAsset fee_asset = 21 [(buf.validate.field).enum.defined_only = true];
   // Self-trade prevention mode against orders of the same root account,
   // including all its subaccounts. Defaults to EXPIRE_MAKER if unspecified.
@@ -362,6 +364,25 @@ message OrderIntent {
   // Optional static peg. The selected limit execution still requires its price
   // bound. Quote sizing, market execution and attached risk are invalid.
   StaticPeg peg = 31;
+  // Optional integrator that places this order for the account and charges
+  // its own fee on each of the order's fills, on top of the trading fee.
+  // Requires the account's approval of the integrator
+  // (integrators.v1.IntegratorApprovalService) with a maximum at or above the
+  // rate. Not allowed with attached_risk. Kept by a replacement and never
+  // changed by a modify.
+  IntegratorFee integrator_fee = 32;
+}
+
+// IntegratorFee names the integrator of an order and the fee it charges on
+// each of the order's fills, in the order's fee asset, on top of the trading
+// fee. Both fields are required: an incomplete or out-of-range value is
+// refused with ERROR_CODE_INTEGRATOR_FEE_INVALID.
+message IntegratorFee {
+  // Public account ID of the integrator's main account.
+  fixed64 integrator_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
+  // Fee in tenths of a basis point of each fill's fee basis, 1 to 500
+  // (0.001% to 0.5%).
+  uint32 fee_rate_tenth_bps = 2;
 }
 
 // CreateOrderRequest submits one independent order intent for admission.
@@ -1122,6 +1143,9 @@ enum ErrorCode {
   // attached leg was refused. Legs being cancelled count until they end:
   // retry once they have ended.
   ERROR_CODE_ATTACHED_LEGS_EXCEEDED = 86;
+  // The order's fee asset is not a known fee asset. A trigger's unknown fee
+  // asset answers ERROR_CODE_FEE_ASSET_INVALID.
+  ERROR_CODE_INVALID_FEE_ASSET = 83;
   // The trigger's fee asset was not valid.
   ERROR_CODE_FEE_ASSET_INVALID = 87;
   // The trigger's maximum fee rate was not valid.
@@ -1142,6 +1166,21 @@ enum ErrorCode {
   // A non-empty resource ID in the REST request body differs from the path ID.
   // Nothing changed. Use the same ID in both places, or omit the body ID.
   ERROR_CODE_PATH_BODY_ID_MISMATCH = 95;
+  // The order named no trading pair. A pair that is named but not listed is
+  // ERROR_CODE_UNKNOWN_SYMBOL.
+  ERROR_CODE_SYMBOL_REQUIRED = 96;
+  // The page_token of a paged read cannot continue the request: it is
+  // malformed or longer than 512 characters, or it was issued for a request
+  // that pages other rows, such as one of another account or sub-account,
+  // with other filters or another time range. Tokens have no time limit, but
+  // a token of an earlier token format is refused. Nothing was read. Request
+  // the first page again without page_token. The error's violation names
+  // page_token. Only paged reads answer it.
+  ERROR_CODE_PAGE_TOKEN_INVALID = 97;
+  // The time range of a list request is longer than 31 days. Nothing was
+  // read. Ask for at most 31 days per call, and step the range back to read
+  // older history.
+  ERROR_CODE_TIME_RANGE_TOO_LONG = 98;
   // The request's receive window ended before it was sent on for admission:
   // the request was not processed and changed nothing. The window is the
   // request's timestamp plus its receive window: the X-API-RECV-WINDOW header
@@ -1192,25 +1231,52 @@ enum ErrorCode {
   // A POV trigger has no positive limit price; both a BUY and a SELL POV
   // need one. Nothing changed.
   ERROR_CODE_POV_LIMIT_PRICE_REQUIRED = 320;
+  // The live trigger's write version differs from the one supplied with the
+  // conditional change. The trigger was left unchanged. Review it again
+  // before submitting another change.
+  ERROR_CODE_TRIGGER_WRITE_VERSION_MISMATCH = 321;
+  // Orders that name an integrator can't be placed now: integrator fees are
+  // switched off, or the integrator is suspended. Nothing changed.
+  ERROR_CODE_INTEGRATOR_DISABLED = 322;
+  // The integrator is the order's own main account, so the account would pay its
+  // own integrator fee. Nothing changed.
+  ERROR_CODE_INTEGRATOR_FEE_RECIPIENT_IS_PAYER = 323;
+  // The account hasn't approved this integrator, or revoked its approval.
+  // Nothing changed; an approval applies to orders placed after it takes effect.
+  ERROR_CODE_INTEGRATOR_FEE_NOT_APPROVED = 324;
+  // The integrator fee rate is above the maximum the account approved for this
+  // integrator. Nothing changed.
+  ERROR_CODE_INTEGRATOR_FEE_TOO_HIGH = 325;
+  // The trading fee and the integrator fee together would exceed the order's
+  // value. Nothing changed; a refused replacement leaves the order as it was.
+  ERROR_CODE_INTEGRATOR_FEE_TOTAL_TOO_HIGH = 326;
+  // The integrator fee is incomplete or out of range: an integrator and a fee
+  // rate must be set together, the rate must be 1 to 500 tenths of a basis
+  // point, and the integrator must be a main account's public ID. Nothing
+  // changed.
+  ERROR_CODE_INTEGRATOR_FEE_INVALID = 327;
+  // An order that names an integrator can't carry take-profit or stop legs.
+  // Nothing changed.
+  ERROR_CODE_INTEGRATOR_ATTACHED_RISK_NOT_ALLOWED = 328;
 }
 
 // FieldViolation describes one actionable request validation failure.
 message FieldViolation {
-  // Protobuf field path, using canonical field names, relative to the message
-  // the error answers. An error that refuses a whole request names the field
-  // in that request, a batch item's field under its index (items[i]). A batch
-  // item's own result answers that item alone and names the field in the
-  // item, without its index. A BatchCreateOrders item's rejection
-  // (BatchCreateRejected) names it as a CreateOrderRequest carrying the item
-  // would, under order, for example
-  // order.attached_risk.take_profit.trigger_price_ticks; the item is the
-  // result's position in the response. A BatchReplaceOrders item's error
-  // (BatchReplaceAdmissionItem) names it as the request item does, for
-  // example new_attached_risk.stop_loss or order_id; the item is the result's
-  // item_index. REST names the same fields by REST field names: a
-  // BatchCreateOrders item's as a REST create carrying it would, for example
-  // order.attachedRisk.takeProfit.triggerPrice, and a BatchReplaceOrders
-  // item's as the REST request item does, for example newPrice.
+  // Protobuf field path, using canonical field names, of the field the client
+  // set wrong in the request it sent, never a message that holds it: a field
+  // of a one-of names the member the request sets (trigger.stop_loss.side), a
+  // missing one-of names its group (trigger.trailing_stop.trailing_distance),
+  // and a batch item's field is under its index (items[i]). A batch item's
+  // result names it the same way: a BatchCreateOrders item's rejection
+  // (BatchCreateRejected), for example
+  // items[1].attached_risk.take_profit.trigger_price_ticks, where i is the
+  // result's position in the response, and a BatchReplaceOrders item's error
+  // (BatchReplaceAdmissionItem), for example items[1].new_price_ticks, where i
+  // is the result's item_index. A ladder refused for one of its orders names
+  // that order by its index among the ladder's levels
+  // (trigger.ladder.levels[i]). REST names the same fields by REST field
+  // names, for example items[1].attachedRisk.takeProfit.triggerPrice and
+  // items[1].newPrice.
   string field_path = 1;
   // Stable validation rule identifier suitable for programmatic matching.
   string rule_id = 2;
@@ -1239,7 +1305,7 @@ message ErrorDetail {
   ErrorCode cause_code = 8;
   // The refused order of a ladder, when a trigger create is rejected with
   // LADDER_LEVEL_REJECTED: its zero-based index among the ladder's orders, the
-  // i of the violation's trigger.strategy.ladder.levels[i], so 0 is the first
+  // i of the violation's trigger.ladder.levels[i], so 0 is the first
   // order. Omitted for every other error.
   optional uint32 level_index = 9;
   // The price band limit the order's limit price is past, when a preview is
@@ -1868,11 +1934,11 @@ message BatchCreateAccepted {
 
 // BatchCreateRejected contains the typed reason an item was not admitted.
 message BatchCreateRejected {
-  // Structured rejection detail. Its violations name the item's fields as a
-  // CreateOrderRequest carrying the item would, under order (for example
-  // order.limit_gtc.price_ticks), not under items; the item is this result's
-  // position in the response. REST names them as a REST create carrying the
-  // item would (for example order.limitGtc.price).
+  // Structured rejection detail. Its violations name the item's fields in the
+  // request, under the item's index in items (for example
+  // items[1].limit_gtc.price_ticks); the item is this result's position in
+  // the response. REST names them by the REST request's field names (for
+  // example items[1].limitGtc.price).
   ErrorDetail error = 1 [(buf.validate.field).required = true];
 }
 
@@ -2132,10 +2198,10 @@ message BatchReplaceAdmissionItem {
   // Stable rejection code. Empty for admitted items.
   string code = 6;
   // Structured rejection details. Present for rate-limit guidance and other typed failures.
-  // Its violations name this item's own fields, as the request item names
-  // them, without its index (for example new_attached_risk.stop_loss or
-  // order_id); the item is item_index. REST names them by the REST request
-  // item's field names (for example newAttachedRisk.stopLoss).
+  // Its violations name the item's fields in the request, under item_index in
+  // items (for example items[1].new_attached_risk.stop_loss or
+  // items[1].order_id). REST names them by the REST request's field names
+  // (for example items[1].newAttachedRisk.stopLoss).
   ErrorDetail error = 7;
   // REPLACED admits a successor under replacement_order_id, with queue priority
   // reset. AMENDED keeps the order under old_order_id with no successor: the
@@ -2587,10 +2653,17 @@ service OrdersService {
   // admission. A request can be refused as a whole before admission, changing
   // nothing: for example an invalid request_id or number of items, an item that
   // names no order, supplies no patch field or breaks a field rule, or a failed
-  // authentication, permission or receive-window check. Once a request reaches
-  // admission, each item is admitted or rejected on its own. An item naming an
-  // ended order is refused with ERROR_CODE_ORDER_ALREADY_TERMINAL or
-  // ERROR_CODE_ORDER_UNKNOWN as for ModifyOrder.
+  // authentication, permission or receive-window check. An item's
+  // new_attached_risk is the exception: an invalid value in it rejects only
+  // that item, with the code and field of its first invalid value, while the
+  // other items are still admitted. The request is still refused when the
+  // policy's shape is invalid: an oco without a take profit and exactly one
+  // stop leg, a leg without its child execution, a child limit price that is
+  // not positive, or a trailing activation or maximum price that is negative or
+  // a maximum below the activation. Once a request reaches admission, each item
+  // is admitted or rejected on its own. An item naming an ended order is
+  // refused with ERROR_CODE_ORDER_ALREADY_TERMINAL or ERROR_CODE_ORDER_UNKNOWN
+  // as for ModifyOrder.
   rpc BatchReplaceOrders(BatchReplaceOrdersRequest) returns (BatchReplaceOrdersResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
@@ -2605,6 +2678,11 @@ service OrdersService {
         "A request can be refused as a whole before admission, changing nothing: "
         "for example an invalid request ID or number of items, an item that names no order, supplies no patch field or breaks a field rule, "
         "or a failed authentication, permission or receive-window check. "
+        "An item's new attached risk is the exception: an invalid value in it rejects only that item, "
+        "with the code and field of its first invalid value, while the other items are still admitted. "
+        "The request is still refused when the policy's shape is invalid: an OCO without a take profit and exactly one stop leg, "
+        "a leg without its child execution, a child limit price that is not positive, "
+        "or a trailing activation or maximum price that is negative or a maximum below the activation. "
         "Once a request reaches admission, each item is admitted or rejected on its own."
       tags: "Orders Service"
     };

@@ -68,7 +68,10 @@ message ListFlowsByTxRequest {
   uint32 limit = 3 [(buf.validate.field).uint32.lte = 500];
 
   // Opaque keyset cursor returned by a previous response. The cursor is
-  // exclusive and bound to the transaction hash and lookup mode.
+  // exclusive and bound to the transaction hash and lookup mode. Omit it, or
+  // send it empty, for the first page. A token that cannot continue this
+  // request, a blank one or one longer than 512 characters included, fails
+  // with invalid_argument (ERROR_CODE_PAGE_TOKEN_INVALID).
   string page_token = 4 [(buf.validate.field).string.max_len = 512];
 }
 
@@ -131,6 +134,11 @@ enum FlowParticipation {
 
 // ListFlowsRequest filters and paginates lifecycle flow summaries.
 message ListFlowsRequest {
+  option (buf.validate.message).cel = {
+    id: "chain_lifecycle.list_flows_ordered_time_range"
+    message: "start_ms must be <= end_ms when both are set"
+    expression: "!has(this.start_ms) || !has(this.end_ms) || this.end_ms == 0u || this.start_ms <= this.end_ms"
+  };
   option (buf.validate.message).cel = {
     id: "chain_lifecycle.list_flows_participation_selector"
     message: "participation requires smart_account_address"
@@ -217,6 +225,13 @@ message ListFlowsRequest {
   // selector, participation, every filter including scope, sort direction,
   // and ordering timestamp. The order and repetition of kinds or states do
   // not affect the cursor. The page limit may change between requests.
+  // The cursor keeps the time range of the first page, so its pages stay in
+  // that range even when the range was omitted. Cursors page within the
+  // range; to read further back, call again with an older range. Omit it, or
+  // send it empty, for the first page. A token that cannot continue this
+  // request, a blank one or one longer than 512 characters included, or one
+  // sent with another time range, fails with invalid_argument
+  // (ERROR_CODE_PAGE_TOKEN_INVALID).
   string page_token = 12 [(buf.validate.field).string.max_len = 512];
 
   // Timestamp used for ordering and pagination. Defaults to last activity.
@@ -228,6 +243,18 @@ message ListFlowsRequest {
   // `PARTICIPATION_RECIPIENT` only the transfers it receives from another
   // account. Requires `smart_account_address`.
   FlowParticipation participation = 14 [(buf.validate.field).enum.defined_only = true];
+
+  // Inclusive lower bound on the ordering timestamp (`order_by`), in
+  // milliseconds since epoch (UTC). Omit or 0 for 7 days before the end. The
+  // range from start to end is at most 31 days; a longer one is refused with
+  // ERROR_CODE_TIME_RANGE_TOO_LONG. Every filter reads within this range.
+  optional uint64 start_ms = 15;
+
+  // Inclusive upper bound on the ordering timestamp (`order_by`), in
+  // milliseconds since epoch (UTC). Omit or 0 for now, or for start_ms when
+  // it is later than the server's clock, which may run behind yours. Must not
+  // be earlier than start_ms when both are set.
+  optional uint64 end_ms = 16;
 }
 
 // ListFlowsResponse returns one page of flow summaries.
@@ -243,6 +270,11 @@ message ListFlowsResponse {
 // ListAccountFlowsRequest filters and paginates the authenticated account's
 // lifecycle flow summaries.
 message ListAccountFlowsRequest {
+  option (buf.validate.message).cel = {
+    id: "chain_lifecycle.list_account_flows_ordered_time_range"
+    message: "start_ms must be <= end_ms when both are set"
+    expression: "!has(this.start_ms) || !has(this.end_ms) || this.end_ms == 0u || this.start_ms <= this.end_ms"
+  };
   // Optional public subaccount ID. When omitted, subaccount-scoped API keys
   // use their bound subaccount; other callers use their authenticated root
   // account. The list covers that one account only.
@@ -320,6 +352,13 @@ message ListAccountFlowsRequest {
   // scope, sort direction, and ordering timestamp. The order and repetition
   // of kinds or states do not affect the cursor. The page limit may change
   // between requests. Another account cannot use the cursor.
+  // The cursor keeps the time range of the first page, so its pages stay in
+  // that range even when the range was omitted. Cursors page within the
+  // range; to read further back, call again with an older range. Omit it, or
+  // send it empty, for the first page. A token that cannot continue this
+  // request, a blank one or one longer than 512 characters included, or one
+  // sent with another time range, fails with invalid_argument
+  // (ERROR_CODE_PAGE_TOKEN_INVALID).
   string page_token = 11 [(buf.validate.field).string.max_len = 512];
 
   // Timestamp used for ordering and pagination. Defaults to last activity.
@@ -330,6 +369,18 @@ message ListAccountFlowsRequest {
   // flows it owns, and `PARTICIPATION_RECIPIENT` only the transfers it
   // receives from another account.
   FlowParticipation participation = 13 [(buf.validate.field).enum.defined_only = true];
+
+  // Inclusive lower bound on the ordering timestamp (`order_by`), in
+  // milliseconds since epoch (UTC). Omit or 0 for 7 days before the end. The
+  // range from start to end is at most 31 days; a longer one is refused with
+  // ERROR_CODE_TIME_RANGE_TOO_LONG. Every filter reads within this range.
+  optional uint64 start_ms = 14;
+
+  // Inclusive upper bound on the ordering timestamp (`order_by`), in
+  // milliseconds since epoch (UTC). Omit or 0 for now, or for start_ms when
+  // it is later than the server's clock, which may run behind yours. Must not
+  // be earlier than start_ms when both are set.
+  optional uint64 end_ms = 15;
 }
 
 // ListAccountFlowsResponse returns one page of the account's flow summaries.
@@ -340,6 +391,28 @@ message ListAccountFlowsResponse {
 
   // Opaque cursor for the next page. Empty when no more results exist.
   string next_page_token = 2 [(buf.validate.field).string.max_len = 512];
+}
+
+// ErrorCode enumerates stable machine-readable error codes for the lifecycle
+// read API. They mirror the REST problem+json "code" field for parity between
+// REST and ConnectRPC clients.
+enum ErrorCode {
+  // Error code was not provided.
+  ERROR_CODE_UNSPECIFIED = 0;
+  // The time range of a list request is longer than 31 days. Nothing was
+  // read. Ask for at most 31 days per call, and step the range back to read
+  // older history.
+  ERROR_CODE_TIME_RANGE_TOO_LONG = 1;
+  // The page_token cannot continue this request: it is malformed, was issued
+  // for another request, or carries another time range than the request's.
+  // Nothing was read. Request the first page again without a page_token.
+  ERROR_CODE_PAGE_TOKEN_INVALID = 2;
+}
+
+// ErrorDetail is attached to ConnectRPC errors for structured error handling.
+message ErrorDetail {
+  // Stable error code matching the REST problem+json "code" field.
+  ErrorCode code = 1;
 }
 
 // GetAccountFlowRequest selects one lifecycle flow of the authenticated
@@ -880,6 +953,7 @@ service LifecycleReadService {
   // flows that carry a chain transaction.
   rpc GetFlowById(GetFlowByIdRequest) returns (GetFlowResponse) {
     option (polyester.api.public) = true;
+    option (polyester.api.error_codes) = "INVALID_REQUEST";
     option (google.api.http) = {get: "/v1/chain/flows/{flow_id}"};
     option (gnostic.openapi.v3.operation) = {
       summary: "Get Flow By Id"
@@ -891,9 +965,14 @@ service LifecycleReadService {
   // ListFlows lists lifecycle flows with optional filters and keyset
   // pagination. It lists only flows that carry a chain transaction,
   // `source_tx_hash`, and identifies accounts by smart account address. An
-  // account lists all of its own flows with ListAccountFlows.
+  // account lists all of its own flows with ListAccountFlows. Each call reads
+  // a time range of at most 31 days, the last 7 days when the start is
+  // omitted; cursors page within it.
   rpc ListFlows(ListFlowsRequest) returns (ListFlowsResponse) {
     option (polyester.api.public) = true;
+    option (polyester.api.error_codes) = "TIME_RANGE_TOO_LONG";
+    option (polyester.api.error_codes) = "PAGE_TOKEN_INVALID";
+    option (polyester.api.error_codes) = "INVALID_REQUEST";
     option (google.api.http) = {get: "/v1/chain/flows"};
     option (gnostic.openapi.v3.operation) = {
       summary: "List Flows"
@@ -906,6 +985,8 @@ service LifecycleReadService {
   // finds only flows that carry a chain transaction, `source_tx_hash`.
   rpc ListFlowsByTx(ListFlowsByTxRequest) returns (ListFlowsByTxResponse) {
     option (polyester.api.public) = true;
+    option (polyester.api.error_codes) = "PAGE_TOKEN_INVALID";
+    option (polyester.api.error_codes) = "INVALID_REQUEST";
     option (google.api.http) = {get: "/v1/chain/flows/by-tx/{tx_hash}/matches"};
     option (gnostic.openapi.v3.operation) = {
       summary: "List Flows By Tx"
@@ -917,10 +998,15 @@ service LifecycleReadService {
   // ListAccountFlows lists the authenticated account's lifecycle flows with
   // optional filters and keyset pagination: the flows it owns and the
   // transfers it receives, including those without a chain transaction. API
-  // keys need the READ_FUNDING_FLOWS policy action.
+  // keys need the READ_FUNDING_FLOWS policy action. Each call reads a time
+  // range of at most 31 days, the last 7 days when the start is omitted;
+  // cursors page within it.
   rpc ListAccountFlows(ListAccountFlowsRequest) returns (ListAccountFlowsResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "TIME_RANGE_TOO_LONG";
+    option (polyester.api.error_codes) = "PAGE_TOKEN_INVALID";
+    option (polyester.api.error_codes) = "INVALID_REQUEST";
     option (google.api.http) = {get: "/v1/chain/account-flows"};
     option (gnostic.openapi.v3.operation) = {
       summary: "List Account Flows"
@@ -936,6 +1022,7 @@ service LifecycleReadService {
   rpc GetAccountFlow(GetAccountFlowRequest) returns (GetAccountFlowResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "INVALID_REQUEST";
     option (google.api.http) = {get: "/v1/chain/account-flows/{flow_id}"};
     option (gnostic.openapi.v3.operation) = {
       summary: "Get Account Flow"

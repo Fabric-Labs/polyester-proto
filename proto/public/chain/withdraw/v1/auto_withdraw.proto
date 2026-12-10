@@ -269,7 +269,9 @@ enum AutoWithdrawRunState {
   // (STEP_FAILED).
   RUN_PARTIALLY_FAILED = 4;
   // Every attempted payout failed. Each failed step says where its funds are
-  // (STEP_FAILED).
+  // (STEP_FAILED). With reason conversion_failed, nothing was paid because a
+  // conversion into the payout asset failed: the conversion's status and
+  // reason say why, and its amount stays on the account.
   RUN_FAILED = 5;
   // Nothing was paid: every asset was below its minimum, no current price
   // valued it, or the rule was no longer current.
@@ -332,11 +334,12 @@ message AutoWithdrawStep {
   // its withdrawal_status SUSPENDED in the deposit and withdraw config shows;
   // the funds stay for a later run), supply_unavailable (the destination
   // route's supply_status in the deposit and withdraw config is MISSING or
-  // STALE; the funds stay for a later run), authority_revoked,
-  // gateway_capacity_insufficient (the funds stay for a later run),
-  // withdrawals_disabled (the environment does not allow withdrawals; the
-  // funds stay on the account), withdrawal_released or withdrawal_failed;
-  // empty otherwise.
+  // STALE; the funds stay for a later run), withdrawals_paused
+  // (withdrawals are paused for scheduled maintenance; the funds stay for a
+  // later run), authority_revoked, gateway_capacity_insufficient (the funds
+  // stay for a later run), withdrawals_disabled (the environment does not
+  // allow withdrawals; the funds stay on the account), withdrawal_released
+  // or withdrawal_failed; empty otherwise.
   string reason = 7;
   // Withdraw intent identifier once the withdrawal is accepted; follows the
   // same lifecycle as a user withdrawal.
@@ -373,7 +376,8 @@ message AutoWithdrawRun {
   AutoWithdrawRunState state = 4;
   // Machine-readable reason for a skipped run: nothing_to_pay,
   // price_unavailable (an asset was not paid because no current price valued
-  // it) or rule_superseded; empty otherwise.
+  // it) or rule_superseded; for a failed run that paid nothing because a
+  // conversion failed, conversion_failed; empty otherwise.
   string reason = 5;
   // One step per destination of the rule version, ordered by asset_id.
   // Empty while the run is planned.
@@ -466,7 +470,8 @@ enum AutoWithdrawPreviewStatus {
   WILL_PAY = 1;
   // Nothing would pay: every asset with a destination is below its minimum
   // or the rule's USD minimum, has no current price for that minimum, or
-  // pays a broker vault's destination that is still cooling down. The
+  // pays a broker vault's destination that is still cooling down, or lacks
+  // sufficient current supply on its destination route. The
   // balance stays on the account for a later run.
   ROLLS_OVER = 2;
   // Nothing would pay, and every positive balance is in an asset the rule
@@ -510,7 +515,11 @@ message AutoWithdrawPreviewAsset {
   // dust (less than one whole on-chain unit stays) or, on a rule with a
   // payout asset, converts (the asset is converted into the payout asset
   // instead; see conversion) or why it would not be converted (see
-  // conversion.skip_reason); empty when the whole balance pays.
+  // conversion.skip_reason). An otherwise payable destination holds its
+  // full balance for supply_missing (no supply sample for its route),
+  // supply_stale (the last sample is too old), or amount_exceeds_supply
+  // (the proposed payout exceeds current route supply). Empty when the
+  // whole balance pays. Execution checks supply again.
   string hold_reason = 7;
   // The least one payout of the asset pays, in 18-decimal asset units: the
   // destination's min_amount_e18, or its min_floor_e18 when that is higher
@@ -617,7 +626,10 @@ service AutoWithdrawService {
   // address on its chain), ROUTE_UNSUPPORTED (no enabled withdrawal route
   // pays the asset to that chain) or MIN_AMOUNT_BELOW_FLOOR (its
   // ErrorDetail.min_floor_e18 is the floor). A stale expected_version
-  // answers VERSION_CONFLICT.
+  // answers VERSION_CONFLICT. A rule with a payout_asset_id converts the
+  // account's other assets through Swaps, whose orders are spot orders: on a
+  // subaccount whose policy does not include TRADE_SPOT it answers
+  // SPOT_TRADING_NOT_PERMITTED, since SWAP alone does not allow them.
   rpc SetAutoWithdrawRule(SetAutoWithdrawRuleRequest) returns (SetAutoWithdrawRuleResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.mfa_requirement) = MFA_FRESH_STEP_UP;
@@ -631,7 +643,9 @@ service AutoWithdrawService {
   // pause the rule set itself; a refused destination answers the typed codes
   // of SetAutoWithdrawRule, and the rule stays paused. A rule already in the
   // requested state is returned unchanged. A stale expected_version answers
-  // VERSION_CONFLICT.
+  // VERSION_CONFLICT. Resuming a rule with a payout asset on a subaccount
+  // whose policy does not include TRADE_SPOT answers
+  // SPOT_TRADING_NOT_PERMITTED, and the rule stays paused.
   rpc SetAutoWithdrawRuleEnabled(SetAutoWithdrawRuleEnabledRequest) returns (SetAutoWithdrawRuleEnabledResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.mfa_requirement) = MFA_CONDITIONAL;
