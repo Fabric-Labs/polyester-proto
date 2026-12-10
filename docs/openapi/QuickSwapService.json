@@ -8,8 +8,16 @@
             "description": "Stable ErrorCode name (for example AMOUNT_OUT_OF_RANGE), or the status name (for example INVALID_ARGUMENT or UNAUTHENTICATED) when no ErrorCode applies.",
             "type": "string"
           },
+          "destinationZippedAssetId": {
+            "description": "MIN_AMOUNT_OUT_BELOW_ROUTE_MINIMUM only: the destination asset and network of routeMinimumAmountOut; omitted with it.",
+            "type": "integer"
+          },
           "detail": {
             "description": "Human-readable explanation; not stable, do not parse it.",
+            "type": "string"
+          },
+          "field": {
+            "description": "MIN_AMOUNT_OUT_BELOW_ROUTE_MINIMUM only: the request field to correct, terms.protection.minAmountOut.",
             "type": "string"
           },
           "maxDepositAmount": {
@@ -32,6 +40,24 @@
           },
           "minDepositAmount": {
             "description": "AMOUNT_OUT_OF_RANGE only: the smallest deposit that currently quotes, in source token units. Guidance, not a guarantee.",
+            "properties": {
+              "baseUnits": {
+                "description": "Unsigned integer amount in the token's smallest unit, as a decimal string.",
+                "pattern": "^(0|[1-9][0-9]{0,77})$",
+                "type": "string"
+              },
+              "decimals": {
+                "description": "Token decimals; omitted when zero.",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "baseUnits"
+            ],
+            "type": "object"
+          },
+          "routeMinimumAmountOut": {
+            "description": "MIN_AMOUNT_OUT_BELOW_ROUTE_MINIMUM only: the smallest minAmountOut the route currently accepts, in destination token units: the destination network's minimum withdrawal less its withdrawal network fee, raised on a route that trades to what fills each market's smallest order. Guidance, not a guarantee; omitted for a TWAP of more than one slice and for a route that trades into a destination token of more than 18 decimals.",
             "properties": {
               "baseUnits": {
                 "description": "Unsigned integer amount in the token's smallest unit, as a decimal string.",
@@ -269,7 +295,7 @@
                   },
                   "minAmountOut": {
                     "additionalProperties": false,
-                    "description": "Positive minimum destination amount after fees for the quoted deposit amount, in destination token units. Converted at creation into the quote's min_rate.",
+                    "description": "Positive minimum destination amount after fees for the quoted deposit amount, in destination token units. Converted at creation into the quote's min_rate. It must be at least the route's minimum output: the destination network's minimum withdrawal less its withdrawal network fee, at least one unit, and on a route that trades, at least what fills the smallest order each market of the route accepts. The minimum moves with network fees and prices. A smaller value fails with MIN_AMOUNT_OUT_BELOW_ROUTE_MINIMUM, which carries the minimum when it is exact (ErrorDetail.route_minimum_amount_out). When the route has more than one intermediate asset, a refusal that keeps the value (AMOUNT_OUT_OF_RANGE with deposit limits, or PROTECTION_UNACHIEVABLE) answers first, then this code; a value also above the expected output through every intermediate asset fails with PROTECTION_UNACHIEVABLE.",
                     "properties": {
                       "baseUnits": {
                         "description": "Unsigned integer amount in the token's smallest unit (for example satoshis or wei), as a decimal string without sign, exponent, separators or leading zeros; at most 78 digits.",
@@ -527,7 +553,7 @@
                       "type": "object"
                     },
                     "confirmations": {
-                      "description": "Current source-network confirmations; zero until the source network reports any. Never decreases.",
+                      "description": "Current source-network confirmations; zero until the source network reports any. Never decreases. For the consuming deposit, they and required_confirmations are updated for 24 hours after the completion of the QuickSwap was recorded, never less than 24 hours after terminal_at, and not after that. A deposit other than the consuming one keeps following its source network's reports, as its direct_return already does after terminal_at: its confirmations can rise in a later version even after those 24 hours.",
                       "format": "int64",
                       "maximum": 4294967295,
                       "minimum": 0,
@@ -545,7 +571,7 @@
                     },
                     "directReturn": {
                       "additionalProperties": false,
-                      "description": "Direct return to return_address of a deposit that was never credited: a RETURN_ONLY deposit that reached the address after its one eligible deposit, after its funding window or after the address retired. Unset until a direct return is recorded, and on every other deposit, which is returned through withdrawals.",
+                      "description": "Direct return to return_address of a deposit that was never credited (credited_at unset): a RETURN_ONLY deposit with reason DEPOSIT_ADDRESS_ALREADY_USED (it reached the address after its one eligible deposit), DEPOSIT_ADDRESS_RETIRED (after the address retired) or LATE_DEPOSIT (after its funding window, as the platform determines it). Unset until a direct return is recorded, and on every other deposit, which is returned through withdrawals: a credited LATE_DEPOSIT deposit has a RETURN withdrawal instead. A direct return is not guaranteed: it needs a return address, a verified receipt, funds still held at the deposit address and a usable signing key for that address, and otherwise stays RETURN_HELD. When the direct return of a token deposit is paid, the source route's base network fee is deducted twice from amount: once as the return fee and once as network gas compensation, both in the deposit's token units. That fee is fixed when the return is made, so it can differ from the quote's RETURN_NETWORK, which prices a RETURN payout of credited funds. When the direct return of a network's native coin is paid, the source route's base network fee is deducted once, fixed when the return is first verified, plus the network cost of the return transaction, fixed when the return is signed, both in the coin's smallest unit (wei, drops, sun, lamports or satoshis): the amount returned is amount - base network fee - network cost. The network cost is: on EVM networks, twice the quoted gas cost of the return transaction (gas limit x max fee per gas, plus the L1 fee on rollups); on the XRP Ledger, the transaction fee (at most 200 drops) plus the deposit address's account reserve (the base reserve plus the owner reserve for each object the account owns), read when the return is signed and deducted on every XRP direct return; on TRON, the bandwidth cost, plus the account activation fees when return_address is not activated yet; on Solana, the fee quoted for the return transaction; on UTXO networks such as Bitcoin, the fee estimated for the return transaction. Nothing is deducted for dust: a UTXO return below the network's dust limit fails and is not sent. The amount returned and its deductions are not reported yet; the return transaction (tx_hash) shows the amount returned.",
                       "properties": {
                         "state": {
                           "allOf": [
@@ -592,7 +618,7 @@
                     },
                     "networkFee": {
                       "additionalProperties": false,
-                      "description": "Deposit network fee that Zipper withheld from this deposit when it took the deposit in, in zipped_asset_id's token units; zero when it charged none. Unset until Zipper has taken the deposit in, and on a deposit it never takes in: a deposit returned or transferred out without being credited, whose deductions are not reported.",
+                      "description": "Deposit network fee that Zipper withheld from this deposit when it took the deposit in, in zipped_asset_id's token units; zero when it charged none. Unset until Zipper has taken the deposit in, and on a deposit it never takes in: a deposit returned or transferred out without being credited. A direct return's deduction is not this fee: direct_return describes it, and its amounts are not reported.",
                       "properties": {
                         "baseUnits": {
                           "description": "Unsigned integer amount in the token's smallest unit (for example satoshis or wei), as a decimal string without sign, exponent, separators or leading zeros; at most 78 digits.",
@@ -1036,7 +1062,7 @@
                 "description": "Quote and protection fixed at creation. Not refreshed on retries. Its amounts and fees reflect the quoted deposit and prices. Execution, withdrawals and charged_fees report the actual output and fees.",
                 "properties": {
                   "contingentFees": {
-                    "description": "Estimated network fees charged only if funds are not delivered: RETURN_NETWORK, then REFUND_NETWORK when the refund route is known. Not part of fees or expected_amount_out. A partly traded two-leg QuickSwap can be charged both. The fee withheld is the network's fee at payout time. Unlike fees, an entry is never omitted: a known fee of zero is listed with amount \"0\".",
+                    "description": "Estimated network fees charged only if funds are not delivered: RETURN_NETWORK, then REFUND_NETWORK when the refund route is known. Not part of fees or expected_amount_out. A partly traded two-leg QuickSwap can be charged both. The fee withheld is the network's fee at payout time. Unlike fees, an entry is never omitted: a known fee of zero is listed with amount \"0\". RETURN_NETWORK is the fee of a RETURN payout of credited funds, which includes a credited LATE_DEPOSIT deposit. It does not price the direct return (Deposit.direct_return) of a RETURN_ONLY deposit that was never credited, with reason DEPOSIT_ADDRESS_ALREADY_USED, DEPOSIT_ADDRESS_RETIRED or LATE_DEPOSIT. When such a return of a token deposit is paid, the source route's base network fee is deducted twice from the deposit's amount: once as the return fee and once as network gas compensation, both in the deposit's token units. That fee is fixed when the return is made, so it can differ from the quoted RETURN_NETWORK, and a return computed from a quote is an estimate. With a fee of 0.72 USDT, a 10 USDT deposit returns 10 - 2 x 0.72 = 8.56 USDT. When such a return of a network's native coin is paid, the source route's base network fee is deducted once, plus the network cost of the return transaction, both in the coin's smallest unit; Deposit.direct_return gives that network cost for each network. For a token, RETURN_NETWORK estimates one of the two base network fee deductions. For a native coin, it estimates the base network fee, deducted once, but not the network cost, which is known only when the return is signed. That base network fee is fixed when the return is first verified, so it too can differ from the quoted RETURN_NETWORK.",
                     "items": {
                       "additionalProperties": false,
                       "properties": {
@@ -1322,7 +1348,7 @@
                     "$ref": "#/components/schemas/polyester.rest.enum.swap.quickswap.v1.QuickSwapReason"
                   }
                 ],
-                "description": "Why the status is notable (held, returning, delayed, terminal without destination output); REASON_UNSPECIFIED otherwise. When a payout completes but a refund or return was NOT_SENT, the status follows the paid withdrawals (for example COMPLETED) and the reason is REFUND_BELOW_MINIMUM. A FAILED withdrawal takes precedence: the status is HELD and the reason WITHDRAWAL_FAILED."
+                "description": "Why the status is notable (held, returning, delayed, terminal without destination output); REASON_UNSPECIFIED otherwise. When a payout completes but a refund or return was NOT_SENT, the status follows the paid withdrawals (for example COMPLETED) and the reason is REFUND_BELOW_MINIMUM. A FAILED withdrawal of the consuming deposit's funds takes precedence: the status is HELD and the reason WITHDRAWAL_FAILED (see WithdrawalState)."
               },
               "refundAddress": {
                 "description": "Recipient of refunded intermediate asset; empty when none was supplied.",
@@ -1375,7 +1401,7 @@
                 "x-poly-id-kind": "qs"
               },
               "terminalAt": {
-                "description": "When status became terminal; unset while not terminal.",
+                "description": "When the QuickSwap ended; unset while not terminal. It is when the last decision that made status terminal was taken, never when that decision was observed. For a QuickSwap that ends on its withdrawals (COMPLETED, REFUNDED, RETURNED) it is the latest of: when its execution finished (execution.finished_at, when execution is present), when each of those withdrawals became final (finalized_at), and when a queued withdrawal was decided without being sent: left unsent (NOT_SENT), or removed from withdrawals because nothing remained to send. That decision can come after the others were paid. So a QuickSwap that ends with nothing sent ends when its execution finished, or at that later decision. The RETURN of a deposit other than the one that funded the QuickSwap (deposit_index) does not end it and can become final after terminal_at. With FUNDING_WINDOW_ENDED it is funding_expires_at (see EXPIRED).",
                 "format": "date-time",
                 "type": "string"
               },
@@ -1468,7 +1494,7 @@
                       },
                       "minAmountOut": {
                         "additionalProperties": false,
-                        "description": "Positive minimum destination amount after fees for the quoted deposit amount, in destination token units. Converted at creation into the quote's min_rate.",
+                        "description": "Positive minimum destination amount after fees for the quoted deposit amount, in destination token units. Converted at creation into the quote's min_rate. It must be at least the route's minimum output: the destination network's minimum withdrawal less its withdrawal network fee, at least one unit, and on a route that trades, at least what fills the smallest order each market of the route accepts. The minimum moves with network fees and prices. A smaller value fails with MIN_AMOUNT_OUT_BELOW_ROUTE_MINIMUM, which carries the minimum when it is exact (ErrorDetail.route_minimum_amount_out). When the route has more than one intermediate asset, a refusal that keeps the value (AMOUNT_OUT_OF_RANGE with deposit limits, or PROTECTION_UNACHIEVABLE) answers first, then this code; a value also above the expected output through every intermediate asset fails with PROTECTION_UNACHIEVABLE.",
                         "properties": {
                           "baseUnits": {
                             "description": "Unsigned integer amount in the token's smallest unit (for example satoshis or wei), as a decimal string without sign, exponent, separators or leading zeros; at most 78 digits.",
@@ -1520,7 +1546,7 @@
                 "type": "string"
               },
               "withdrawals": {
-                "description": "Withdrawals, oldest first, at most 50.",
+                "description": "Withdrawals, at most 50, oldest first by when each was created. Withdrawals created at the same time are ordered by role (WithdrawalRole value), then by deposit_index.",
                 "items": {
                   "additionalProperties": false,
                   "properties": {
@@ -1530,7 +1556,7 @@
                     },
                     "amount": {
                       "additionalProperties": false,
-                      "description": "Amount delivered to address after the network fee (network_fee), in zipped_asset_id's token units, rounded down to the token's smallest unit; set once FINALIZED. Like tx_hash, it is the amount recorded for this withdrawal and can be corrected for up to 24 hours after the QuickSwap ends (terminal_at). Unset on the RETURN of a deposit returned because its risk screen failed (SOURCE_SCREENING_FAILED): that return is sent from the deposit address and reports no delivered amount. Unset on a COMPLIANCE_TRANSFER too.",
+                      "description": "Amount delivered to address after the network fee (network_fee), in zipped_asset_id's token units, rounded down to the token's smallest unit; set once FINALIZED. Like tx_hash, it is the amount recorded for this withdrawal and can be corrected for 24 hours after the completion of the QuickSwap was recorded, never less than 24 hours after terminal_at. Unset on the RETURN of a deposit returned because its risk screen failed (SOURCE_SCREENING_FAILED): that return is sent from the deposit address and reports no delivered amount. Unset on a COMPLIANCE_TRANSFER too.",
                       "properties": {
                         "baseUnits": {
                           "description": "Unsigned integer amount in the token's smallest unit (for example satoshis or wei), as a decimal string without sign, exponent, separators or leading zeros; at most 78 digits.",
@@ -1550,7 +1576,7 @@
                       "type": "object"
                     },
                     "depositIndex": {
-                      "description": "Index (Deposit.index), in the same response, of the deposit whose funds this withdrawal moves. Not stable across reads, like Deposit.index.",
+                      "description": "Index (Deposit.index) of the deposit whose funds this withdrawal moves. When deposits_truncated is true it can be 50 or more, a deposit not listed. Not stable across reads, like Deposit.index.",
                       "format": "int64",
                       "maximum": 4294967295,
                       "minimum": 0,
@@ -1581,7 +1607,7 @@
                     },
                     "networkFee": {
                       "additionalProperties": false,
-                      "description": "Actual network fee withheld from this withdrawal, in the same units, rounded down like amount; set once FINALIZED, and unset or zero when none was withheld. Can be corrected for up to 24 hours after the QuickSwap ends, like amount. Unset on the RETURN of a deposit returned because its risk screen failed, and on a COMPLIANCE_TRANSFER, like amount.",
+                      "description": "Actual network fee withheld from this withdrawal, in the same units, rounded down like amount; set once FINALIZED, and unset or zero when none was withheld. Can be corrected for the same 24 hours as amount. Unset on the RETURN of a deposit returned because its risk screen failed, and on a COMPLIANCE_TRANSFER, like amount.",
                       "properties": {
                         "baseUnits": {
                           "description": "Unsigned integer amount in the token's smallest unit (for example satoshis or wei), as a decimal string without sign, exponent, separators or leading zeros; at most 78 digits.",
@@ -1622,7 +1648,7 @@
                       "type": "string"
                     },
                     "txHash": {
-                      "description": "Recipient-network transaction recorded for this withdrawal; empty until the transaction is committed on the recipient network. It can be corrected for up to 24 hours after the QuickSwap ends (terminal_at) and is not updated after that. For the authoritative, latest state of the transfer, read flow_id.",
+                      "description": "Recipient-network transaction recorded for this withdrawal; empty until the transaction is committed on the recipient network. It can be corrected for 24 hours after the completion of the QuickSwap was recorded, never less than 24 hours after terminal_at, and is not updated after that. The RETURN of a deposit other than the one that funded the QuickSwap (deposit_index) can become final after the QuickSwap ended: its tx_hash, amount and network_fee are not tied to terminal_at and can be corrected only until that return is settled, shortly after it becomes final. For the authoritative, latest state of the transfer, read flow_id.",
                       "type": "string"
                     },
                     "unsentAmount": {
@@ -1660,7 +1686,7 @@
                 "type": "array"
               },
               "withdrawalsTruncated": {
-                "description": "True when more than 50 withdrawals exist; only the first 50 are listed.",
+                "description": "True when more than 50 withdrawals exist; only the 50 oldest, in that order, are listed.",
                 "type": "boolean"
               }
             },
@@ -1878,7 +1904,7 @@
                       "type": "object"
                     },
                     "confirmations": {
-                      "description": "Current source-network confirmations; zero until the source network reports any. Never decreases.",
+                      "description": "Current source-network confirmations; zero until the source network reports any. Never decreases. For the consuming deposit, they and required_confirmations are updated for 24 hours after the completion of the QuickSwap was recorded, never less than 24 hours after terminal_at, and not after that. A deposit other than the consuming one keeps following its source network's reports, as its direct_return already does after terminal_at: its confirmations can rise in a later version even after those 24 hours.",
                       "format": "int64",
                       "maximum": 4294967295,
                       "minimum": 0,
@@ -1896,7 +1922,7 @@
                     },
                     "directReturn": {
                       "additionalProperties": false,
-                      "description": "Direct return to return_address of a deposit that was never credited: a RETURN_ONLY deposit that reached the address after its one eligible deposit, after its funding window or after the address retired. Unset until a direct return is recorded, and on every other deposit, which is returned through withdrawals.",
+                      "description": "Direct return to return_address of a deposit that was never credited (credited_at unset): a RETURN_ONLY deposit with reason DEPOSIT_ADDRESS_ALREADY_USED (it reached the address after its one eligible deposit), DEPOSIT_ADDRESS_RETIRED (after the address retired) or LATE_DEPOSIT (after its funding window, as the platform determines it). Unset until a direct return is recorded, and on every other deposit, which is returned through withdrawals: a credited LATE_DEPOSIT deposit has a RETURN withdrawal instead. A direct return is not guaranteed: it needs a return address, a verified receipt, funds still held at the deposit address and a usable signing key for that address, and otherwise stays RETURN_HELD. When the direct return of a token deposit is paid, the source route's base network fee is deducted twice from amount: once as the return fee and once as network gas compensation, both in the deposit's token units. That fee is fixed when the return is made, so it can differ from the quote's RETURN_NETWORK, which prices a RETURN payout of credited funds. When the direct return of a network's native coin is paid, the source route's base network fee is deducted once, fixed when the return is first verified, plus the network cost of the return transaction, fixed when the return is signed, both in the coin's smallest unit (wei, drops, sun, lamports or satoshis): the amount returned is amount - base network fee - network cost. The network cost is: on EVM networks, twice the quoted gas cost of the return transaction (gas limit x max fee per gas, plus the L1 fee on rollups); on the XRP Ledger, the transaction fee (at most 200 drops) plus the deposit address's account reserve (the base reserve plus the owner reserve for each object the account owns), read when the return is signed and deducted on every XRP direct return; on TRON, the bandwidth cost, plus the account activation fees when return_address is not activated yet; on Solana, the fee quoted for the return transaction; on UTXO networks such as Bitcoin, the fee estimated for the return transaction. Nothing is deducted for dust: a UTXO return below the network's dust limit fails and is not sent. The amount returned and its deductions are not reported yet; the return transaction (tx_hash) shows the amount returned.",
                       "properties": {
                         "state": {
                           "allOf": [
@@ -1943,7 +1969,7 @@
                     },
                     "networkFee": {
                       "additionalProperties": false,
-                      "description": "Deposit network fee that Zipper withheld from this deposit when it took the deposit in, in zipped_asset_id's token units; zero when it charged none. Unset until Zipper has taken the deposit in, and on a deposit it never takes in: a deposit returned or transferred out without being credited, whose deductions are not reported.",
+                      "description": "Deposit network fee that Zipper withheld from this deposit when it took the deposit in, in zipped_asset_id's token units; zero when it charged none. Unset until Zipper has taken the deposit in, and on a deposit it never takes in: a deposit returned or transferred out without being credited. A direct return's deduction is not this fee: direct_return describes it, and its amounts are not reported.",
                       "properties": {
                         "baseUnits": {
                           "description": "Unsigned integer amount in the token's smallest unit (for example satoshis or wei), as a decimal string without sign, exponent, separators or leading zeros; at most 78 digits.",
@@ -2387,7 +2413,7 @@
                 "description": "Quote and protection fixed at creation. Not refreshed on retries. Its amounts and fees reflect the quoted deposit and prices. Execution, withdrawals and charged_fees report the actual output and fees.",
                 "properties": {
                   "contingentFees": {
-                    "description": "Estimated network fees charged only if funds are not delivered: RETURN_NETWORK, then REFUND_NETWORK when the refund route is known. Not part of fees or expected_amount_out. A partly traded two-leg QuickSwap can be charged both. The fee withheld is the network's fee at payout time. Unlike fees, an entry is never omitted: a known fee of zero is listed with amount \"0\".",
+                    "description": "Estimated network fees charged only if funds are not delivered: RETURN_NETWORK, then REFUND_NETWORK when the refund route is known. Not part of fees or expected_amount_out. A partly traded two-leg QuickSwap can be charged both. The fee withheld is the network's fee at payout time. Unlike fees, an entry is never omitted: a known fee of zero is listed with amount \"0\". RETURN_NETWORK is the fee of a RETURN payout of credited funds, which includes a credited LATE_DEPOSIT deposit. It does not price the direct return (Deposit.direct_return) of a RETURN_ONLY deposit that was never credited, with reason DEPOSIT_ADDRESS_ALREADY_USED, DEPOSIT_ADDRESS_RETIRED or LATE_DEPOSIT. When such a return of a token deposit is paid, the source route's base network fee is deducted twice from the deposit's amount: once as the return fee and once as network gas compensation, both in the deposit's token units. That fee is fixed when the return is made, so it can differ from the quoted RETURN_NETWORK, and a return computed from a quote is an estimate. With a fee of 0.72 USDT, a 10 USDT deposit returns 10 - 2 x 0.72 = 8.56 USDT. When such a return of a network's native coin is paid, the source route's base network fee is deducted once, plus the network cost of the return transaction, both in the coin's smallest unit; Deposit.direct_return gives that network cost for each network. For a token, RETURN_NETWORK estimates one of the two base network fee deductions. For a native coin, it estimates the base network fee, deducted once, but not the network cost, which is known only when the return is signed. That base network fee is fixed when the return is first verified, so it too can differ from the quoted RETURN_NETWORK.",
                     "items": {
                       "additionalProperties": false,
                       "properties": {
@@ -2673,7 +2699,7 @@
                     "$ref": "#/components/schemas/polyester.rest.enum.swap.quickswap.v1.QuickSwapReason"
                   }
                 ],
-                "description": "Why the status is notable (held, returning, delayed, terminal without destination output); REASON_UNSPECIFIED otherwise. When a payout completes but a refund or return was NOT_SENT, the status follows the paid withdrawals (for example COMPLETED) and the reason is REFUND_BELOW_MINIMUM. A FAILED withdrawal takes precedence: the status is HELD and the reason WITHDRAWAL_FAILED."
+                "description": "Why the status is notable (held, returning, delayed, terminal without destination output); REASON_UNSPECIFIED otherwise. When a payout completes but a refund or return was NOT_SENT, the status follows the paid withdrawals (for example COMPLETED) and the reason is REFUND_BELOW_MINIMUM. A FAILED withdrawal of the consuming deposit's funds takes precedence: the status is HELD and the reason WITHDRAWAL_FAILED (see WithdrawalState)."
               },
               "refundAddress": {
                 "description": "Recipient of refunded intermediate asset; empty when none was supplied.",
@@ -2726,7 +2752,7 @@
                 "x-poly-id-kind": "qs"
               },
               "terminalAt": {
-                "description": "When status became terminal; unset while not terminal.",
+                "description": "When the QuickSwap ended; unset while not terminal. It is when the last decision that made status terminal was taken, never when that decision was observed. For a QuickSwap that ends on its withdrawals (COMPLETED, REFUNDED, RETURNED) it is the latest of: when its execution finished (execution.finished_at, when execution is present), when each of those withdrawals became final (finalized_at), and when a queued withdrawal was decided without being sent: left unsent (NOT_SENT), or removed from withdrawals because nothing remained to send. That decision can come after the others were paid. So a QuickSwap that ends with nothing sent ends when its execution finished, or at that later decision. The RETURN of a deposit other than the one that funded the QuickSwap (deposit_index) does not end it and can become final after terminal_at. With FUNDING_WINDOW_ENDED it is funding_expires_at (see EXPIRED).",
                 "format": "date-time",
                 "type": "string"
               },
@@ -2819,7 +2845,7 @@
                       },
                       "minAmountOut": {
                         "additionalProperties": false,
-                        "description": "Positive minimum destination amount after fees for the quoted deposit amount, in destination token units. Converted at creation into the quote's min_rate.",
+                        "description": "Positive minimum destination amount after fees for the quoted deposit amount, in destination token units. Converted at creation into the quote's min_rate. It must be at least the route's minimum output: the destination network's minimum withdrawal less its withdrawal network fee, at least one unit, and on a route that trades, at least what fills the smallest order each market of the route accepts. The minimum moves with network fees and prices. A smaller value fails with MIN_AMOUNT_OUT_BELOW_ROUTE_MINIMUM, which carries the minimum when it is exact (ErrorDetail.route_minimum_amount_out). When the route has more than one intermediate asset, a refusal that keeps the value (AMOUNT_OUT_OF_RANGE with deposit limits, or PROTECTION_UNACHIEVABLE) answers first, then this code; a value also above the expected output through every intermediate asset fails with PROTECTION_UNACHIEVABLE.",
                         "properties": {
                           "baseUnits": {
                             "description": "Unsigned integer amount in the token's smallest unit (for example satoshis or wei), as a decimal string without sign, exponent, separators or leading zeros; at most 78 digits.",
@@ -2871,7 +2897,7 @@
                 "type": "string"
               },
               "withdrawals": {
-                "description": "Withdrawals, oldest first, at most 50.",
+                "description": "Withdrawals, at most 50, oldest first by when each was created. Withdrawals created at the same time are ordered by role (WithdrawalRole value), then by deposit_index.",
                 "items": {
                   "additionalProperties": false,
                   "properties": {
@@ -2881,7 +2907,7 @@
                     },
                     "amount": {
                       "additionalProperties": false,
-                      "description": "Amount delivered to address after the network fee (network_fee), in zipped_asset_id's token units, rounded down to the token's smallest unit; set once FINALIZED. Like tx_hash, it is the amount recorded for this withdrawal and can be corrected for up to 24 hours after the QuickSwap ends (terminal_at). Unset on the RETURN of a deposit returned because its risk screen failed (SOURCE_SCREENING_FAILED): that return is sent from the deposit address and reports no delivered amount. Unset on a COMPLIANCE_TRANSFER too.",
+                      "description": "Amount delivered to address after the network fee (network_fee), in zipped_asset_id's token units, rounded down to the token's smallest unit; set once FINALIZED. Like tx_hash, it is the amount recorded for this withdrawal and can be corrected for 24 hours after the completion of the QuickSwap was recorded, never less than 24 hours after terminal_at. Unset on the RETURN of a deposit returned because its risk screen failed (SOURCE_SCREENING_FAILED): that return is sent from the deposit address and reports no delivered amount. Unset on a COMPLIANCE_TRANSFER too.",
                       "properties": {
                         "baseUnits": {
                           "description": "Unsigned integer amount in the token's smallest unit (for example satoshis or wei), as a decimal string without sign, exponent, separators or leading zeros; at most 78 digits.",
@@ -2901,7 +2927,7 @@
                       "type": "object"
                     },
                     "depositIndex": {
-                      "description": "Index (Deposit.index), in the same response, of the deposit whose funds this withdrawal moves. Not stable across reads, like Deposit.index.",
+                      "description": "Index (Deposit.index) of the deposit whose funds this withdrawal moves. When deposits_truncated is true it can be 50 or more, a deposit not listed. Not stable across reads, like Deposit.index.",
                       "format": "int64",
                       "maximum": 4294967295,
                       "minimum": 0,
@@ -2932,7 +2958,7 @@
                     },
                     "networkFee": {
                       "additionalProperties": false,
-                      "description": "Actual network fee withheld from this withdrawal, in the same units, rounded down like amount; set once FINALIZED, and unset or zero when none was withheld. Can be corrected for up to 24 hours after the QuickSwap ends, like amount. Unset on the RETURN of a deposit returned because its risk screen failed, and on a COMPLIANCE_TRANSFER, like amount.",
+                      "description": "Actual network fee withheld from this withdrawal, in the same units, rounded down like amount; set once FINALIZED, and unset or zero when none was withheld. Can be corrected for the same 24 hours as amount. Unset on the RETURN of a deposit returned because its risk screen failed, and on a COMPLIANCE_TRANSFER, like amount.",
                       "properties": {
                         "baseUnits": {
                           "description": "Unsigned integer amount in the token's smallest unit (for example satoshis or wei), as a decimal string without sign, exponent, separators or leading zeros; at most 78 digits.",
@@ -2973,7 +2999,7 @@
                       "type": "string"
                     },
                     "txHash": {
-                      "description": "Recipient-network transaction recorded for this withdrawal; empty until the transaction is committed on the recipient network. It can be corrected for up to 24 hours after the QuickSwap ends (terminal_at) and is not updated after that. For the authoritative, latest state of the transfer, read flow_id.",
+                      "description": "Recipient-network transaction recorded for this withdrawal; empty until the transaction is committed on the recipient network. It can be corrected for 24 hours after the completion of the QuickSwap was recorded, never less than 24 hours after terminal_at, and is not updated after that. The RETURN of a deposit other than the one that funded the QuickSwap (deposit_index) can become final after the QuickSwap ended: its tx_hash, amount and network_fee are not tied to terminal_at and can be corrected only until that return is settled, shortly after it becomes final. For the authoritative, latest state of the transfer, read flow_id.",
                       "type": "string"
                     },
                     "unsentAmount": {
@@ -3011,7 +3037,7 @@
                 "type": "array"
               },
               "withdrawalsTruncated": {
-                "description": "True when more than 50 withdrawals exist; only the first 50 are listed.",
+                "description": "True when more than 50 withdrawals exist; only the 50 oldest, in that order, are listed.",
                 "type": "boolean"
               }
             },
@@ -3229,7 +3255,7 @@
                       "type": "object"
                     },
                     "confirmations": {
-                      "description": "Current source-network confirmations; zero until the source network reports any. Never decreases.",
+                      "description": "Current source-network confirmations; zero until the source network reports any. Never decreases. For the consuming deposit, they and required_confirmations are updated for 24 hours after the completion of the QuickSwap was recorded, never less than 24 hours after terminal_at, and not after that. A deposit other than the consuming one keeps following its source network's reports, as its direct_return already does after terminal_at: its confirmations can rise in a later version even after those 24 hours.",
                       "format": "int64",
                       "maximum": 4294967295,
                       "minimum": 0,
@@ -3247,7 +3273,7 @@
                     },
                     "directReturn": {
                       "additionalProperties": false,
-                      "description": "Direct return to return_address of a deposit that was never credited: a RETURN_ONLY deposit that reached the address after its one eligible deposit, after its funding window or after the address retired. Unset until a direct return is recorded, and on every other deposit, which is returned through withdrawals.",
+                      "description": "Direct return to return_address of a deposit that was never credited (credited_at unset): a RETURN_ONLY deposit with reason DEPOSIT_ADDRESS_ALREADY_USED (it reached the address after its one eligible deposit), DEPOSIT_ADDRESS_RETIRED (after the address retired) or LATE_DEPOSIT (after its funding window, as the platform determines it). Unset until a direct return is recorded, and on every other deposit, which is returned through withdrawals: a credited LATE_DEPOSIT deposit has a RETURN withdrawal instead. A direct return is not guaranteed: it needs a return address, a verified receipt, funds still held at the deposit address and a usable signing key for that address, and otherwise stays RETURN_HELD. When the direct return of a token deposit is paid, the source route's base network fee is deducted twice from amount: once as the return fee and once as network gas compensation, both in the deposit's token units. That fee is fixed when the return is made, so it can differ from the quote's RETURN_NETWORK, which prices a RETURN payout of credited funds. When the direct return of a network's native coin is paid, the source route's base network fee is deducted once, fixed when the return is first verified, plus the network cost of the return transaction, fixed when the return is signed, both in the coin's smallest unit (wei, drops, sun, lamports or satoshis): the amount returned is amount - base network fee - network cost. The network cost is: on EVM networks, twice the quoted gas cost of the return transaction (gas limit x max fee per gas, plus the L1 fee on rollups); on the XRP Ledger, the transaction fee (at most 200 drops) plus the deposit address's account reserve (the base reserve plus the owner reserve for each object the account owns), read when the return is signed and deducted on every XRP direct return; on TRON, the bandwidth cost, plus the account activation fees when return_address is not activated yet; on Solana, the fee quoted for the return transaction; on UTXO networks such as Bitcoin, the fee estimated for the return transaction. Nothing is deducted for dust: a UTXO return below the network's dust limit fails and is not sent. The amount returned and its deductions are not reported yet; the return transaction (tx_hash) shows the amount returned.",
                       "properties": {
                         "state": {
                           "allOf": [
@@ -3294,7 +3320,7 @@
                     },
                     "networkFee": {
                       "additionalProperties": false,
-                      "description": "Deposit network fee that Zipper withheld from this deposit when it took the deposit in, in zipped_asset_id's token units; zero when it charged none. Unset until Zipper has taken the deposit in, and on a deposit it never takes in: a deposit returned or transferred out without being credited, whose deductions are not reported.",
+                      "description": "Deposit network fee that Zipper withheld from this deposit when it took the deposit in, in zipped_asset_id's token units; zero when it charged none. Unset until Zipper has taken the deposit in, and on a deposit it never takes in: a deposit returned or transferred out without being credited. A direct return's deduction is not this fee: direct_return describes it, and its amounts are not reported.",
                       "properties": {
                         "baseUnits": {
                           "description": "Unsigned integer amount in the token's smallest unit (for example satoshis or wei), as a decimal string without sign, exponent, separators or leading zeros; at most 78 digits.",
@@ -3738,7 +3764,7 @@
                 "description": "Quote and protection fixed at creation. Not refreshed on retries. Its amounts and fees reflect the quoted deposit and prices. Execution, withdrawals and charged_fees report the actual output and fees.",
                 "properties": {
                   "contingentFees": {
-                    "description": "Estimated network fees charged only if funds are not delivered: RETURN_NETWORK, then REFUND_NETWORK when the refund route is known. Not part of fees or expected_amount_out. A partly traded two-leg QuickSwap can be charged both. The fee withheld is the network's fee at payout time. Unlike fees, an entry is never omitted: a known fee of zero is listed with amount \"0\".",
+                    "description": "Estimated network fees charged only if funds are not delivered: RETURN_NETWORK, then REFUND_NETWORK when the refund route is known. Not part of fees or expected_amount_out. A partly traded two-leg QuickSwap can be charged both. The fee withheld is the network's fee at payout time. Unlike fees, an entry is never omitted: a known fee of zero is listed with amount \"0\". RETURN_NETWORK is the fee of a RETURN payout of credited funds, which includes a credited LATE_DEPOSIT deposit. It does not price the direct return (Deposit.direct_return) of a RETURN_ONLY deposit that was never credited, with reason DEPOSIT_ADDRESS_ALREADY_USED, DEPOSIT_ADDRESS_RETIRED or LATE_DEPOSIT. When such a return of a token deposit is paid, the source route's base network fee is deducted twice from the deposit's amount: once as the return fee and once as network gas compensation, both in the deposit's token units. That fee is fixed when the return is made, so it can differ from the quoted RETURN_NETWORK, and a return computed from a quote is an estimate. With a fee of 0.72 USDT, a 10 USDT deposit returns 10 - 2 x 0.72 = 8.56 USDT. When such a return of a network's native coin is paid, the source route's base network fee is deducted once, plus the network cost of the return transaction, both in the coin's smallest unit; Deposit.direct_return gives that network cost for each network. For a token, RETURN_NETWORK estimates one of the two base network fee deductions. For a native coin, it estimates the base network fee, deducted once, but not the network cost, which is known only when the return is signed. That base network fee is fixed when the return is first verified, so it too can differ from the quoted RETURN_NETWORK.",
                     "items": {
                       "additionalProperties": false,
                       "properties": {
@@ -4024,7 +4050,7 @@
                     "$ref": "#/components/schemas/polyester.rest.enum.swap.quickswap.v1.QuickSwapReason"
                   }
                 ],
-                "description": "Why the status is notable (held, returning, delayed, terminal without destination output); REASON_UNSPECIFIED otherwise. When a payout completes but a refund or return was NOT_SENT, the status follows the paid withdrawals (for example COMPLETED) and the reason is REFUND_BELOW_MINIMUM. A FAILED withdrawal takes precedence: the status is HELD and the reason WITHDRAWAL_FAILED."
+                "description": "Why the status is notable (held, returning, delayed, terminal without destination output); REASON_UNSPECIFIED otherwise. When a payout completes but a refund or return was NOT_SENT, the status follows the paid withdrawals (for example COMPLETED) and the reason is REFUND_BELOW_MINIMUM. A FAILED withdrawal of the consuming deposit's funds takes precedence: the status is HELD and the reason WITHDRAWAL_FAILED (see WithdrawalState)."
               },
               "refundAddress": {
                 "description": "Recipient of refunded intermediate asset; empty when none was supplied.",
@@ -4077,7 +4103,7 @@
                 "x-poly-id-kind": "qs"
               },
               "terminalAt": {
-                "description": "When status became terminal; unset while not terminal.",
+                "description": "When the QuickSwap ended; unset while not terminal. It is when the last decision that made status terminal was taken, never when that decision was observed. For a QuickSwap that ends on its withdrawals (COMPLETED, REFUNDED, RETURNED) it is the latest of: when its execution finished (execution.finished_at, when execution is present), when each of those withdrawals became final (finalized_at), and when a queued withdrawal was decided without being sent: left unsent (NOT_SENT), or removed from withdrawals because nothing remained to send. That decision can come after the others were paid. So a QuickSwap that ends with nothing sent ends when its execution finished, or at that later decision. The RETURN of a deposit other than the one that funded the QuickSwap (deposit_index) does not end it and can become final after terminal_at. With FUNDING_WINDOW_ENDED it is funding_expires_at (see EXPIRED).",
                 "format": "date-time",
                 "type": "string"
               },
@@ -4170,7 +4196,7 @@
                       },
                       "minAmountOut": {
                         "additionalProperties": false,
-                        "description": "Positive minimum destination amount after fees for the quoted deposit amount, in destination token units. Converted at creation into the quote's min_rate.",
+                        "description": "Positive minimum destination amount after fees for the quoted deposit amount, in destination token units. Converted at creation into the quote's min_rate. It must be at least the route's minimum output: the destination network's minimum withdrawal less its withdrawal network fee, at least one unit, and on a route that trades, at least what fills the smallest order each market of the route accepts. The minimum moves with network fees and prices. A smaller value fails with MIN_AMOUNT_OUT_BELOW_ROUTE_MINIMUM, which carries the minimum when it is exact (ErrorDetail.route_minimum_amount_out). When the route has more than one intermediate asset, a refusal that keeps the value (AMOUNT_OUT_OF_RANGE with deposit limits, or PROTECTION_UNACHIEVABLE) answers first, then this code; a value also above the expected output through every intermediate asset fails with PROTECTION_UNACHIEVABLE.",
                         "properties": {
                           "baseUnits": {
                             "description": "Unsigned integer amount in the token's smallest unit (for example satoshis or wei), as a decimal string without sign, exponent, separators or leading zeros; at most 78 digits.",
@@ -4222,7 +4248,7 @@
                 "type": "string"
               },
               "withdrawals": {
-                "description": "Withdrawals, oldest first, at most 50.",
+                "description": "Withdrawals, at most 50, oldest first by when each was created. Withdrawals created at the same time are ordered by role (WithdrawalRole value), then by deposit_index.",
                 "items": {
                   "additionalProperties": false,
                   "properties": {
@@ -4232,7 +4258,7 @@
                     },
                     "amount": {
                       "additionalProperties": false,
-                      "description": "Amount delivered to address after the network fee (network_fee), in zipped_asset_id's token units, rounded down to the token's smallest unit; set once FINALIZED. Like tx_hash, it is the amount recorded for this withdrawal and can be corrected for up to 24 hours after the QuickSwap ends (terminal_at). Unset on the RETURN of a deposit returned because its risk screen failed (SOURCE_SCREENING_FAILED): that return is sent from the deposit address and reports no delivered amount. Unset on a COMPLIANCE_TRANSFER too.",
+                      "description": "Amount delivered to address after the network fee (network_fee), in zipped_asset_id's token units, rounded down to the token's smallest unit; set once FINALIZED. Like tx_hash, it is the amount recorded for this withdrawal and can be corrected for 24 hours after the completion of the QuickSwap was recorded, never less than 24 hours after terminal_at. Unset on the RETURN of a deposit returned because its risk screen failed (SOURCE_SCREENING_FAILED): that return is sent from the deposit address and reports no delivered amount. Unset on a COMPLIANCE_TRANSFER too.",
                       "properties": {
                         "baseUnits": {
                           "description": "Unsigned integer amount in the token's smallest unit (for example satoshis or wei), as a decimal string without sign, exponent, separators or leading zeros; at most 78 digits.",
@@ -4252,7 +4278,7 @@
                       "type": "object"
                     },
                     "depositIndex": {
-                      "description": "Index (Deposit.index), in the same response, of the deposit whose funds this withdrawal moves. Not stable across reads, like Deposit.index.",
+                      "description": "Index (Deposit.index) of the deposit whose funds this withdrawal moves. When deposits_truncated is true it can be 50 or more, a deposit not listed. Not stable across reads, like Deposit.index.",
                       "format": "int64",
                       "maximum": 4294967295,
                       "minimum": 0,
@@ -4283,7 +4309,7 @@
                     },
                     "networkFee": {
                       "additionalProperties": false,
-                      "description": "Actual network fee withheld from this withdrawal, in the same units, rounded down like amount; set once FINALIZED, and unset or zero when none was withheld. Can be corrected for up to 24 hours after the QuickSwap ends, like amount. Unset on the RETURN of a deposit returned because its risk screen failed, and on a COMPLIANCE_TRANSFER, like amount.",
+                      "description": "Actual network fee withheld from this withdrawal, in the same units, rounded down like amount; set once FINALIZED, and unset or zero when none was withheld. Can be corrected for the same 24 hours as amount. Unset on the RETURN of a deposit returned because its risk screen failed, and on a COMPLIANCE_TRANSFER, like amount.",
                       "properties": {
                         "baseUnits": {
                           "description": "Unsigned integer amount in the token's smallest unit (for example satoshis or wei), as a decimal string without sign, exponent, separators or leading zeros; at most 78 digits.",
@@ -4324,7 +4350,7 @@
                       "type": "string"
                     },
                     "txHash": {
-                      "description": "Recipient-network transaction recorded for this withdrawal; empty until the transaction is committed on the recipient network. It can be corrected for up to 24 hours after the QuickSwap ends (terminal_at) and is not updated after that. For the authoritative, latest state of the transfer, read flow_id.",
+                      "description": "Recipient-network transaction recorded for this withdrawal; empty until the transaction is committed on the recipient network. It can be corrected for 24 hours after the completion of the QuickSwap was recorded, never less than 24 hours after terminal_at, and is not updated after that. The RETURN of a deposit other than the one that funded the QuickSwap (deposit_index) can become final after the QuickSwap ended: its tx_hash, amount and network_fee are not tied to terminal_at and can be corrected only until that return is settled, shortly after it becomes final. For the authoritative, latest state of the transfer, read flow_id.",
                       "type": "string"
                     },
                     "unsentAmount": {
@@ -4362,7 +4388,7 @@
                 "type": "array"
               },
               "withdrawalsTruncated": {
-                "description": "True when more than 50 withdrawals exist; only the first 50 are listed.",
+                "description": "True when more than 50 withdrawals exist; only the 50 oldest, in that order, are listed.",
                 "type": "boolean"
               }
             },
@@ -4516,7 +4542,7 @@
                   },
                   "minAmountOut": {
                     "additionalProperties": false,
-                    "description": "Positive minimum destination amount after fees for the quoted deposit amount, in destination token units. Converted at creation into the quote's min_rate.",
+                    "description": "Positive minimum destination amount after fees for the quoted deposit amount, in destination token units. Converted at creation into the quote's min_rate. It must be at least the route's minimum output: the destination network's minimum withdrawal less its withdrawal network fee, at least one unit, and on a route that trades, at least what fills the smallest order each market of the route accepts. The minimum moves with network fees and prices. A smaller value fails with MIN_AMOUNT_OUT_BELOW_ROUTE_MINIMUM, which carries the minimum when it is exact (ErrorDetail.route_minimum_amount_out). When the route has more than one intermediate asset, a refusal that keeps the value (AMOUNT_OUT_OF_RANGE with deposit limits, or PROTECTION_UNACHIEVABLE) answers first, then this code; a value also above the expected output through every intermediate asset fails with PROTECTION_UNACHIEVABLE.",
                     "properties": {
                       "baseUnits": {
                         "description": "Unsigned integer amount in the token's smallest unit (for example satoshis or wei), as a decimal string without sign, exponent, separators or leading zeros; at most 78 digits.",
@@ -4572,7 +4598,7 @@
             "description": "Indicative quote, including whether the route needs a refund address. See QuoteFee for how trading and bridge fees are quoted. Creating a QuickSwap prices the terms again.",
             "properties": {
               "contingentFees": {
-                "description": "Estimated network fees charged only if funds are not delivered: RETURN_NETWORK, then REFUND_NETWORK when the refund route is known. Not part of fees or expected_amount_out. A partly traded two-leg QuickSwap can be charged both. The fee withheld is the network's fee at payout time. Unlike fees, an entry is never omitted: a known fee of zero is listed with amount \"0\".",
+                "description": "Estimated network fees charged only if funds are not delivered: RETURN_NETWORK, then REFUND_NETWORK when the refund route is known. Not part of fees or expected_amount_out. A partly traded two-leg QuickSwap can be charged both. The fee withheld is the network's fee at payout time. Unlike fees, an entry is never omitted: a known fee of zero is listed with amount \"0\". RETURN_NETWORK is the fee of a RETURN payout of credited funds, which includes a credited LATE_DEPOSIT deposit. It does not price the direct return (Deposit.direct_return) of a RETURN_ONLY deposit that was never credited, with reason DEPOSIT_ADDRESS_ALREADY_USED, DEPOSIT_ADDRESS_RETIRED or LATE_DEPOSIT. When such a return of a token deposit is paid, the source route's base network fee is deducted twice from the deposit's amount: once as the return fee and once as network gas compensation, both in the deposit's token units. That fee is fixed when the return is made, so it can differ from the quoted RETURN_NETWORK, and a return computed from a quote is an estimate. With a fee of 0.72 USDT, a 10 USDT deposit returns 10 - 2 x 0.72 = 8.56 USDT. When such a return of a network's native coin is paid, the source route's base network fee is deducted once, plus the network cost of the return transaction, both in the coin's smallest unit; Deposit.direct_return gives that network cost for each network. For a token, RETURN_NETWORK estimates one of the two base network fee deductions. For a native coin, it estimates the base network fee, deducted once, but not the network cost, which is known only when the return is signed. That base network fee is fixed when the return is first verified, so it too can differ from the quoted RETURN_NETWORK.",
                 "items": {
                   "additionalProperties": false,
                   "properties": {
@@ -4970,7 +4996,7 @@
           "DEPOSIT_NETWORK": "Network fee withheld from the deposit before it is credited. A quote shows an estimate; the fee withheld is the network's fee when the deposit arrives; Deposit.network_fee reports the fee recorded.",
           "REFERRAL": "Referral commission of one trading leg: the referral partner's commission_bps (ReferralPricing) of what the leg receives, credited to the partner. It comes out of the broker fee and adds nothing to what the end user pays. Only a request with a referral_code has one; it never appears with AFFILIATE fees. On a bridge one, on the credited amount, charged at payout.",
           "REFUND_NETWORK": "Estimated network fee withheld from a REFUND of unconverted intermediate asset on the refund route (refund_zipped_asset_id). Contingent: charged only if intermediate funds are refunded.",
-          "RETURN_NETWORK": "Estimated network fee withheld from a RETURN of untraded source funds on the source route. Contingent: charged only if funds are returned.",
+          "RETURN_NETWORK": "Estimated network fee withheld from a RETURN of untraded source funds on the source route. Contingent: charged only if funds are returned. It does not price the direct return (Deposit.direct_return) of a RETURN_ONLY deposit that was never credited, with reason DEPOSIT_ADDRESS_ALREADY_USED, DEPOSIT_ADDRESS_RETIRED or LATE_DEPOSIT; see QuickSwapQuote.contingent_fees.",
           "SERVICE": "Service fee of one trading leg, credited to Polyester, in basis points of what the leg receives: the leg's pair fee, capped by any fee ceiling agreed with the broker. A two-leg route has one per leg. On a bridge, the one bridge fee, capped the same way, in basis points of the credited amount, charged at payout.",
           "WITHDRAWAL_NETWORK": "Estimated network fee for a withdrawal. The actual fee is charged at withdrawal time and reported on the withdrawal."
         }
@@ -5013,7 +5039,7 @@
           "FUNDING_WINDOW_ENDED": "The funding window ended without an eligible deposit. A devnet reset can end the window early.",
           "INSUFFICIENT_LIQUIDITY": "Available liquidity did not fill an order at its protected price; untraded input or intermediate funds are returned or refunded. Shown on the payout statuses that follow, including COMPLETED when a partly traded swap refunded the rest. A trade failure reason (this one or ORDER_REJECTED) is used only when the execution ended without another reason, such as EXECUTION_DEADLINE_REACHED or PROTECTION_NOT_MET; it is then the first slice in schedule order whose reason or carry_reason is INSUFFICIENT_LIQUIDITY or ORDER_REJECTED, the reason before the carry_reason within a slice.",
           "INTERMEDIATE_BELOW_MINIMUM": "On a two-leg route, intermediate funds were below the smallest order the second leg's market accepts, so they could not be converted to the destination asset; they are refunded to refund_address. Shown on the payout statuses that follow.",
-          "LATE_DEPOSIT": "The deposit was first seen after funding_expires_at.",
+          "LATE_DEPOSIT": "The deposit arrived after its funding window, as the platform determines it. A RETURN_ONLY deposit with this reason that was never credited (credited_at unset) is returned directly to return_address (Deposit.direct_return); a credited one is returned through a RETURN withdrawal.",
           "MARKET_CLOSED": "A market on the route was halted, restricted or delisted when the deposit was credited and did not reopen within a bounded wait after the deposit was credited, the same for market and TWAP execution. Nothing was traded: the deposit is returned to return_address, and the QuickSwap shows RETURNING and RETURNED with this reason.",
           "ORDER_REJECTED": "An order was refused; untraded input or intermediate funds are returned or refunded. Shown on the payout statuses that follow, chosen as for INSUFFICIENT_LIQUIDITY.",
           "OUTCOME_RECONCILING": "A processing step is being confirmed. Processing resumes automatically; no action is needed.",
@@ -5103,7 +5129,7 @@
         ],
         "type": "string",
         "x-poly-enum-descriptions": {
-          "FAILED": "Definitively failed. The QuickSwap is HELD (WITHDRAWAL_FAILED); the broker contacts Polyester broker support with the swap_id.",
+          "FAILED": "Failed, or held for review; the broker contacts Polyester broker support with the swap_id. For a withdrawal of the consuming deposit's funds, the QuickSwap is HELD (WITHDRAWAL_FAILED).",
           "FINALIZED": "Final on the recipient's network.",
           "NOT_SENT": "Final: no transaction was or will be made for this withdrawal, because its amount was below the withdrawal minimum of its asset and network (REFUND_BELOW_MINIMUM); unsent_amount is that amount.",
           "QUEUED": "Approved and waiting to be submitted.",
@@ -5458,7 +5484,7 @@
                 }
               }
             },
-            "description": "INVALID_ARGUMENT (malformed request, AMOUNT_OUT_OF_RANGE, DECIMALS_MISMATCH, DESTINATION_ADDRESS_INVALID, RETURN_ADDRESS_INVALID, REFUND_ADDRESS_INVALID, SOURCE_WALLET_INVALID, FEES_INVALID, REFERRAL_CODE_INVALID or REFERRAL_NOT_SUPPORTED) or FAILED_PRECONDITION (ROUTE_UNSUPPORTED, ROUTE_SUSPENDED, PROTECTION_UNACHIEVABLE, REFUND_ADDRESS_REQUIRED, AFFILIATE_VAULT_UNKNOWN, AFFILIATE_VAULT_DISABLED, REFERRAL_CODE_UNKNOWN or REFERRAL_PARTNER_INACTIVE); nothing is bound to the key."
+            "description": "INVALID_ARGUMENT (malformed request, AMOUNT_OUT_OF_RANGE, MIN_AMOUNT_OUT_BELOW_ROUTE_MINIMUM, DECIMALS_MISMATCH, DESTINATION_ADDRESS_INVALID, RETURN_ADDRESS_INVALID, REFUND_ADDRESS_INVALID, SOURCE_WALLET_INVALID, FEES_INVALID, REFERRAL_CODE_INVALID or REFERRAL_NOT_SUPPORTED) or FAILED_PRECONDITION (ROUTE_UNSUPPORTED, ROUTE_SUSPENDED, PROTECTION_UNACHIEVABLE, REFUND_ADDRESS_REQUIRED, AFFILIATE_VAULT_UNKNOWN, AFFILIATE_VAULT_DISABLED, REFERRAL_CODE_UNKNOWN or REFERRAL_PARTNER_INACTIVE); nothing is bound to the key."
           },
           "401": {
             "content": {
@@ -5518,7 +5544,7 @@
                 }
               }
             },
-            "description": "INTERNAL: an internal error; the outcome is unknown, retry the same request."
+            "description": "INTERNAL: an unexpected server error. The QuickSwap may already be bound to the idempotency key: repeat the request with the same idempotency key, or look the QuickSwap up by that key (GET /v1/quickswaps:lookup). Never retry with a new key."
           },
           "503": {
             "content": {
@@ -5707,7 +5733,7 @@
                 }
               }
             },
-            "description": "INTERNAL: an internal error; the outcome is unknown, retry the same request."
+            "description": "INTERNAL: an unexpected server error; the request failed."
           },
           "503": {
             "content": {
@@ -6065,7 +6091,7 @@
                 }
               }
             },
-            "description": "INTERNAL: an internal error; the outcome is unknown, retry the same request."
+            "description": "INTERNAL: an unexpected server error; the request failed."
           },
           "503": {
             "content": {
@@ -6208,7 +6234,7 @@
                 }
               }
             },
-            "description": "INVALID_ARGUMENT (malformed request, AMOUNT_OUT_OF_RANGE, DECIMALS_MISMATCH, SOURCE_WALLET_INVALID, REFUND_ADDRESS_INVALID, FEES_INVALID, REFERRAL_CODE_INVALID or REFERRAL_NOT_SUPPORTED) or FAILED_PRECONDITION (ROUTE_UNSUPPORTED, ROUTE_SUSPENDED, PROTECTION_UNACHIEVABLE, AFFILIATE_VAULT_UNKNOWN, AFFILIATE_VAULT_DISABLED, REFERRAL_CODE_UNKNOWN or REFERRAL_PARTNER_INACTIVE)."
+            "description": "INVALID_ARGUMENT (malformed request, AMOUNT_OUT_OF_RANGE, MIN_AMOUNT_OUT_BELOW_ROUTE_MINIMUM, DECIMALS_MISMATCH, SOURCE_WALLET_INVALID, REFUND_ADDRESS_INVALID, FEES_INVALID, REFERRAL_CODE_INVALID or REFERRAL_NOT_SUPPORTED) or FAILED_PRECONDITION (ROUTE_UNSUPPORTED, ROUTE_SUSPENDED, PROTECTION_UNACHIEVABLE, AFFILIATE_VAULT_UNKNOWN, AFFILIATE_VAULT_DISABLED, REFERRAL_CODE_UNKNOWN or REFERRAL_PARTNER_INACTIVE)."
           },
           "401": {
             "content": {
@@ -6258,7 +6284,7 @@
                 }
               }
             },
-            "description": "INTERNAL: an internal error; the outcome is unknown, retry the same request."
+            "description": "INTERNAL: an unexpected server error; the quote failed and nothing is bound."
           },
           "503": {
             "content": {

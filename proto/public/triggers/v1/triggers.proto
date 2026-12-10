@@ -153,6 +153,21 @@ enum TriggerEventType {
   // self-trade prevention. Read each level's own child order for its
   // rejection.
   EVENT_FIRE_REFUSED = 7;
+  // The order a take-profit, stop-loss or trailing stop placed when it fired,
+  // an OCO's leg or one attached to an order, was amended or replaced with
+  // ModifyOrder and is still working. child_order_id names the leg's working
+  // order right after the change: the same order after an amend, the
+  // replacement after a replace. That order may end later, so GetOpenOrders
+  // with the leg's trigger_id gives the order working now. child_seq is the
+  // fire's. Not terminal: the leg keeps its
+  // status, its configuration and qty_scaled, the position it protects.
+  // Quantity taken off the order stays protected: while the order works, the
+  // other leg protects it, and once the order ends the leg protects it again,
+  // at its own configuration. Read the working order's price and
+  // remaining quantity from the order itself. A repeated delivery of the same
+  // change publishes no second event, and an order amended to no remaining
+  // quantity ends instead.
+  EVENT_EXIT_MODIFIED = 8;
 }
 
 // TriggerCancelReason identifies why an admitted trigger became canceled.
@@ -953,7 +968,10 @@ message OcoLeg {
     (google.api.field_behavior) = REQUIRED
   ];
   // The order the leg places when its trigger price is reached: a market
-  // order (IOC) or a resting limit order (GTC). Required.
+  // order (IOC) or a resting limit order (GTC). Required. Every fire of the
+  // leg places it as configured here; once placed, the order itself can be
+  // amended or replaced with ModifyOrder, which leaves this configuration
+  // unchanged (EVENT_EXIT_MODIFIED).
   orders.v1.RiskExecution child = 2 [
     (buf.validate.field).required = true,
     (google.api.field_behavior) = REQUIRED
@@ -1186,6 +1204,8 @@ message ListTriggersRequest {
   // Opaque keyset cursor from a previous response. The cursor is exclusive and
   // bound to the authenticated account, sub-account scope, filters, and newest
   // first sort order. At most 512 characters.
+  // A token that cannot continue this request fails with invalid_argument
+  // (PAGE_TOKEN_INVALID).
   string page_token = 12 [(buf.validate.field).string.max_len = 512];
 }
 
@@ -1220,6 +1240,8 @@ message ListTriggerEventsRequest {
   // Opaque keyset cursor from a previous response. The cursor is exclusive and
   // bound to the authenticated account, trigger, sub-account scope, event
   // filter, and newest-first sort order. At most 512 characters.
+  // A token that cannot continue this request fails with invalid_argument
+  // (PAGE_TOKEN_INVALID).
   string page_token = 5 [(buf.validate.field).string.max_len = 512];
 }
 
@@ -1240,7 +1262,8 @@ message TriggerEvent {
   uint64 ts_ns = 10;
   // Child sequence number for multi-child trigger strategies.
   int32 child_seq = 11;
-  // Child order ID created by this event, if any.
+  // Child order ID created by this event, if any. For EVENT_EXIT_MODIFIED,
+  // the leg's working order after the amend or replace.
   fixed64 child_order_id = 12 [(polyester.api.id_kind) = ID_KIND_ORDER];
   // Price that fired the trigger: for a stop-loss or take-profit, the price
   // that crossed its trigger price; for a trailing stop, its trailing trigger
@@ -1506,7 +1529,10 @@ message ModifyTriggerRequest {
   // this field rejects the whole request with
   // ERROR_CODE_TRIGGER_CHILD_PRICE_NOT_MODIFIABLE (InvalidArgument, HTTP 400)
   // and leaves the trigger unchanged; cancel the trigger and create a new one
-  // to change the child limit price.
+  // to change the child limit price. A take-profit's, stop-loss's or
+  // trailing stop's working order, once it fired, is an open order:
+  // ModifyOrder can change its price or reduce its quantity
+  // (EVENT_EXIT_MODIFIED).
   optional int64 limit_price_ticks = 11;
 
   // For trailing stop:
@@ -1796,7 +1822,12 @@ message Trigger {
   // pair's quantity step. A leg that ends with
   // TRIGGER_FAILURE_REASON_MIN_NOTIONAL or TRIGGER_FAILURE_REASON_MIN_QUANTITY
   // when its parent order ends shows that rounded filled quantity, the one
-  // it was checked at.
+  // it was checked at. While a leg's order is working, an OCO leg and an
+  // attached leg still show the whole position they protect, the working
+  // order's part included. Amending or replacing that order with ModifyOrder
+  // does not change it: quantity taken off the order stays protected
+  // (EVENT_EXIT_MODIFIED). The working order's own price and remaining
+  // quantity are the order's: GetOpenOrders with trigger_id returns it.
   int64 qty_scaled = 20;
   // Fee asset for BUY child orders.
   orders.v1.FeeAsset fee_asset = 21;

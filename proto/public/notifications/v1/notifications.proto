@@ -3,11 +3,13 @@ syntax = "proto3";
 package notifications.v1;
 
 import "alerts/v1/price_alerts.proto";
+import "auth/v1/subaccounts.proto";
 import "buf/validate/validate.proto";
 import "gnostic/openapi/v3/annotations.proto";
 import "google/protobuf/timestamp.proto";
 import "polyester/api/options.proto";
 import "polyester/type/v1/u128.proto";
+import "swap/quickswap/v1/quickswap_broker.proto";
 
 option go_package = "github.com/Fabric-Labs/polyester-sdk-go/gen/notifications/v1;notificationsv1";
 // Document-level OpenAPI metadata for the Notification API.
@@ -214,6 +216,24 @@ message NoticeField {
     min_bytes: 1
     max_bytes: 256
   }];
+  // The value as typed data, set when the value is one amount of one asset:
+  // a quantity, or a price in the quote asset. value states the same amount
+  // as text. Omitted for any other value.
+  AssetAmount amount = 3;
+}
+
+// AssetAmount is an exact amount of one asset.
+message AssetAmount {
+  // The amount, an exact decimal string, for example "0.5": 1 to 64 bytes.
+  string value = 1 [(buf.validate.field).string = {
+    min_bytes: 1
+    max_bytes: 64
+  }];
+  // Asset code, for example "SOL": 1 to 32 bytes.
+  string asset = 2 [(buf.validate.field).string = {
+    min_bytes: 1
+    max_bytes: 32
+  }];
 }
 
 // TelegramApprovalNotice is an action approved from the Telegram account
@@ -238,6 +258,93 @@ message TelegramApprovalNotice {
   repeated NoticeField parameters = 5 [(buf.validate.field).repeated.max_items = 16];
   // When the approval was given.
   google.protobuf.Timestamp approved_at = 6 [(buf.validate.field).required = true];
+  // Label of the trading account when the notification was recorded, at most
+  // 128 bytes; empty when it had none.
+  string account_label = 7 [(buf.validate.field).string.max_bytes = 128];
+  // Numeric spot market identifier of the action; 0 when it names no single
+  // market.
+  uint32 symbol_id = 8;
+  // Market symbol, for example "SOL-USDT", at most 32 bytes; empty when
+  // symbol_id is 0.
+  string symbol = 9 [(buf.validate.field).string.max_bytes = 32];
+  // What happened after the approval. Not set until the action ends. It is
+  // not part of the approval's record: read the notification again for it.
+  TelegramApprovalOutcome outcome = 10;
+}
+
+// TelegramApprovalResult is what happened to an action after it was approved.
+enum TelegramApprovalResult {
+  // Not set. Never returned.
+  RESULT_UNSPECIFIED = 0;
+  // The exchange accepted the action. For an order, the order exists; it may
+  // not have traded yet.
+  ACCEPTED = 1;
+  // The action placed several orders and the exchange accepted some and
+  // refused others; items says which.
+  PARTLY_ACCEPTED = 2;
+  // The exchange refused the action; nothing changed. items carries its
+  // reason.
+  REFUSED = 3;
+  // The action was never sent to the exchange; nothing changed.
+  // not_sent_reason says why.
+  NOT_SENT = 4;
+  // The action was sent and is not confirmed as approved: its outcome could
+  // not be confirmed, or the exchange answered it with an order ID whose
+  // order does not match what was approved. An order may exist; when the
+  // exchange answered with an ID, the item carries it.
+  UNCONFIRMED = 5;
+}
+
+// TelegramApprovalNotSentReason is why an approved action was never sent.
+enum TelegramApprovalNotSentReason {
+  // Not set: the outcome is not NOT_SENT.
+  REASON_UNSPECIFIED = 0;
+  // The approved request expired before it was sent. A new request and a
+  // new approval are needed to run the action.
+  EXPIRED_BEFORE_SEND = 1;
+  // PLACE_ORDER only: the order's send could not start in time, and the
+  // account holder then chose to stop tracking the order.
+  SEND_NOT_STARTED = 2;
+}
+
+// TelegramApprovalOutcomeItem is what happened to one order of an approved
+// action, or to the one request of an action that sends no order.
+message TelegramApprovalOutcomeItem {
+  // Client order ID the action sent for the order; empty when it sent none.
+  string client_order_id = 1;
+  // Public ID of the order: for a placement, the order the exchange answered
+  // the send with; for a cancellation, the order the approval cancels. 0 when
+  // there is none. For UNCONFIRMED it is not proven to be the approved order:
+  // read the order to see what the exchange holds under it.
+  fixed64 order_id = 2 [(polyester.api.id_kind) = ID_KIND_ORDER];
+  // Why it was refused: the exchange's refusal code, as the exchange
+  // answered, or NOT_SENT_UNLISTED_TRIGGER when the cancel of this order or
+  // trigger was not sent, because it would end a trigger the approval did not
+  // list, or because that could not be ruled out, or NOT_SENT_ALREADY_ENDED
+  // when the cancel of this order was not sent because the order had already
+  // ended, so there was nothing to cancel. A code of letters, digits and
+  // _.:- of at most 128 bytes; UNREADABLE_REFUSAL_CODE when the exchange's
+  // code was not one. Empty when it was not refused. An order the exchange
+  // acknowledged and then rejected keeps its order_id.
+  string reject_reason = 3;
+}
+
+// TelegramApprovalOutcome is what happened after an approval was given,
+// recorded once when the action ends.
+message TelegramApprovalOutcome {
+  // What happened.
+  TelegramApprovalResult result = 1;
+  // NOT_SENT only: why the action was never sent.
+  TelegramApprovalNotSentReason not_sent_reason = 2;
+  // One item per order the action sent, in the order it sent them; an
+  // action that sends no order has one item, for its one request. An item
+  // with a reject_reason was refused. ACCEPTED has no refused item;
+  // PARTLY_ACCEPTED has refused items and others; REFUSED has only refused
+  // items; UNCONFIRMED has at least one item that was not refused, whose
+  // outcome is not confirmed, and may have refused ones. Empty for NOT_SENT.
+  repeated TelegramApprovalOutcomeItem items = 3;
+  // When the outcome was recorded.
+  google.protobuf.Timestamp recorded_at = 4;
 }
 
 // BrokerAllowlistEvent is what happened to a broker vault payout address
@@ -285,6 +392,36 @@ message BrokerAllowlistNotice {
   string label = 8;
   // Public account ID of the member who requested the change.
   fixed64 requested_by_account_id = 9 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
+  // The vault's label when the change was requested; empty when it had none.
+  string vault_label = 10;
+  // Username of the member who requested the change, when it was requested;
+  // empty when the member had none.
+  string requested_by_username = 11;
+  // Where the change stands as of this response, on every notification of
+  // the change. Unlike the other fields it is not frozen: read the
+  // notification again for the latest. Not set when the caller may no longer
+  // read the broker, for example a member who has left it: the rest of the
+  // notification is unchanged.
+  BrokerAllowlistChangeState current_state = 12;
+}
+
+// BrokerAllowlistChangeState is where a broker vault payout address change
+// stands.
+message BrokerAllowlistChangeState {
+  // PENDING, APPLIED or NOT_APPLIED, as ListVaultAllowlistChanges reports
+  // the change. A change whose outcome is still being confirmed is PENDING.
+  swap.quickswap.v1.AllowlistChangeStatus status = 1;
+  // NOT_APPLIED only: why.
+  swap.quickswap.v1.AllowlistChangeFailure failure = 2;
+  // When the change became APPLIED or NOT_APPLIED; not set while PENDING.
+  google.protobuf.Timestamp closed_at = 3;
+  // ADD_DESTINATION and APPLIED only: when payouts and withdrawals to the
+  // address become possible, 24 hours after it was listed, as
+  // VaultAllowlistEntry.payable_from. It follows the address's current
+  // listing: after the address was removed and listed again, it is the new
+  // listing's time. Not set while the listing time is not known, and once
+  // the address is no longer on the allowlist.
+  google.protobuf.Timestamp payable_from = 4;
 }
 
 // AdminKeyAction is what an admin API key changed.
@@ -327,6 +464,48 @@ message AdminKeyActionNotice {
   string source_ip = 6;
   // When the change was made.
   google.protobuf.Timestamp changed_at = 7;
+  // Label of the admin key when it made the change; empty when it had none.
+  // Each name of this notice holds at most 64 characters: a longer one is
+  // cut to its first 63 characters followed by "…".
+  string admin_key_label = 8;
+  // Label of the API key changed, after the change; for DELETE_API_KEY, its
+  // label when it was revoked. Empty for a sub-account policy change, or a
+  // key without a label. At most 64 characters, cut as admin_key_label.
+  string key_label = 9;
+  // Label of the sub-account when the change was made; empty when
+  // subaccount_id is 0 or it had none. At most 64 characters, cut as
+  // admin_key_label.
+  string subaccount_label = 10;
+  // Name of the policy policy_id names, when the change was made; empty when
+  // policy_id is 0. At most 64 characters, cut as admin_key_label.
+  string policy_name = 11;
+  // SET_API_KEY_POLICY and SET_SUBACCOUNT_POLICY: name of the policy the
+  // change replaced, whose ID is the change's from_id below, as it was when
+  // the notification was recorded; empty when none was bound or the same
+  // policy was bound again. At most 64 characters, cut as admin_key_label.
+  string previous_policy_name = 12;
+  // What the change changed, as the account's activity shows it, with the
+  // values before and after. IP allowlist entries are shown in full, up to
+  // 64 added and 64 removed: ip_allowlist_added_not_shown and
+  // ip_allowlist_removed_not_shown count the rest. Each text value is cut
+  // as admin_key_label: icons and colors to 32 characters, descriptions to
+  // 256, every other text to 64. The notification belongs to the main
+  // account.
+  oneof changes {
+    // CREATE_API_KEY, UPDATE_API_KEY, DELETE_API_KEY and SET_API_KEY_POLICY.
+    // SET_API_KEY_POLICY sets api_policy_id, the policy before and after.
+    auth.v1.ActivityApiKeyDetails api_key_changes = 13;
+    // SET_SUBACCOUNT_POLICY and UPDATE_SUBACCOUNT_POLICY.
+    auth.v1.ActivityPolicyDetails policy_changes = 14;
+  }
+  // How many IP allowlist entries the change added that
+  // api_key_changes.ip_allowlist.added leaves out: it lists the first 64.
+  // 0 when it lists them all.
+  uint32 ip_allowlist_added_not_shown = 15;
+  // How many IP allowlist entries the change removed that
+  // api_key_changes.ip_allowlist.removed leaves out: it lists the first 64.
+  // 0 when it lists them all.
+  uint32 ip_allowlist_removed_not_shown = 16;
 }
 
 // ListNotificationsRequest lists the caller's notifications.
@@ -351,7 +530,9 @@ message ListNotificationsRequest {
   // Return only notifications created before this time. Omitted means no
   // upper bound. Must be after start_time when both are set.
   google.protobuf.Timestamp end_time = 4;
-  // Maximum number of notifications to return: default 25, max 100.
+  // Maximum number of notifications to return: default 25, max 100. A page
+  // may hold fewer when its notifications are large, at least one; follow
+  // next_page_token for the rest.
   uint32 limit = 5 [(buf.validate.field).uint32.lte = 100];
   // Opaque, keyset-backed and exclusive cursor from a previous response's
   // next_page_token. It is bound to the caller, categories, read_state,
@@ -577,6 +758,10 @@ enum AutoWithdrawFundsLocation {
   // sent: Zipper reviews it and settles it outside Polyester Chain; nothing
   // is returned to the account.
   FUNDS_SETTLED_OUTSIDE_POLYESTER_CHAIN = 3;
+  // The withdrawal was accepted, but how it ended, and so where its funds
+  // are, could not be confirmed. No later notice updates it: check the
+  // account's Funding and Trading balances.
+  FUNDS_LOCATION_UNCONFIRMED = 4;
 }
 
 // AutoWithdrawNotice is one auto-withdraw payout outcome or rule pause, as
@@ -624,9 +809,11 @@ message AutoWithdrawNotice {
   // caused.
   string destination_address = 10;
   // Destination-network transaction hash: the delivery for
-  // AUTO_WITHDRAW_PAYOUT_SENT, and for AUTO_WITHDRAW_PAYOUT_FAILED the
-  // destination transaction of a withdrawal whose execution failed after it
-  // was sent; empty otherwise.
+  // AUTO_WITHDRAW_PAYOUT_SENT, empty when the payout's withdrawal flow
+  // reported none; for AUTO_WITHDRAW_PAYOUT_FAILED, the destination
+  // transaction of a withdrawal whose execution failed after it was sent;
+  // empty otherwise, and when it is longer than 256 bytes (the run's steps
+  // show it).
   string tx_hash = 11;
   // Where the funds are; set only for AUTO_WITHDRAW_PAYOUT_FAILED.
   AutoWithdrawFundsLocation funds_location = 12;
@@ -649,4 +836,16 @@ message AutoWithdrawNotice {
 message TelegramLinkNotice {
   // When the caller confirmed the link.
   google.protobuf.Timestamp linked_at = 1;
+  // Numeric Telegram user ID of the linked account, as a decimal string, as
+  // SocialVerification.provider_user_id names it.
+  string telegram_user_id = 2;
+  // Telegram username of that account when it was linked, without "@";
+  // empty when it had none. A Telegram username can change afterwards.
+  string telegram_username = 3;
+  // Name of that account as Telegram reported it when it was linked.
+  string telegram_display_name = 4;
+  // IP address of the signed-in session that confirmed the link.
+  string source_ip = 5;
+  // User agent of that session, when it sent one.
+  string user_agent = 6;
 }

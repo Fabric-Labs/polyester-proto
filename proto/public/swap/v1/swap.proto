@@ -243,7 +243,7 @@ enum SwapReason {
   ORDER_SIZE_OUT_OF_RANGE = 4;
   // The account's order rate limit was reached.
   RATE_LIMITED = 5;
-  // The order was refused, for example by the sub-account's trading policy.
+  // The order was refused for a reason no other value names.
   ORDER_REJECTED = 6;
   // The execution window ended before the order could be placed, or a
   // TWAP's deadline ended it with slots left untraded.
@@ -262,6 +262,12 @@ enum SwapReason {
   // The Swap's owner canceled it (CancelSwap) before its whole amount
   // traded.
   USER_CANCELED = 11;
+  // An order was refused because the sub-account's policy does not allow
+  // spot trading on the order's market: the policy lacks TRADE_SPOT (Spot
+  // Trading Write), or limits spot trading to an allowlist of markets that
+  // does not include it. SWAP alone does not allow a Swap's orders: enable
+  // TRADE_SPOT on the sub-account's policy for every market of the route.
+  SPOT_TRADING_NOT_PERMITTED = 12;
 }
 
 // SwapOrderStatus is the state of a Swap's spot order.
@@ -283,7 +289,8 @@ enum SwapOrderStatus {
 // SwapOrder is one spot order of a Swap: an immediate-or-cancel limit order
 // at the Swap's protection price, on one leg of one slice.
 message SwapOrder {
-  // Spot order ID, once the market accepted the order; 0 before.
+  // Spot order ID, once the market accepted the order; 0 before, and 0 when
+  // order_unavailable is true.
   fixed64 order_id = 1 [(polyester.api.id_kind) = ID_KIND_ORDER];
   // Stable numeric pair ID from GetSpotConfig.
   uint32 symbol_id = 2;
@@ -308,6 +315,10 @@ message SwapOrder {
   // Zero-based slice of the Swap's schedule the order belongs to; 0 at
   // market.
   uint32 slice = 10;
+  // The order's record is no longer available, so the order cannot be
+  // looked up and order_id is 0. The order's status and amounts above still
+  // stand.
+  bool order_unavailable = 11;
 }
 
 // SwapLeg is one market of a Swap's route and its settled totals.
@@ -545,6 +556,11 @@ message CreateSwapRequest {
   // on the account. An order the exchange first accepts after its window
   // (only under severe delay) may pay a later scheduled fee; if that takes a
   // fill below the minimum rate, the Swap fails closed with MINIMUM_NOT_MET.
+  // It must be at least the route's minimum output: what fills the smallest
+  // order each market of the route accepts, at least one unit. The minimum
+  // can move with prices. A smaller value fails with
+  // MIN_AMOUNT_OUT_BELOW_ROUTE_MINIMUM, which carries the minimum when it is
+  // exact (ErrorDetail.route_minimum_amount_out_e18).
   polyester.type.v1.U128 min_amount_out_e18 = 3 [(buf.validate.field).required = true];
   // The accepted quote's expires_at. The Swap is refused with QUOTE_EXPIRED
   // once it has passed.
@@ -652,12 +668,16 @@ enum ErrorCode {
   // directly or through USDT or USDC.
   ROUTE_UNSUPPORTED = 1;
   // The amount is outside the market's current limits. The error carries the
-  // limits (min_amount_e18, max_amount_e18) when known.
+  // limits (min_amount_e18, max_amount_e18) when known. A min_amount_out_e18
+  // below the route's minimum output fails with
+  // MIN_AMOUNT_OUT_BELOW_ROUTE_MINIMUM instead.
   AMOUNT_OUT_OF_RANGE = 2;
   // No price is currently available for the route; retry later.
   QUOTE_UNAVAILABLE = 3;
   // Current order-book depth cannot deliver min_amount_out_e18 (or the
-  // requested slippage): request a new quote.
+  // requested slippage): request a new quote. A TWAP is refused with this code
+  // whenever the same request at market is, since its slices are priced at
+  // the whole amount's market price.
   PROTECTION_UNACHIEVABLE = 4;
   // quote_expires_at has passed: request a new quote.
   QUOTE_EXPIRED = 5;
@@ -689,6 +709,38 @@ enum ErrorCode {
   SWAP_NOT_CANCELABLE = 15;
   // The funding account has reached its open Swap limit.
   OPEN_SWAP_LIMIT = 16;
+  // The sub-account's policy does not allow spot trading on a market of the
+  // route: it lacks TRADE_SPOT (Spot Trading Write), or limits spot trading
+  // to an allowlist of markets that does not include it. A Swap's orders are
+  // spot orders, and SWAP alone does not allow them: enable TRADE_SPOT on the
+  // sub-account's policy for every market of the route. When the calling API
+  // key's policy refuses any market of the route, the refusal is
+  // API_KEY_SPOT_TRADING_NOT_PERMITTED instead.
+  SUBACCOUNT_SPOT_TRADING_NOT_PERMITTED = 17;
+  // The calling API key's policy does not allow spot trading on a market of
+  // the route: it lacks TRADE_SPOT (Spot Trading Write), or limits spot
+  // trading to an allowlist of markets that does not include it. SWAP alone
+  // does not allow a Swap's orders: enable TRADE_SPOT on the API key's policy
+  // for every market of the route. Named whatever the sub-account's policy
+  // allows.
+  API_KEY_SPOT_TRADING_NOT_PERMITTED = 18;
+  // CreateSwap's min_amount_out_e18 is below the route's minimum output, so
+  // no amount can be swapped with it. When the minimum is exact, the error
+  // carries the smallest min_amount_out_e18 the route currently accepts
+  // (route_minimum_amount_out_e18); repeat the request with at least that
+  // value. It carries none for a TWAP of more than one slice, whose minimum
+  // also depends on how its slices split the amount. When the same request at
+  // market is refused because current depth cannot deliver
+  // min_amount_out_e18, it fails with PROTECTION_UNACHIEVABLE instead, a TWAP
+  // included, unless another intermediate asset of the route is refused only
+  // for this minimum. When an intermediate asset of the route takes the
+  // min_amount_out_e18, its refusal answers instead: PROTECTION_UNACHIEVABLE,
+  // or AMOUNT_OUT_OF_RANGE with limits.
+  MIN_AMOUNT_OUT_BELOW_ROUTE_MINIMUM = 19;
+  // The request failed because of an unexpected server error and changed
+  // nothing: no Swap was created, reserved or canceled. Unlike
+  // SERVICE_UNAVAILABLE, it is not an outage that retrying resolves.
+  INTERNAL_ERROR = 20;
 }
 
 // ErrorDetail is attached to Swap errors as an error detail of type
@@ -709,6 +761,40 @@ message ErrorDetail {
   polyester.type.v1.U128 max_amount_e18 = 4;
   // OPEN_SWAP_LIMIT only: maximum number of concurrent open Swaps.
   uint32 max_open_swaps = 5;
+  // AMOUNT_OUT_OF_RANGE for a TWAP of two or more slices only: the smallest
+  // amount each slice takes on the route that set min_amount_e18, under this
+  // request's terms, in 18-decimal units of the source asset. Set only when
+  // the amount is below min_amount_e18 and that route's slices set that
+  // minimum: min_amount_e18 is then the slice count times this amount, more
+  // than a Swap of the whole amount at market needs on that route. Unset for
+  // every other AMOUNT_OUT_OF_RANGE: when min_amount_e18 is what the whole
+  // amount needs at market, or the amount is above max_amount_e18.
+  //
+  // The amount divided by this amount, rounded down, is a slice count to try
+  // in a new quote, not a ceiling. It describes the route that set
+  // min_amount_e18 only: a Swap without a direct market can route through
+  // other assets, and another route may accept more slices of the same
+  // amount. It also applies to schedules of two or more slices only. A
+  // one-slice TWAP or a market Swap is priced as one order against the
+  // market's own minimum, not this one: when the division gives fewer than
+  // two, quote a one-slice TWAP or a market Swap before concluding that a
+  // larger amount is needed.
+  //
+  // The value holds for this request's terms only. With min_amount_out_e18
+  // (CreateSwap), the protection each slice is held to is derived from the
+  // requested amount and that minimum output, so another amount or minimum
+  // output can move the slice minimum either way. Quote again after changing
+  // the amount, the schedule or the protection; never treat the value as
+  // exact for another request.
+  polyester.type.v1.U128 min_slice_amount_e18 = 6;
+  // MIN_AMOUNT_OUT_BELOW_ROUTE_MINIMUM only: the smallest min_amount_out_e18
+  // the route currently accepts, in 18-decimal units of the destination
+  // asset: what fills the smallest order each market of the route accepts,
+  // at least one unit. It can move with prices; show it as guidance, not a
+  // guarantee. The amount can still be outside the market's limits at this
+  // value (AMOUNT_OUT_OF_RANGE). Unset for other codes and for a TWAP of
+  // more than one slice.
+  polyester.type.v1.U128 route_minimum_amount_out_e18 = 7;
 }
 
 // SwapService converts one asset of an account's Trading balance into another
@@ -727,8 +813,10 @@ message ErrorDetail {
 // Requests are authenticated with a session token or a signed API key. The
 // caller needs the SWAP permission on the account: the trading roles grant it
 // on sub-accounts, and API keys and sub-account policies must include the SWAP
-// action. A Swap's orders also remain subject to the sub-account's spot
-// trading policy.
+// action. A Swap's orders are spot orders, so they also need spot trading:
+// the sub-account's policy and a calling API key's policy must include
+// TRADE_SPOT for every market of the route; SWAP alone does not allow them.
+// QuoteSwap and CreateSwap refuse a Swap either policy would refuse.
 //
 // Follow a Swap with GetSwap until is_terminal is true; a market Swap usually
 // completes within seconds, a TWAP by its deadline. CancelSwap stops a Swap
@@ -749,8 +837,12 @@ service SwapService {
   // - FAILED_PRECONDITION: ROUTE_UNSUPPORTED, DIRECTION_UNSUPPORTED,
   //   PROTECTION_UNACHIEVABLE or SUBACCOUNT_INACTIVE.
   // - NOT_FOUND: SUBACCOUNT_NOT_FOUND.
-  // - PERMISSION_DENIED: SWAP_NOT_PERMITTED.
+  // - PERMISSION_DENIED: SWAP_NOT_PERMITTED; or, when the route's markets
+  //   are not all allowed spot trading (TRADE_SPOT), API_KEY_SPOT_TRADING_NOT_PERMITTED
+  //   (the calling API key's policy, named first) or
+  //   SUBACCOUNT_SPOT_TRADING_NOT_PERMITTED (the sub-account's policy).
   // - UNAVAILABLE: QUOTE_UNAVAILABLE or SERVICE_UNAVAILABLE; retry later.
+  // - INTERNAL: INTERNAL_ERROR.
   // - UNAUTHENTICATED: missing or invalid credentials.
   rpc QuoteSwap(QuoteSwapRequest) returns (QuoteSwapResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
@@ -770,8 +862,8 @@ service SwapService {
   // by repeating the request unchanged.
   //
   // Errors:
-  // - INVALID_ARGUMENT: malformed request, AMOUNT_OUT_OF_RANGE or
-  //   INVALID_SUBACCOUNT_ID.
+  // - INVALID_ARGUMENT: malformed request, AMOUNT_OUT_OF_RANGE,
+  //   MIN_AMOUNT_OUT_BELOW_ROUTE_MINIMUM or INVALID_SUBACCOUNT_ID.
   // - FAILED_PRECONDITION: ROUTE_UNSUPPORTED, DIRECTION_UNSUPPORTED,
   //   PROTECTION_UNACHIEVABLE, QUOTE_EXPIRED or SUBACCOUNT_INACTIVE; nothing is
   //   created.
@@ -781,9 +873,14 @@ service SwapService {
   //   conversions. Retry the same key once a Swap ends, refreshing an
   //   expired quote. A previously accepted key still returns its Swap.
   // - NOT_FOUND: SUBACCOUNT_NOT_FOUND.
-  // - PERMISSION_DENIED: SWAP_NOT_PERMITTED.
+  // - PERMISSION_DENIED: SWAP_NOT_PERMITTED; or, when the route's markets
+  //   are not all allowed spot trading (TRADE_SPOT), API_KEY_SPOT_TRADING_NOT_PERMITTED
+  //   (the calling API key's policy, named first) or
+  //   SUBACCOUNT_SPOT_TRADING_NOT_PERMITTED (the sub-account's policy);
+  //   nothing is created.
   // - UNAVAILABLE, DEADLINE_EXCEEDED: QUOTE_UNAVAILABLE, SERVICE_UNAVAILABLE
   //   or an unknown outcome; retry the same request.
+  // - INTERNAL: INTERNAL_ERROR; nothing is created.
   // - UNAUTHENTICATED: missing or invalid credentials.
   rpc CreateSwap(CreateSwapRequest) returns (CreateSwapResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
@@ -804,6 +901,7 @@ service SwapService {
   // - NOT_FOUND: SWAP_NOT_FOUND.
   // - PERMISSION_DENIED: SWAP_NOT_PERMITTED.
   // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry later.
+  // - INTERNAL: INTERNAL_ERROR.
   // - UNAUTHENTICATED: missing or invalid credentials.
   rpc GetSwap(GetSwapRequest) returns (GetSwapResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
@@ -853,6 +951,7 @@ service SwapService {
   // - PERMISSION_DENIED: SWAP_NOT_PERMITTED.
   // - UNAVAILABLE, DEADLINE_EXCEEDED: SERVICE_UNAVAILABLE or an unknown
   //   outcome; retry the same request.
+  // - INTERNAL: INTERNAL_ERROR; nothing is canceled.
   // - UNAUTHENTICATED: missing or invalid credentials.
   rpc CancelSwap(CancelSwapRequest) returns (CancelSwapResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
@@ -884,6 +983,7 @@ service SwapService {
   // - NOT_FOUND: SUBACCOUNT_NOT_FOUND.
   // - PERMISSION_DENIED: SWAP_NOT_PERMITTED.
   // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry later.
+  // - INTERNAL: INTERNAL_ERROR.
   // - UNAUTHENTICATED: missing or invalid credentials.
   rpc ListSwaps(ListSwapsRequest) returns (ListSwapsResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
@@ -910,6 +1010,7 @@ service SwapService {
   // - NOT_FOUND: SWAP_NOT_FOUND.
   // - PERMISSION_DENIED: SWAP_NOT_PERMITTED.
   // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry later.
+  // - INTERNAL: INTERNAL_ERROR.
   // - UNAUTHENTICATED: missing or invalid credentials.
   rpc ListSwapOrders(ListSwapOrdersRequest) returns (ListSwapOrdersResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;

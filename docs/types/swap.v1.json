@@ -14,7 +14,7 @@
             "doc": "Swap ID.\n\nPublic ID. ConnectRPC carries it as fixed64 (a decimal string in JSON).",
             "protoScalar": "fixed64",
             "jsonType": "string",
-            "format": "fixed64",
+            "format": "uint64",
             "validate": {
               "number": {
                 "gt": "0"
@@ -73,7 +73,7 @@
             "name": "min_amount_out_e18",
             "jsonName": "minAmountOutE18",
             "number": 3,
-            "doc": "Positive minimum destination amount after fees for the whole amount, in\n 18-decimal units, usually the quote's min_amount_out_e18. An order that\n matches within its window never nets a lower rate: its price limit allows\n for the taker fee in force then. What cannot be traded at that rate stays\n on the account. An order the exchange first accepts after its window\n (only under severe delay) may pay a later scheduled fee; if that takes a\n fill below the minimum rate, the Swap fails closed with MINIMUM_NOT_MET.",
+            "doc": "Positive minimum destination amount after fees for the whole amount, in\n 18-decimal units, usually the quote's min_amount_out_e18. An order that\n matches within its window never nets a lower rate: its price limit allows\n for the taker fee in force then. What cannot be traded at that rate stays\n on the account. An order the exchange first accepts after its window\n (only under severe delay) may pay a later scheduled fee; if that takes a\n fill below the minimum rate, the Swap fails closed with MINIMUM_NOT_MET.\n It must be at least the route's minimum output: what fills the smallest\n order each market of the route accepts, at least one unit. The minimum\n can move with prices. A smaller value fails with\n MIN_AMOUNT_OUT_BELOW_ROUTE_MINIMUM, which carries the minimum when it is\n exact (ErrorDetail.route_minimum_amount_out_e18).",
             "protoRef": "polyester.type.v1.U128",
             "validate": {
               "required": true
@@ -124,7 +124,7 @@
           {
             "name": "AMOUNT_OUT_OF_RANGE",
             "number": 2,
-            "doc": "The amount is outside the market's current limits. The error carries the\n limits (min_amount_e18, max_amount_e18) when known."
+            "doc": "The amount is outside the market's current limits. The error carries the\n limits (min_amount_e18, max_amount_e18) when known. A min_amount_out_e18\n below the route's minimum output fails with\n MIN_AMOUNT_OUT_BELOW_ROUTE_MINIMUM instead."
           },
           {
             "name": "QUOTE_UNAVAILABLE",
@@ -134,7 +134,7 @@
           {
             "name": "PROTECTION_UNACHIEVABLE",
             "number": 4,
-            "doc": "Current order-book depth cannot deliver min_amount_out_e18 (or the\n requested slippage): request a new quote."
+            "doc": "Current order-book depth cannot deliver min_amount_out_e18 (or the\n requested slippage): request a new quote. A TWAP is refused with this code\n whenever the same request at market is, since its slices are priced at\n the whole amount's market price."
           },
           {
             "name": "QUOTE_EXPIRED",
@@ -195,6 +195,26 @@
             "name": "OPEN_SWAP_LIMIT",
             "number": 16,
             "doc": "The funding account has reached its open Swap limit."
+          },
+          {
+            "name": "SUBACCOUNT_SPOT_TRADING_NOT_PERMITTED",
+            "number": 17,
+            "doc": "The sub-account's policy does not allow spot trading on a market of the\n route: it lacks TRADE_SPOT (Spot Trading Write), or limits spot trading\n to an allowlist of markets that does not include it. A Swap's orders are\n spot orders, and SWAP alone does not allow them: enable TRADE_SPOT on the\n sub-account's policy for every market of the route. When the calling API\n key's policy refuses any market of the route, the refusal is\n API_KEY_SPOT_TRADING_NOT_PERMITTED instead."
+          },
+          {
+            "name": "API_KEY_SPOT_TRADING_NOT_PERMITTED",
+            "number": 18,
+            "doc": "The calling API key's policy does not allow spot trading on a market of\n the route: it lacks TRADE_SPOT (Spot Trading Write), or limits spot\n trading to an allowlist of markets that does not include it. SWAP alone\n does not allow a Swap's orders: enable TRADE_SPOT on the API key's policy\n for every market of the route. Named whatever the sub-account's policy\n allows."
+          },
+          {
+            "name": "MIN_AMOUNT_OUT_BELOW_ROUTE_MINIMUM",
+            "number": 19,
+            "doc": "CreateSwap's min_amount_out_e18 is below the route's minimum output, so\n no amount can be swapped with it. When the minimum is exact, the error\n carries the smallest min_amount_out_e18 the route currently accepts\n (route_minimum_amount_out_e18); repeat the request with at least that\n value. It carries none for a TWAP of more than one slice, whose minimum\n also depends on how its slices split the amount. When the same request at\n market is refused because current depth cannot deliver\n min_amount_out_e18, it fails with PROTECTION_UNACHIEVABLE instead, a TWAP\n included, unless another intermediate asset of the route is refused only\n for this minimum. When an intermediate asset of the route takes the\n min_amount_out_e18, its refusal answers instead: PROTECTION_UNACHIEVABLE,\n or AMOUNT_OUT_OF_RANGE with limits."
+          },
+          {
+            "name": "INTERNAL_ERROR",
+            "number": 20,
+            "doc": "The request failed because of an unexpected server error and changed\n nothing: no Swap was created, reserved or canceled. Unlike\n SERVICE_UNAVAILABLE, it is not an outage that retrying resolves."
           }
         ]
       }
@@ -220,7 +240,7 @@
             "doc": "IDEMPOTENCY_CONFLICT and SWAP_ALREADY_FINAL only: the Swap bound to the\n idempotency key, or the Swap that ended.\n\nPublic ID. ConnectRPC carries it as fixed64 (a decimal string in JSON).",
             "protoScalar": "fixed64",
             "jsonType": "string",
-            "format": "fixed64"
+            "format": "uint64"
           },
           {
             "name": "min_amount_e18",
@@ -243,7 +263,21 @@
             "doc": "OPEN_SWAP_LIMIT only: maximum number of concurrent open Swaps.",
             "protoScalar": "uint32",
             "jsonType": "integer",
-            "format": "int32"
+            "format": "uint32"
+          },
+          {
+            "name": "min_slice_amount_e18",
+            "jsonName": "minSliceAmountE18",
+            "number": 6,
+            "doc": "AMOUNT_OUT_OF_RANGE for a TWAP of two or more slices only: the smallest\n amount each slice takes on the route that set min_amount_e18, under this\n request's terms, in 18-decimal units of the source asset. Set only when\n the amount is below min_amount_e18 and that route's slices set that\n minimum: min_amount_e18 is then the slice count times this amount, more\n than a Swap of the whole amount at market needs on that route. Unset for\n every other AMOUNT_OUT_OF_RANGE: when min_amount_e18 is what the whole\n amount needs at market, or the amount is above max_amount_e18.\n\n The amount divided by this amount, rounded down, is a slice count to try\n in a new quote, not a ceiling. It describes the route that set\n min_amount_e18 only: a Swap without a direct market can route through\n other assets, and another route may accept more slices of the same\n amount. It also applies to schedules of two or more slices only. A\n one-slice TWAP or a market Swap is priced as one order against the\n market's own minimum, not this one: when the division gives fewer than\n two, quote a one-slice TWAP or a market Swap before concluding that a\n larger amount is needed.\n\n The value holds for this request's terms only. With min_amount_out_e18\n (CreateSwap), the protection each slice is held to is derived from the\n requested amount and that minimum output, so another amount or minimum\n output can move the slice minimum either way. Quote again after changing\n the amount, the schedule or the protection; never treat the value as\n exact for another request.",
+            "protoRef": "polyester.type.v1.U128"
+          },
+          {
+            "name": "route_minimum_amount_out_e18",
+            "jsonName": "routeMinimumAmountOutE18",
+            "number": 7,
+            "doc": "MIN_AMOUNT_OUT_BELOW_ROUTE_MINIMUM only: the smallest min_amount_out_e18\n the route currently accepts, in 18-decimal units of the destination\n asset: what fills the smallest order each market of the route accepts,\n at least one unit. It can move with prices; show it as guidance, not a\n guarantee. The amount can still be outside the market's limits at this\n value (AMOUNT_OUT_OF_RANGE). Unset for other codes and for a TWAP of\n more than one slice.",
+            "protoRef": "polyester.type.v1.U128"
           }
         ]
       }
@@ -307,7 +341,7 @@
             "doc": "Swap ID.\n\nPublic ID. ConnectRPC carries it as fixed64 (a decimal string in JSON).",
             "protoScalar": "fixed64",
             "jsonType": "string",
-            "format": "fixed64",
+            "format": "uint64",
             "validate": {
               "number": {
                 "gt": "0"
@@ -362,7 +396,7 @@
             "doc": "Swap ID.\n\nPublic ID. ConnectRPC carries it as fixed64 (a decimal string in JSON).",
             "protoScalar": "fixed64",
             "jsonType": "string",
-            "format": "fixed64",
+            "format": "uint64",
             "validate": {
               "number": {
                 "gt": "0"
@@ -376,7 +410,7 @@
             "doc": "Maximum number of orders to return: 0 means 50, at most 200.",
             "protoScalar": "uint32",
             "jsonType": "integer",
-            "format": "int32",
+            "format": "uint32",
             "validate": {
               "number": {
                 "lte": "200"
@@ -438,7 +472,7 @@
             "doc": "Optional sub-account public ID whose Swaps to list. When omitted, the\n Swaps funded by the caller's root account are listed, or those of the\n sub-account an API key is bound to.\n\nPublic ID. ConnectRPC carries it as fixed64 (a decimal string in JSON).",
             "protoScalar": "fixed64",
             "jsonType": "string",
-            "format": "fixed64",
+            "format": "uint64",
             "validate": {
               "number": {
                 "gt": "0"
@@ -460,7 +494,7 @@
             "doc": "Maximum number of Swaps to return: 0 means 20, at most 50.",
             "protoScalar": "uint32",
             "jsonType": "integer",
-            "format": "int32",
+            "format": "uint32",
             "validate": {
               "number": {
                 "lte": "50"
@@ -539,7 +573,7 @@
             "doc": "Accepted shortfall from the expected output, in basis points (1 bp =\n 0.01%), from 1 to 1000; sets the quote's min_amount_out.",
             "protoScalar": "uint32",
             "jsonType": "integer",
-            "format": "int32",
+            "format": "uint32",
             "validate": {
               "number": {
                 "gte": "1",
@@ -599,7 +633,7 @@
             "doc": "Swap ID.\n\nPublic ID. ConnectRPC carries it as fixed64 (a decimal string in JSON).",
             "protoScalar": "fixed64",
             "jsonType": "string",
-            "format": "fixed64"
+            "format": "uint64"
           },
           {
             "name": "idempotency_key",
@@ -617,7 +651,7 @@
             "doc": "Sub-account public ID funding the Swap; 0 for the root account.\n\nPublic ID. ConnectRPC carries it as fixed64 (a decimal string in JSON).",
             "protoScalar": "fixed64",
             "jsonType": "string",
-            "format": "fixed64"
+            "format": "uint64"
           },
           {
             "name": "source_asset_id",
@@ -626,7 +660,7 @@
             "doc": "Asset spent.",
             "protoScalar": "uint32",
             "jsonType": "integer",
-            "format": "int32"
+            "format": "uint32"
           },
           {
             "name": "destination_asset_id",
@@ -635,7 +669,7 @@
             "doc": "Asset received.",
             "protoScalar": "uint32",
             "jsonType": "integer",
-            "format": "int32"
+            "format": "uint32"
           },
           {
             "name": "amount_e18",
@@ -725,7 +759,7 @@
             "doc": "Unified asset ID of a two-leg route's intermediate asset; zero for a\n direct route.",
             "protoScalar": "uint32",
             "jsonType": "integer",
-            "format": "int32"
+            "format": "uint32"
           },
           {
             "name": "intermediate_remainder_e18",
@@ -798,7 +832,7 @@
             "doc": "Zero-based position of the market in the route.",
             "protoScalar": "uint32",
             "jsonType": "integer",
-            "format": "int32"
+            "format": "uint32"
           },
           {
             "name": "symbol_id",
@@ -807,7 +841,7 @@
             "doc": "Stable numeric pair ID from GetSpotConfig.",
             "protoScalar": "uint32",
             "jsonType": "integer",
-            "format": "int32"
+            "format": "uint32"
           },
           {
             "name": "side",
@@ -844,7 +878,7 @@
             "doc": "Asset the leg's fee is charged in: the asset it receives.",
             "protoScalar": "uint32",
             "jsonType": "integer",
-            "format": "int32"
+            "format": "uint32"
           }
         ]
       }
@@ -860,10 +894,10 @@
             "name": "order_id",
             "jsonName": "orderId",
             "number": 1,
-            "doc": "Spot order ID, once the market accepted the order; 0 before.\n\nPublic ID. ConnectRPC carries it as fixed64 (a decimal string in JSON).",
+            "doc": "Spot order ID, once the market accepted the order; 0 before, and 0 when\n order_unavailable is true.\n\nPublic ID. ConnectRPC carries it as fixed64 (a decimal string in JSON).",
             "protoScalar": "fixed64",
             "jsonType": "string",
-            "format": "fixed64"
+            "format": "uint64"
           },
           {
             "name": "symbol_id",
@@ -872,7 +906,7 @@
             "doc": "Stable numeric pair ID from GetSpotConfig.",
             "protoScalar": "uint32",
             "jsonType": "integer",
-            "format": "int32"
+            "format": "uint32"
           },
           {
             "name": "side",
@@ -888,7 +922,7 @@
             "doc": "Zero-based position of the order's market in the Swap's route.",
             "protoScalar": "uint32",
             "jsonType": "integer",
-            "format": "int32"
+            "format": "uint32"
           },
           {
             "name": "status",
@@ -934,7 +968,15 @@
             "doc": "Zero-based slice of the Swap's schedule the order belongs to; 0 at\n market.",
             "protoScalar": "uint32",
             "jsonType": "integer",
-            "format": "int32"
+            "format": "uint32"
+          },
+          {
+            "name": "order_unavailable",
+            "jsonName": "orderUnavailable",
+            "number": 11,
+            "doc": "The order's record is no longer available, so the order cannot be\n looked up and order_id is 0. The order's status and amounts above still\n stand.",
+            "protoScalar": "bool",
+            "jsonType": "boolean"
           }
         ]
       }
@@ -986,7 +1028,7 @@
             "doc": "Slices that traded source amount and are over.",
             "protoScalar": "uint32",
             "jsonType": "integer",
-            "format": "int32"
+            "format": "uint32"
           },
           {
             "name": "total_slices",
@@ -995,7 +1037,7 @@
             "doc": "Slices of the schedule: 1 at market, duration_ms over slice_interval_ms\n rounded up for a TWAP; zero until execution is planned.",
             "protoScalar": "uint32",
             "jsonType": "integer",
-            "format": "int32"
+            "format": "uint32"
           },
           {
             "name": "started_at",
@@ -1094,7 +1136,7 @@
             "doc": "Unified asset ID of a two-leg route's intermediate asset (for example\n USDT for BTC to SOL); zero for a direct route.",
             "protoScalar": "uint32",
             "jsonType": "integer",
-            "format": "int32"
+            "format": "uint32"
           },
           {
             "name": "price_impact_bps",
@@ -1103,7 +1145,7 @@
             "doc": "Distance of the whole amount's average execution from the best prices\n of the books, across every leg, in basis points, rounded up:\n 1 - (1 - impact of leg 1) x (1 - impact of leg 2).",
             "protoScalar": "uint32",
             "jsonType": "integer",
-            "format": "int32"
+            "format": "uint32"
           },
           {
             "name": "total_slices",
@@ -1112,7 +1154,7 @@
             "doc": "Slices the Swap executes in: 1 at market; for a TWAP, duration_ms over\n slice_interval_ms, rounded up. A TWAP is quoted as the whole amount at\n current depth, an estimate of every slice.",
             "protoScalar": "uint32",
             "jsonType": "integer",
-            "format": "int32"
+            "format": "uint32"
           }
         ]
       }
@@ -1130,7 +1172,7 @@
             "doc": "Stable numeric pair ID from GetSpotConfig.",
             "protoScalar": "uint32",
             "jsonType": "integer",
-            "format": "int32"
+            "format": "uint32"
           },
           {
             "name": "side",
@@ -1154,7 +1196,7 @@
             "doc": "Distance of average_price from the best price of the book, in basis points,\n rounded up: the cost of the order's size against current depth.",
             "protoScalar": "uint32",
             "jsonType": "integer",
-            "format": "int32"
+            "format": "uint32"
           },
           {
             "name": "taker_fee_rate_percent",
@@ -1178,7 +1220,7 @@
             "doc": "Asset the fee is charged in: the asset the leg receives.",
             "protoScalar": "uint32",
             "jsonType": "integer",
-            "format": "int32"
+            "format": "uint32"
           }
         ]
       }
@@ -1217,7 +1259,7 @@
           {
             "name": "ORDER_REJECTED",
             "number": 6,
-            "doc": "The order was refused, for example by the sub-account's trading policy."
+            "doc": "The order was refused for a reason no other value names."
           },
           {
             "name": "EXPIRED",
@@ -1243,6 +1285,11 @@
             "name": "USER_CANCELED",
             "number": 11,
             "doc": "The Swap's owner canceled it (CancelSwap) before its whole amount\n traded."
+          },
+          {
+            "name": "SPOT_TRADING_NOT_PERMITTED",
+            "number": 12,
+            "doc": "An order was refused because the sub-account's policy does not allow\n spot trading on the order's market: the policy lacks TRADE_SPOT (Spot\n Trading Write), or limits spot trading to an allowlist of markets that\n does not include it. SWAP alone does not allow a Swap's orders: enable\n TRADE_SPOT on the sub-account's policy for every market of the route."
           }
         ]
       }
@@ -1260,7 +1307,7 @@
             "doc": "Zero-based position in the Swap's frozen schedule.",
             "protoScalar": "uint32",
             "jsonType": "integer",
-            "format": "int32"
+            "format": "uint32"
           },
           {
             "name": "planned_at",
@@ -1423,7 +1470,7 @@
             "doc": "Optional sub-account public ID whose Trading balance funds the Swap. When\n omitted, the caller's root account funds it, or the sub-account an API key\n is bound to.\n\nPublic ID. ConnectRPC carries it as fixed64 (a decimal string in JSON).",
             "protoScalar": "fixed64",
             "jsonType": "string",
-            "format": "fixed64",
+            "format": "uint64",
             "validate": {
               "number": {
                 "gt": "0"
@@ -1437,7 +1484,7 @@
             "doc": "Asset spent: a unified asset ID, as used for balances and internal\n transfers.",
             "protoScalar": "uint32",
             "jsonType": "integer",
-            "format": "int32",
+            "format": "uint32",
             "validate": {
               "number": {
                 "gt": "0"
@@ -1451,7 +1498,7 @@
             "doc": "Asset received: a unified asset ID.",
             "protoScalar": "uint32",
             "jsonType": "integer",
-            "format": "int32",
+            "format": "uint32",
             "validate": {
               "number": {
                 "gt": "0"

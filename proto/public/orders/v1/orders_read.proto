@@ -260,7 +260,11 @@ message AttachedRiskLegState {
   uint64 terminal_ts_ns = 3;
   // Trigger identifier for this attached-risk leg.
   optional fixed64 trigger_id = 4 [(polyester.api.id_kind) = ID_KIND_TRIGGER];
-  // Child order ID created by this leg after it fires.
+  // The leg's latest order: the one its latest fire created, or, after that
+  // order was amended or replaced with ModifyOrder, the order working right
+  // after the change (triggers.v1 EVENT_EXIT_MODIFIED). It keeps naming that
+  // order once it ends; GetOpenOrders with the leg's trigger_id returns the
+  // order working now, if any.
   optional fixed64 child_order_id = 5 [(polyester.api.id_kind) = ID_KIND_ORDER];
 }
 
@@ -424,6 +428,14 @@ message Order {
   // symbol_id. The order book shows leaves_qty_scaled minus this quantity.
   // Zero for a plain order and for terminal orders.
   int64 hidden_qty_scaled = 40;
+  // Cumulative base-asset quantity removed from this order by self-trade
+  // prevention in DECREMENT mode, scaled by the pair's base_quantity_scale
+  // from GetSpotConfig. A replacement starts at zero under its new order ID.
+  // Order history recorded before this field was introduced remains queryable
+  // unchanged. For those records the field is absent, meaning unknown. The
+  // amount is never synthesized as zero and is never backfilled. A present
+  // zero means no quantity was removed from this order by DECREMENT.
+  optional int64 stp_reduced_quantity = 42;
   // Average execution price across the lineage through this generation,
   // in quote units scaled by 1e9, rounded down. Zero if no fills.
   // avg_price_e18 carries the exact average.
@@ -597,6 +609,13 @@ message UserTrade {
   // Logical-order identity and the generation that executed this fill.
   // Always populated by execution reads; order_id retains its original identity.
   OrderLineage lineage = 17;
+  // Public account ID of the main account of the integrator the order was
+  // placed for; absent when the order names no integrator.
+  optional fixed64 integrator_id = 18 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
+  // Exact integrator fee magnitude in fixed 18-decimal units of fee_asset,
+  // charged on top of fee_amount_e18 and never part of it; zero when the
+  // order names no integrator.
+  polyester.type.v1.U128 integrator_fee_amount_e18 = 19;
 }
 
 // UserTradeBatch is one realtime publication on an account's trade stream:
@@ -663,6 +682,8 @@ message GetOpenOrdersRequest {
   // Opaque keyset cursor from a previous response. The cursor is exclusive and
   // bound to the authenticated account, sub-account scope, filters, and sort
   // order. At most 512 characters.
+  // A token that cannot continue this request fails with invalid_argument
+  // (PAGE_TOKEN_INVALID).
   string page_token = 11 [(buf.validate.field).string.max_len = 512];
   // Include attached-risk policy details in each order (defaults to false when unset).
   optional bool include_attached_risk = 12;
@@ -718,11 +739,15 @@ message GetOrderHistoryRequest {
   // Optional status filter.
   OrderStatus status = 4 [(buf.validate.field).enum.defined_only = true];
   // Inclusive lower bound on the order's terminal time (terminal_ts_ns, when
-  // it ended), in nanoseconds since epoch (UTC). Omit or 0 for no lower bound.
+  // it ended), in nanoseconds since epoch (UTC). Omit or 0 for 7 days before
+  // the end. The range from start to end is at most 31 days; a longer one is
+  // refused with ERROR_CODE_TIME_RANGE_TOO_LONG. Every filter, including
+  // trigger_id and lineage_id, reads within this range.
   optional uint64 start_ts_ns = 10;
   // Inclusive upper bound on terminal_ts_ns, in nanoseconds since epoch (UTC).
-  // Omit for no upper bound; an explicit zero returns an empty page. Any
-  // other value must not be earlier than start_ts_ns when both are set.
+  // Omit for now, or for start_ts_ns when it is later than the server's
+  // clock, which may run behind yours; an explicit zero returns an empty page.
+  // Any other value must not be earlier than start_ts_ns when both are set.
   optional uint64 end_ts_ns = 11;
   // Max number of orders to return (1-1000, default 100).
   optional uint32 limit = 12 [(buf.validate.field).uint32 = {
@@ -731,7 +756,11 @@ message GetOrderHistoryRequest {
   }];
   // Opaque keyset cursor from a previous response. The cursor is exclusive and
   // bound to the authenticated account, sub-account scope, filters, time range,
-  // and sort order. At most 512 characters.
+  // and sort order. It keeps the time range of the first page, so its pages
+  // stay in that range even when the range was omitted. Cursors page within
+  // the range; to read further back, call again with an older range.
+  // At most 512 characters. A token that cannot continue this request fails
+  // with invalid_argument (PAGE_TOKEN_INVALID).
   string page_token = 13 [(buf.validate.field).string.max_len = 512];
   // Include attached-risk policy details in each order (defaults to false when unset).
   optional bool include_attached_risk = 14;
@@ -795,10 +824,15 @@ message GetUserTradesRequest {
   // Optional side filter.
   Side side = 3 [(buf.validate.field).enum.defined_only = true];
   // Inclusive start of the time range, in nanoseconds since epoch (UTC).
+  // Omit or 0 for 7 days before the end. The range from start to end is at
+  // most 31 days; a longer one is refused with ERROR_CODE_TIME_RANGE_TOO_LONG.
+  // Every filter, including order_id, lineage_id and after_match_id, reads
+  // within this range: a catch-up after more than 7 days must pass a start.
   optional uint64 start_ts_ns = 10;
   // Inclusive end of the time range, in nanoseconds since epoch (UTC).
-  // Omit for no upper bound; an explicit zero returns an empty page. Any
-  // other value must not be earlier than start_ts_ns when both are set.
+  // Omit for now, or for start_ts_ns when it is later than the server's
+  // clock, which may run behind yours; an explicit zero returns an empty page.
+  // Any other value must not be earlier than start_ts_ns when both are set.
   optional uint64 end_ts_ns = 11;
   // Max number of trades to return (1-1000, default 100).
   optional uint32 limit = 12 [(buf.validate.field).uint32 = {
@@ -807,7 +841,11 @@ message GetUserTradesRequest {
   }];
   // Opaque keyset cursor from a previous response. The cursor is exclusive and
   // bound to the authenticated account, sub-account scope, filters, time range,
-  // and sort order. At most 512 characters.
+  // and sort order. It keeps the time range of the first page, so its pages
+  // stay in that range even when the range was omitted. Cursors page within
+  // the range; to read further back, call again with an older range.
+  // At most 512 characters. A token that cannot continue this request fails
+  // with invalid_argument (PAGE_TOKEN_INVALID).
   string page_token = 13 [(buf.validate.field).string.max_len = 512];
   // Return only durable fills whose per-symbol match ID is greater than this
   // value. Subscribe to the execution WebSocket before calling this method and
@@ -879,7 +917,14 @@ message GetOrderRequest {
   }];
   // Execution cursor from this order's previous response. Use order_id rather
   // than a reused client_order_id to keep the requested generation stable.
+  // It continues GetOrder only: GetUserTrades refuses it with
+  // PAGE_TOKEN_INVALID. To list the same executions with GetUserTrades
+  // instead, start a fresh listing there without this token, with lineage_id
+  // = order.lineage.id, through_generation = order.lineage.generation,
+  // include_transfers for the settlement legs, and a time range.
   // At most 512 characters.
+  // A token that cannot continue this request fails with invalid_argument
+  // (PAGE_TOKEN_INVALID).
   string page_token = 14 [(buf.validate.field).string.max_len = 512];
   option (buf.validate.message).cel = {
     id: "get_order.history_pagination"
@@ -1048,6 +1093,8 @@ service OrdersReadService {
 
   // Retrieve terminal order history for an account.
   // Supports optional subaccount, trigger, logical-order, symbol, side, status, and time-range filters with cursor pagination.
+  // Each call reads a time range of at most 31 days, the last 7 days when the
+  // start is omitted; cursors page within it.
   // While the current state of an order on the page is temporarily unavailable, the call
   // fails with a retryable UNAVAILABLE rather than returning a stale state; retry the
   // same request.
@@ -1061,6 +1108,8 @@ service OrdersReadService {
   // Retrieve per-user trade fills for an account.
   // Supports exact physical-order or logical-lineage scope, an inclusive generation
   // cutoff, and subaccount, symbol, side and time filters with cursor pagination.
+  // Each call reads a time range of at most 31 days, the last 7 days when the
+  // start is omitted; cursors page within it.
   // Costs two units of the account's trading read limit per 100 rows the
   // limit asks for, rounded up.
   rpc GetUserTrades(GetUserTradesRequest) returns (GetUserTradesResponse) {
@@ -1069,7 +1118,10 @@ service OrdersReadService {
   }
 
   // Retrieve order state and a bounded page of its lineage executions by order or client order ID.
-  // Use GetUserTrades for paginated execution history and optional settlement legs.
+  // Use GetUserTrades for paginated execution history and optional settlement
+  // legs: start a fresh listing there with lineage_id = order.lineage.id,
+  // through_generation = order.lineage.generation and a time range of at
+  // most 31 days; a GetOrder execution cursor does not continue it.
   // Recent accepted orders may wait briefly for read availability; retry UNAVAILABLE with the same lookup key.
   // The successor of a BatchReplaceOrders item refused when it applied reads
   // REJECTED with the refusal's code, at version 1, for 60 seconds from the

@@ -1,0 +1,1028 @@
+syntax = "proto3";
+
+package lending.v1;
+
+import "buf/validate/validate.proto";
+import "gnostic/openapi/v3/annotations.proto";
+import "google/protobuf/timestamp.proto";
+import "lending/v1/lending.proto";
+import "lending/v1/lending_read.proto";
+import "polyester/api/options.proto";
+import "polyester/type/v1/u128.proto";
+
+option go_package = "github.com/Fabric-Labs/polyester-sdk-go/gen/lending/v1;lendingv1";
+option (gnostic.openapi.v3.document) = {
+  tags: [
+    {
+      name: "Lending Explorer"
+      description: "Public, read-only view of the lending pools' emergency funds, their losses and holdings, and every liquidation's receipt, without naming any account."
+    }
+  ]
+};
+
+// FundOwner is who owns a backstop's money or a holding: the pool's
+// emergency fund, or the treasury, which backs the pool after the fund.
+enum FundOwner {
+  // Not set.
+  OWNER_UNSPECIFIED = 0;
+  // The pool's emergency fund.
+  FUND = 1;
+  // The treasury's backstop of the pool.
+  TREASURY = 2;
+}
+
+// FundEntryKind is what moved money into or out of a backstop.
+enum FundEntryKind {
+  // Not set.
+  ENTRY_KIND_UNSPECIFIED = 0;
+  // The fund's share of the protocol spread the pool paid out. In.
+  SPREAD_IN = 1;
+  // The fund's part of a liquidation penalty. In; receipt_id names the
+  // liquidation.
+  PENALTY_IN = 2;
+  // A payment toward a loss the pool was covering. Out; loss_id names the
+  // loss.
+  COVER_OUT = 3;
+  // A pool claim bought in a liquidation's claim sale. Out; receipt_id names
+  // the liquidation and lot_id the holding it opened.
+  PURCHASE_OUT = 4;
+  // Proceeds of the disposal of a holding. In; lot_id names the holding.
+  DISPOSAL_PROCEEDS_IN = 5;
+  // Money added to the backstop on an operator's instruction. In.
+  FUNDING_IN = 6;
+  // Money released from the backstop on an operator's instruction. Out.
+  RELEASE_OUT = 7;
+}
+
+// LossBearer is who bears a part of a loss, in the order a pool calls on
+// them: its own spread, then the emergency fund, then the treasury's
+// backstop; the lenders bear only what remains when the pool cuts the loss.
+enum LossBearer {
+  // Not set.
+  BEARER_UNSPECIFIED = 0;
+  // The pool's own protocol spread, not yet paid out.
+  POOL_SPREAD = 1;
+  // The pool's emergency fund.
+  EMERGENCY_FUND = 2;
+  // The treasury's backstop of the pool.
+  TREASURY_BACKSTOP = 3;
+  // The pool's lenders, by a cut of the loss from their claims.
+  LENDERS = 4;
+}
+
+// LossStatus is where a loss stands.
+enum LossStatus {
+  // Not set.
+  LOSS_STATUS_UNSPECIFIED = 0;
+  // The pool is covering the loss: it takes no supply, pays no withdrawal
+  // and lends nothing until the loss is paid or cut.
+  COVERING = 1;
+  // The loss was paid in full; the lenders bore none of it.
+  PAID = 2;
+  // What remained of the loss was cut from the lenders' claims.
+  CUT = 3;
+}
+
+// CutKind is why a pool cut a loss from its lenders.
+enum CutKind {
+  // Not set.
+  CUT_KIND_UNSPECIFIED = 0;
+  // The pool decided the cut at its cut decision time, after every backstop
+  // had paid what it held.
+  WINDOW_END = 1;
+  // The remainder was too small to pay, and nothing was paying it.
+  DUST = 2;
+}
+
+// LotState is where a holding stands in its disposal.
+enum LotState {
+  // Not set.
+  LOT_STATE_UNSPECIFIED = 0;
+  // Held; no disposal has started.
+  HELD = 1;
+  // Being redeemed, sold or credited back to its owner's backstop.
+  DISPOSING = 2;
+  // Disposed of: recovered_e18 is final.
+  CLOSED = 3;
+}
+
+// LiquidationEndReason is why a liquidation ended.
+enum LiquidationEndReason {
+  // Not set.
+  END_REASON_UNSPECIFIED = 0;
+  // Enough collateral was sold to bring the account back to its target
+  // loan-to-value, or a price move brought it there between sales, so the
+  // liquidation stopped.
+  TARGET_MET = 1;
+  // The account's owner added collateral, repaid or reduced risk enough to
+  // bring its health back to 1 at prices no better than when the
+  // liquidation started, so the liquidation stopped. A price recovery alone
+  // does not end a liquidation.
+  RESTORED_BY_USER = 2;
+  // The collateral was not sold on the market, because the liquidation was
+  // too large for the order book or made no progress for too long, so the
+  // protocol's backstop took over the remaining collateral and debt.
+  BACKSTOP_TAKEOVER = 3;
+  // The liquidation was closed without selling anything more, and the
+  // account is checked again from scratch: a new liquidation starts only if
+  // it falls below the line again.
+  REEVALUATED = 4;
+}
+
+// LiquidationStepKind is the instruction one step of a liquidation carried
+// out. A liquidation has at most one instruction outstanding at a time.
+enum LiquidationStepKind {
+  // Not set.
+  STEP_KIND_UNSPECIFIED = 0;
+  // The account's open orders were cancelled, and nothing else was done.
+  CANCEL_ORDERS = 1;
+  // Collateral sold on the order book, on one market or through an
+  // intermediate asset on two (sale).
+  SALE = 2;
+  // Collateral the account had supplied to a lending pool was withdrawn
+  // from the pool (pull).
+  COLLATERAL_PULL = 3;
+  // A queued withdrawal of the account's supplied collateral was cancelled,
+  // so the claim could be sold (withdrawal_cancel).
+  WITHDRAWAL_CANCEL = 4;
+  // A claim on a lending pool, held as collateral, was sold to a backstop,
+  // or moved to it in kind when the backstop could not pay (claim_sale).
+  CLAIM_SALE = 5;
+  // The backstop took over the remaining collateral (takeover).
+  TAKEOVER = 6;
+  // Debt repaid (repay).
+  REPAY = 7;
+}
+
+// LiquidationStepOutcome is how one step of a liquidation, or one leg of a
+// sale, ended.
+enum LiquidationStepOutcome {
+  // Not set.
+  OUTCOME_UNSPECIFIED = 0;
+  // Done in full.
+  COMPLETED = 1;
+  // Done in part; the rest was not.
+  PARTIAL = 2;
+  // A sale through an intermediate asset whose first leg filled and whose
+  // last leg could not meet the sale's proceeds floor: the intermediate
+  // asset stays in the account as collateral, and nothing was sold below
+  // the floor.
+  INCOMPLETE = 3;
+  // Nothing was done: an order that did not fill, or a withdrawal the pool
+  // could not pay.
+  UNFILLED = 4;
+  // Refused; nothing moved.
+  REFUSED = 5;
+  // A withdrawal cancel that found the withdrawal already paid.
+  ALREADY_SERVED = 6;
+}
+
+// FillSide is the side of a liquidation's fill on the order book.
+enum FillSide {
+  // Not set.
+  FILL_SIDE_UNSPECIFIED = 0;
+  // The liquidation bought the pair's base asset.
+  BUY = 1;
+  // The liquidation sold the pair's base asset.
+  SELL = 2;
+}
+
+// EmergencyFund is one regular pool's emergency fund, with the treasury's
+// backstop beside it. Amounts are in units of the pool's asset × 10^18.
+message EmergencyFund {
+  // Asset of the pool, and of the fund.
+  uint32 asset_id = 1;
+  // Kind of the pool.
+  PoolKind pool_kind = 2;
+  // The fund's cash: what it can pay toward a loss in this pool now.
+  polyester.type.v1.U128 cash_e18 = 3;
+  // The cash of the treasury's backstop of this pool, which pays after the
+  // fund.
+  polyester.type.v1.U128 treasury_backstop_cash_e18 = 4;
+  // Total the borrowers owe the pool, which the target is set against.
+  polyester.type.v1.U128 borrowed_e18 = 5;
+  // The fund's target as a share of what the borrowers owe, in percent, for
+  // example "5".
+  string target_percent_of_borrows = 6;
+  // The fund's target: target_percent_of_borrows of borrowed_e18.
+  polyester.type.v1.U128 target_e18 = 7;
+  // The fund's cash as a share of its target, in percent; above 100 when
+  // the target is exceeded, "100" when the pool lends nothing.
+  string progress_percent = 8;
+  // Share of the pool's protocol spread paid into the fund, in percent. It
+  // is higher while the fund is below its target.
+  string spread_share_percent = 9;
+  // The loss the pool is covering now; unset when it covers none.
+  optional fixed64 covering_loss_id = 10 [(polyester.api.id_kind) = ID_KIND_LENDING_LOSS];
+  // USD value of cash_e18 at valued_at, in USD × 10^18, for display only.
+  // Unset when the asset had no current price.
+  polyester.type.v1.U128 value_usd_e18 = 11;
+  // Position of the pool's record up to which the fund's figures are
+  // reconciled.
+  PoolRecordPosition position = 12;
+}
+
+// GetEmergencyFundRequest reads every regular pool's emergency fund. It has
+// no fields, so nothing needs a rule.
+message GetEmergencyFundRequest {}
+
+// GetEmergencyFundResponse is every regular pool's emergency fund: a finite
+// list, not paginated, ordered by asset_id ascending.
+message GetEmergencyFundResponse {
+  // The funds.
+  repeated EmergencyFund funds = 1;
+  // Sum of the funds' value_usd_e18, in USD × 10^18, for display only: the
+  // funds are held in their own assets and never converted.
+  polyester.type.v1.U128 total_value_usd_e18 = 2;
+  // Number of funds left out of total_value_usd_e18 because their asset had
+  // no current price.
+  uint32 unvalued_count = 3;
+  // When the USD values were priced.
+  google.protobuf.Timestamp valued_at = 4;
+}
+
+// FundEntry is one committed movement of money into or out of a pool's
+// emergency fund or the treasury's backstop of the pool. Movements between
+// the accounts of one backstop are not entries.
+message FundEntry {
+  // Asset of the pool, in which the amount is.
+  uint32 asset_id = 1;
+  // Kind of the pool.
+  PoolKind pool_kind = 2;
+  // What moved the money.
+  FundEntryKind kind = 3;
+  // Whose backstop the money moved into or out of.
+  FundOwner owner = 4;
+  // Amount moved, in units of the asset × 10^18. The kind says the
+  // direction.
+  polyester.type.v1.U128 amount_e18 = 5;
+  // The owner's cash in this pool after the movement, in units of the asset
+  // × 10^18.
+  polyester.type.v1.U128 balance_after_e18 = 6;
+  // When the movement was committed.
+  google.protobuf.Timestamp committed_at = 7;
+  // The liquidation, for PENALTY_IN and PURCHASE_OUT.
+  optional fixed64 receipt_id = 8 [(polyester.api.id_kind) = ID_KIND_LIQUIDATION_RECEIPT];
+  // The loss, for COVER_OUT.
+  optional fixed64 loss_id = 9 [(polyester.api.id_kind) = ID_KIND_LENDING_LOSS];
+  // The holding, for PURCHASE_OUT and DISPOSAL_PROCEEDS_IN.
+  optional fixed64 lot_id = 10 [(polyester.api.id_kind) = ID_KIND_FUND_LOT];
+}
+
+// ListEmergencyFundEntriesRequest lists the movements of one pool's
+// backstops.
+message ListEmergencyFundEntriesRequest {
+  option (buf.validate.message).cel = {
+    id: "list_emergency_fund_entries_request.window"
+    message: "end_time must be after start_time"
+    expression: "!has(this.start_time) || !has(this.end_time) || this.end_time > this.start_time"
+  };
+
+  // Asset of the pool: an asset ID above 0 and below 2^29.
+  uint32 asset_id = 1 [(buf.validate.field).uint32 = {
+    gt: 0
+    lt: 536870912
+  }];
+  // Kind of the pool. Required.
+  PoolKind pool_kind = 2 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).enum.defined_only = true
+  ];
+  // Only entries of this kind; unset for every kind, so the zero value is
+  // meaningful and only unknown numbers are refused.
+  FundEntryKind kind = 3 [(buf.validate.field).enum.defined_only = true];
+  // Only entries of this owner's backstop; unset for both, so the zero
+  // value is meaningful and only unknown numbers are refused.
+  FundOwner owner = 4 [(buf.validate.field).enum.defined_only = true];
+  // Only entries committed at or after this time; unset for no lower bound.
+  // Between 1970-01-01T00:00:00Z inclusive and year 10000 exclusive. A
+  // binary timestamp whose nanos are outside 0 to 999,999,999 is refused
+  // INVALID_ARGUMENT by the service before the read.
+  google.protobuf.Timestamp start_time = 5 [(buf.validate.field).timestamp = {
+    gte: {seconds: 0}
+    lte: {
+      seconds: 253402300799
+      nanos: 999999999
+    }
+  }];
+  // Only entries committed before this time, exclusive; after start_time
+  // when both are set; unset for no upper bound.
+  // Between 1970-01-01T00:00:00Z inclusive and year 10000 exclusive. A
+  // binary timestamp whose nanos are outside 0 to 999,999,999 is refused
+  // INVALID_ARGUMENT by the service before the read.
+  google.protobuf.Timestamp end_time = 6 [(buf.validate.field).timestamp = {
+    gte: {seconds: 0}
+    lte: {
+      seconds: 253402300799
+      nanos: 999999999
+    }
+  }];
+  // Maximum number of entries to return; 0 means 100, at most 500.
+  uint32 limit = 7 [(buf.validate.field).uint32.lte = 500];
+  // Opaque keyset cursor from a previous next_page_token, exclusive. It is
+  // bound to the pool, the filters, the time bounds and the newest-first
+  // order by committed_at, with ties broken by the movement's own position
+  // so that entries committed together are neither repeated nor skipped,
+  // and not to limit, which may change between pages. Reuse it with the same
+  // pool, filters and time bounds. Empty for the first page.
+  // A page_token that is not unpadded base64url of a possible length (a
+  // length of 1, 5, 9... cannot encode anything) or is longer than 256
+  // characters is malformed: INVALID_ARGUMENT, before the read. A well-formed
+  // one that is not a token of this request answers PAGE_TOKEN_INVALID.
+  string page_token = 8 [(buf.validate.field).string = {
+    max_len: 256
+    pattern: "^([A-Za-z0-9_-]{4})*([A-Za-z0-9_-]{2,3})?$"
+  }];
+}
+
+// ListEmergencyFundEntriesResponse is one page of a pool's backstop
+// movements.
+message ListEmergencyFundEntriesResponse {
+  // The entries, newest first.
+  repeated FundEntry entries = 1;
+  // Cursor for the next page. Empty when no more results exist.
+  string next_page_token = 2;
+}
+
+// LossDeclaration is one loss a pool declared while covering: the part of a
+// liquidation's debt its collateral did not repay.
+message LossDeclaration {
+  // Amount declared, in units of the pool's asset × 10^18.
+  polyester.type.v1.U128 amount_e18 = 1;
+  // When the pool declared it.
+  google.protobuf.Timestamp declared_at = 2;
+  // The liquidation the loss came from; unset when it came from none.
+  optional fixed64 receipt_id = 3 [(polyester.api.id_kind) = ID_KIND_LIQUIDATION_RECEIPT];
+}
+
+// LossPayment is one payment toward a loss.
+message LossPayment {
+  // Who paid it: the pool's spread, the emergency fund or the treasury's
+  // backstop.
+  LossBearer bearer = 1;
+  // Amount paid, in units of the pool's asset × 10^18.
+  polyester.type.v1.U128 amount_e18 = 2;
+  // When the payment was committed.
+  google.protobuf.Timestamp paid_at = 3;
+}
+
+// LossCut is the part of a loss cut from the lenders' claims, which ends
+// the loss.
+message LossCut {
+  // Why the pool cut it.
+  CutKind kind = 1;
+  // Amount cut, in units of the pool's asset × 10^18: what the lenders
+  // bore, shared in proportion to their claims.
+  polyester.type.v1.U128 amount_e18 = 2;
+  // When the pool cut it.
+  google.protobuf.Timestamp cut_at = 3;
+}
+
+// PoolLoss is one covering of a loss by a pool: from the declaration that
+// started it until the loss was paid or cut. A loss declared while the pool
+// already covers one joins it. Amounts are in units of the pool's asset ×
+// 10^18.
+message PoolLoss {
+  // Public identifier of the loss.
+  fixed64 loss_id = 1 [(polyester.api.id_kind) = ID_KIND_LENDING_LOSS];
+  // Asset of the pool.
+  uint32 asset_id = 2;
+  // Kind of the pool.
+  PoolKind pool_kind = 3;
+  // Where the loss stands.
+  LossStatus status = 4;
+  // When the first declaration started the covering.
+  google.protobuf.Timestamp started_at = 5;
+  // When the loss was paid or cut; unset while covering.
+  google.protobuf.Timestamp ended_at = 6;
+  // What is still unpaid; 0 once the loss has ended.
+  polyester.type.v1.U128 pending_e18 = 7;
+  // While covering: when the pool next decides whether to cut the pending
+  // loss from its lenders. Not a promise: the pool keeps covering past it
+  // for as long as money to pay the loss can still arrive. Unset once the
+  // loss has ended.
+  google.protobuf.Timestamp next_cut_decision_time = 8;
+  // The declarations, oldest first.
+  repeated LossDeclaration declarations = 9;
+  // The payments toward the loss, oldest first, in the order the pool
+  // called on its payers.
+  repeated LossPayment payments = 10;
+  // The cut that ended the loss; unset unless status is CUT.
+  LossCut cut = 11;
+}
+
+// ListPoolLossesRequest lists one pool's losses.
+message ListPoolLossesRequest {
+  // Asset of the pool: an asset ID above 0 and below 2^29.
+  uint32 asset_id = 1 [(buf.validate.field).uint32 = {
+    gt: 0
+    lt: 536870912
+  }];
+  // Kind of the pool. Required.
+  PoolKind pool_kind = 2 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).enum.defined_only = true
+  ];
+  // Maximum number of losses to return; 0 means 100, at most 500.
+  uint32 limit = 3 [(buf.validate.field).uint32.lte = 500];
+  // Opaque keyset cursor from a previous next_page_token, exclusive. It is
+  // bound to the pool and the newest-first order by started_at, with ties
+  // broken by loss_id, and not to limit, which may change between pages.
+  // Empty for the first page.
+  // A page_token that is not unpadded base64url of a possible length (a
+  // length of 1, 5, 9... cannot encode anything) or is longer than 256
+  // characters is malformed: INVALID_ARGUMENT, before the read. A well-formed
+  // one that is not a token of this request answers PAGE_TOKEN_INVALID.
+  string page_token = 4 [(buf.validate.field).string = {
+    max_len: 256
+    pattern: "^([A-Za-z0-9_-]{4})*([A-Za-z0-9_-]{2,3})?$"
+  }];
+}
+
+// ListPoolLossesResponse is one page of a pool's losses.
+message ListPoolLossesResponse {
+  // The losses, newest first by started_at.
+  repeated PoolLoss losses = 1;
+  // Cursor for the next page. Empty when no more results exist.
+  string next_page_token = 2;
+}
+
+// GetPoolLossRequest names one pool loss.
+message GetPoolLossRequest {
+  // Public identifier, above 0. On ConnectRPC the service checks its kind:
+  // an ID of another kind answers LOSS_NOT_FOUND, as an unknown one does. On
+  // REST the path carries it with its lls_ prefix, and another kind's
+  // prefix is refused INVALID_ARGUMENT before the read.
+  fixed64 loss_id = 1 [
+    (polyester.api.id_kind) = ID_KIND_LENDING_LOSS,
+    (buf.validate.field).fixed64.gt = 0
+  ];
+}
+
+// GetPoolLossResponse is one pool loss.
+message GetPoolLossResponse {
+  // The loss.
+  PoolLoss loss = 1;
+}
+
+// LotContent is what a holding holds: an amount of an asset, or a claim on
+// a lending pool of that asset.
+message LotContent {
+  // Asset held, or the asset of the pool the claim is on.
+  uint32 asset_id = 1;
+  // Kind of the pool when the holding is a claim on a pool; unset when it
+  // is the asset itself.
+  PoolKind claim_pool_kind = 2;
+  // Amount held, in units of the asset × 10^18. A claim is valued at its
+  // pool's current figures.
+  polyester.type.v1.U128 amount_e18 = 3;
+}
+
+// FundLot is one holding a backstop came to hold in kind: a pool claim it
+// bought in a liquidation's claim sale, or collateral it took over. Each is
+// disposed of to recover the debt asset, which goes back to its owner's
+// backstop.
+message FundLot {
+  // Public identifier of the holding.
+  fixed64 lot_id = 1 [(polyester.api.id_kind) = ID_KIND_FUND_LOT];
+  // Whose holding it is.
+  FundOwner owner = 2;
+  // Asset of the pool whose debt the holding came from, in which
+  // consideration_e18 and recovered_e18 are.
+  uint32 debt_asset_id = 3;
+  // When the backstop came to hold it.
+  google.protobuf.Timestamp opened_at = 4;
+  // The liquidation it came from.
+  fixed64 receipt_id = 5 [(polyester.api.id_kind) = ID_KIND_LIQUIDATION_RECEIPT];
+  // What it holds now.
+  LotContent content = 6;
+  // What the backstop paid for it, in units of the debt asset × 10^18; 0
+  // for collateral taken over without payment.
+  polyester.type.v1.U128 consideration_e18 = 7;
+  // What its disposal has recovered so far, in units of the debt asset ×
+  // 10^18.
+  polyester.type.v1.U128 recovered_e18 = 8;
+  // The holding this one was left over from, when a disposal left part of
+  // an intermediate asset unconverted; unset otherwise.
+  optional fixed64 parent_lot_id = 9 [(polyester.api.id_kind) = ID_KIND_FUND_LOT];
+  // Where it stands in its disposal.
+  LotState state = 10;
+}
+
+// ListFundHoldingsRequest lists the backstops' holdings.
+message ListFundHoldingsRequest {
+  // Only holdings that came from this asset's pool, an asset ID below 2^29;
+  // 0 for every pool.
+  uint32 debt_asset_id = 1 [(buf.validate.field).uint32.lt = 536870912];
+  // Only this owner's holdings; unset for both, so the zero value is
+  // meaningful and only unknown numbers are refused.
+  FundOwner owner = 2 [(buf.validate.field).enum.defined_only = true];
+  // Only holdings in this state; unset for every state, so the zero value
+  // is meaningful and only unknown numbers are refused.
+  LotState state = 3 [(buf.validate.field).enum.defined_only = true];
+  // Maximum number of holdings to return; 0 means 100, at most 500.
+  uint32 limit = 4 [(buf.validate.field).uint32.lte = 500];
+  // Opaque keyset cursor from a previous next_page_token, exclusive. It is
+  // bound to the filters and the newest-first order by opened_at, with ties
+  // broken by lot_id, and not to limit, which may change between pages.
+  // Reuse it with the same filters. Empty for the first page.
+  // A page_token that is not unpadded base64url of a possible length (a
+  // length of 1, 5, 9... cannot encode anything) or is longer than 256
+  // characters is malformed: INVALID_ARGUMENT, before the read. A well-formed
+  // one that is not a token of this request answers PAGE_TOKEN_INVALID.
+  string page_token = 5 [(buf.validate.field).string = {
+    max_len: 256
+    pattern: "^([A-Za-z0-9_-]{4})*([A-Za-z0-9_-]{2,3})?$"
+  }];
+}
+
+// ListFundHoldingsResponse is one page of the backstops' holdings.
+message ListFundHoldingsResponse {
+  // The holdings, newest first by opened_at.
+  repeated FundLot lots = 1;
+  // Cursor for the next page. Empty when no more results exist.
+  string next_page_token = 2;
+}
+
+// GetFundLotRequest names one fund holding.
+message GetFundLotRequest {
+  // Public identifier, above 0. On ConnectRPC the service checks its kind:
+  // an ID of another kind answers LOT_NOT_FOUND, as an unknown one does. On
+  // REST the path carries it with its lot_ prefix, and another kind's
+  // prefix is refused INVALID_ARGUMENT before the read.
+  fixed64 lot_id = 1 [
+    (polyester.api.id_kind) = ID_KIND_FUND_LOT,
+    (buf.validate.field).fixed64.gt = 0
+  ];
+}
+
+// GetFundLotResponse is one fund holding.
+message GetFundLotResponse {
+  // The holding.
+  FundLot lot = 1;
+}
+
+// TriggerPrice is one index price a liquidation started on.
+message TriggerPrice {
+  // Asset priced.
+  uint32 asset_id = 1;
+  // Index price of one unit of the asset, in USD × 10^18.
+  polyester.type.v1.U128 index_price_usd_e18 = 2;
+  // When the index published the price.
+  google.protobuf.Timestamp price_time = 3;
+}
+
+// LiquidationTrigger is the account's state when the liquidation started.
+message LiquidationTrigger {
+  // The account's health factor, as a decimal string; below 1.
+  string health_factor = 1;
+  // Value of the account's collateral, in USD × 10^18.
+  polyester.type.v1.U128 collateral_value_usd_e18 = 2;
+  // Value of the account's debt, in USD × 10^18.
+  polyester.type.v1.U128 debt_value_usd_e18 = 3;
+  // The index prices the liquidation started on, ordered by asset_id.
+  repeated TriggerPrice prices = 4;
+}
+
+// LiquidationFill is one fill of a sale leg's order on the order book.
+message LiquidationFill {
+  // Price, in units of the market's quote asset per unit of its base asset,
+  // as a decimal string.
+  string price = 1;
+  // Quantity, in units of the base asset × 10^18.
+  polyester.type.v1.U128 quantity_e18 = 2;
+  // When the fill happened.
+  google.protobuf.Timestamp filled_at = 3;
+}
+
+// SaleLeg is one leg of a sale: one order on one market, in route order.
+// Each leg is its own instruction with its own outcome.
+message SaleLeg {
+  // Number of the leg in the sale's route, from 1.
+  uint32 leg_number = 1;
+  // Spot market of the leg; resolve its symbol with the spot configuration.
+  uint32 symbol_id = 2;
+  // Side the liquidation took on that market.
+  FillSide side = 3;
+  // How the leg ended.
+  LiquidationStepOutcome outcome = 4;
+  // The leg's fills, oldest first.
+  repeated LiquidationFill fills = 5;
+}
+
+// LiquidationSale is one sale of collateral on the order book. A sale is the
+// unit of the proceeds floor: it is valued once, at the prices that opened
+// it, and its floor applies to what it delivers in the debt asset whether it
+// takes one leg or two.
+message LiquidationSale {
+  // Collateral asset sold.
+  uint32 sold_asset_id = 1;
+  // Quantity of it the sale named, in units of sold_asset_id × 10^18.
+  polyester.type.v1.U128 quantity_e18 = 2;
+  // Quantity actually sold, in units of sold_asset_id × 10^18.
+  polyester.type.v1.U128 sold_e18 = 3;
+  // Debt asset the sale delivers.
+  uint32 debt_asset_id = 4;
+  // The least the sale had to deliver for the quantity sold, net of every
+  // fee, in units of debt_asset_id × 10^18: the collateral's value at the
+  // opening prices less the liquidator's part of the penalty cap.
+  polyester.type.v1.U128 proceeds_floor_e18 = 5;
+  // What the sale delivered in the debt asset, net of fees, in units of
+  // debt_asset_id × 10^18. At least proceeds_floor_e18 when the sale
+  // completed.
+  polyester.type.v1.U128 proceeds_e18 = 6;
+  // For an INCOMPLETE sale: the intermediate asset its first leg obtained,
+  // which stays in the account as collateral; 0 otherwise.
+  uint32 retained_asset_id = 7;
+  // For an INCOMPLETE sale: how much of retained_asset_id stays, in units
+  // of that asset × 10^18; 0 otherwise.
+  polyester.type.v1.U128 retained_e18 = 8;
+  // The legs, in route order: one on a direct market, two through an
+  // intermediate asset.
+  repeated SaleLeg legs = 9;
+}
+
+// CollateralPull is a withdrawal, for the liquidation, of collateral the
+// account had supplied to a lending pool.
+message CollateralPull {
+  // Asset of the pool.
+  uint32 asset_id = 1;
+  // Kind of the pool.
+  PoolKind pool_kind = 2;
+  // Amount asked for, in units of the asset × 10^18.
+  polyester.type.v1.U128 requested_e18 = 3;
+  // Amount the pool paid, in units of the asset × 10^18.
+  polyester.type.v1.U128 received_e18 = 4;
+}
+
+// WithdrawalCancel is the cancel of the account's queued withdrawal from a
+// pool, so that its claim could be sold.
+message WithdrawalCancel {
+  // Asset of the pool.
+  uint32 asset_id = 1;
+  // Kind of the pool.
+  PoolKind pool_kind = 2;
+}
+
+// ClaimSale is the sale of a claim on a lending pool, held as collateral,
+// to a backstop of the debt's pool.
+message ClaimSale {
+  // Asset of the pool the claim is on.
+  uint32 claim_asset_id = 1;
+  // Kind of the pool the claim is on.
+  PoolKind claim_pool_kind = 2;
+  // Value of the claim sold, in units of claim_asset_id × 10^18.
+  polyester.type.v1.U128 claim_amount_e18 = 3;
+  // Debt asset the price is in.
+  uint32 debt_asset_id = 4;
+  // What the backstop paid, in units of debt_asset_id × 10^18; 0 when the
+  // claim moved in kind.
+  polyester.type.v1.U128 price_e18 = 5;
+  // Whose backstop bought it.
+  FundOwner buyer = 6;
+  // True when the backstop could pay nothing and the claim moved to the
+  // emergency fund in kind; the debt it would have repaid stays.
+  bool in_kind = 7;
+  // The holding the claim became.
+  optional fixed64 lot_id = 8 [(polyester.api.id_kind) = ID_KIND_FUND_LOT];
+}
+
+// TakeoverItem is one asset or claim a backstop took over.
+message TakeoverItem {
+  // What was taken over.
+  LotContent content = 1;
+  // True when the backstop could not pay for it and it moved to the
+  // emergency fund in kind.
+  bool in_kind = 2;
+  // The holding it became.
+  optional fixed64 lot_id = 3 [(polyester.api.id_kind) = ID_KIND_FUND_LOT];
+}
+
+// Takeover is the backstop taking over a liquidation's remaining collateral,
+// when the liquidation made no material progress for too long or was too
+// large for the order book. The backstop buys what it can pay for at the
+// index price less the penalty cap; what it cannot pay for moves to the
+// emergency fund in kind, and the debt left is bad debt.
+message Takeover {
+  // Whose backstop took it over.
+  FundOwner buyer = 1;
+  // Debt asset the price is in.
+  uint32 debt_asset_id = 2;
+  // What the backstop paid, in units of debt_asset_id × 10^18.
+  polyester.type.v1.U128 paid_e18 = 3;
+  // What it took over, ordered by asset_id.
+  repeated TakeoverItem items = 4;
+}
+
+// Repay is a repayment of the account's debt.
+message Repay {
+  // Asset of the debt, and of its pool.
+  uint32 asset_id = 1;
+  // Kind of the pool.
+  PoolKind pool_kind = 2;
+  // Amount repaid, in units of the asset × 10^18.
+  polyester.type.v1.U128 amount_e18 = 3;
+}
+
+// LiquidationStep is one instruction of a liquidation and its outcome, in
+// the order the instructions were taken. Exactly the detail its kind names
+// is set.
+message LiquidationStep {
+  // Number of the step in the liquidation, from 1.
+  uint32 step_number = 1;
+  // What the step did.
+  LiquidationStepKind kind = 2;
+  // How it ended. For a SALE, the sale's outcome; each leg has its own.
+  LiquidationStepOutcome outcome = 3;
+  // When it ended.
+  google.protobuf.Timestamp ended_at = 4;
+  // For CANCEL_ORDERS: number of the account's open orders cancelled; 0
+  // for every other kind.
+  uint32 orders_cancelled_count = 5;
+  // For SALE: the sale, its floor, its proceeds and its legs.
+  LiquidationSale sale = 6;
+  // For COLLATERAL_PULL: the withdrawal from the pool.
+  CollateralPull pull = 7;
+  // For WITHDRAWAL_CANCEL: the queued withdrawal cancelled.
+  WithdrawalCancel withdrawal_cancel = 8;
+  // For CLAIM_SALE: the claim sold.
+  ClaimSale claim_sale = 9;
+  // For TAKEOVER: what the backstop took over.
+  Takeover takeover = 10;
+  // For REPAY: the debt repaid.
+  Repay repay = 11;
+}
+
+// LiquidationPenalty is the penalty a liquidation charged.
+message LiquidationPenalty {
+  // Asset the penalty is in: the debt asset.
+  uint32 asset_id = 1;
+  // The whole penalty, in units of the asset × 10^18: liquidator_part_e18
+  // plus fund_part_e18.
+  polyester.type.v1.U128 total_e18 = 2;
+  // The liquidator's part, in units of the asset × 10^18. It is a price
+  // concession to the liquidator: collateral is sold below its index value
+  // by up to this much. It is not a transfer, and the emergency fund pays
+  // nothing of it.
+  polyester.type.v1.U128 liquidator_part_e18 = 3;
+  // The emergency fund's part, in units of the asset × 10^18, paid from the
+  // account into the pool's emergency fund.
+  polyester.type.v1.U128 fund_part_e18 = 4;
+}
+
+// BadDebtShare is the part of a bad debt one bearer took when the
+// liquidation ended.
+message BadDebtShare {
+  // Who took it.
+  LossBearer bearer = 1;
+  // Amount taken, in units of the debt asset × 10^18.
+  polyester.type.v1.U128 amount_e18 = 2;
+}
+
+// BadDebt is debt a liquidation's collateral did not repay.
+message BadDebt {
+  // Asset of the debt, and of its pool.
+  uint32 asset_id = 1;
+  // Amount not repaid, in units of the asset × 10^18.
+  polyester.type.v1.U128 amount_e18 = 2;
+  // Who had taken which part of it when the liquidation ended. A part still
+  // unpaid then is followed through loss_id.
+  repeated BadDebtShare absorbed = 3;
+  // The pool's loss the bad debt joined, when it joined one: set only when
+  // the pool was covering, or started covering, a loss with it. Absent when
+  // the pool's own spread absorbed the whole bad debt at once, since then no
+  // loss was covered; absorbed then says so.
+  optional fixed64 loss_id = 4 [(polyester.api.id_kind) = ID_KIND_LENDING_LOSS];
+}
+
+// LiquidationReceipt is the public record of one liquidation. It names no
+// account and no order: the account's owner sees the same liquidation, with
+// its orders, in their own account and can share its receipt_id.
+message LiquidationReceipt {
+  // Public identifier of the receipt.
+  fixed64 receipt_id = 1 [(polyester.api.id_kind) = ID_KIND_LIQUIDATION_RECEIPT];
+  // When the liquidation started.
+  google.protobuf.Timestamp started_at = 2;
+  // When it ended.
+  google.protobuf.Timestamp ended_at = 3;
+  // Why it ended.
+  LiquidationEndReason end_reason = 4;
+  // The account's state when it started.
+  LiquidationTrigger trigger = 5;
+  // The steps, in the order they were taken.
+  repeated LiquidationStep steps = 6;
+  // The penalty charged; unset when none was.
+  LiquidationPenalty penalty = 7;
+  // The account's equity when the liquidation ended, in USD × 10^18.
+  polyester.type.v1.U128 remaining_equity_usd_e18 = 8;
+  // The account's health factor when the liquidation ended, as a decimal
+  // string.
+  string health_factor_after = 9;
+  // Debt the collateral did not repay, one entry per debt asset; empty when
+  // all was repaid.
+  repeated BadDebt bad_debt = 10;
+}
+
+// ListLiquidationReceiptsRequest lists liquidation receipts.
+message ListLiquidationReceiptsRequest {
+  option (buf.validate.message).cel = {
+    id: "list_liquidation_receipts_request.window"
+    message: "end_time must be after start_time"
+    expression: "!has(this.start_time) || !has(this.end_time) || this.end_time > this.start_time"
+  };
+
+  // Only liquidations in which this asset was collateral or debt, an asset
+  // ID below 2^29; 0 for every asset.
+  uint32 asset_id = 1 [(buf.validate.field).uint32.lt = 536870912];
+  // Only liquidations that ended at or after this time; unset for no lower
+  // bound.
+  // Between 1970-01-01T00:00:00Z inclusive and year 10000 exclusive. A
+  // binary timestamp whose nanos are outside 0 to 999,999,999 is refused
+  // INVALID_ARGUMENT by the service before the read.
+  google.protobuf.Timestamp start_time = 2 [(buf.validate.field).timestamp = {
+    gte: {seconds: 0}
+    lte: {
+      seconds: 253402300799
+      nanos: 999999999
+    }
+  }];
+  // Only liquidations that ended before this time, exclusive; after
+  // start_time when both are set; unset for no upper bound.
+  // Between 1970-01-01T00:00:00Z inclusive and year 10000 exclusive. A
+  // binary timestamp whose nanos are outside 0 to 999,999,999 is refused
+  // INVALID_ARGUMENT by the service before the read.
+  google.protobuf.Timestamp end_time = 3 [(buf.validate.field).timestamp = {
+    gte: {seconds: 0}
+    lte: {
+      seconds: 253402300799
+      nanos: 999999999
+    }
+  }];
+  // Maximum number of receipts to return; 0 means 100, at most 500.
+  uint32 limit = 4 [(buf.validate.field).uint32.lte = 500];
+  // Opaque keyset cursor from a previous next_page_token, exclusive. It is
+  // bound to the asset filter, the time bounds and the newest-first order
+  // by ended_at, with ties broken by receipt_id, and not to limit, which may
+  // change between pages. Reuse it with the same asset filter and time
+  // bounds. Empty for the first page.
+  // A page_token that is not unpadded base64url of a possible length (a
+  // length of 1, 5, 9... cannot encode anything) or is longer than 256
+  // characters is malformed: INVALID_ARGUMENT, before the read. A well-formed
+  // one that is not a token of this request answers PAGE_TOKEN_INVALID.
+  string page_token = 5 [(buf.validate.field).string = {
+    max_len: 256
+    pattern: "^([A-Za-z0-9_-]{4})*([A-Za-z0-9_-]{2,3})?$"
+  }];
+}
+
+// ListLiquidationReceiptsResponse is one page of liquidation receipts.
+message ListLiquidationReceiptsResponse {
+  // The receipts, newest first by ended_at.
+  repeated LiquidationReceipt receipts = 1;
+  // Cursor for the next page. Empty when no more results exist.
+  string next_page_token = 2;
+}
+
+// GetLiquidationReceiptRequest names one liquidation receipt.
+message GetLiquidationReceiptRequest {
+  // Public identifier, above 0. On ConnectRPC the service checks its kind:
+  // an ID of another kind answers RECEIPT_NOT_FOUND, as an unknown one does. On
+  // REST the path carries it with its liq_ prefix, and another kind's
+  // prefix is refused INVALID_ARGUMENT before the read.
+  fixed64 receipt_id = 1 [
+    (polyester.api.id_kind) = ID_KIND_LIQUIDATION_RECEIPT,
+    (buf.validate.field).fixed64.gt = 0
+  ];
+}
+
+// GetLiquidationReceiptResponse is one liquidation receipt.
+message GetLiquidationReceiptResponse {
+  // The receipt.
+  LiquidationReceipt receipt = 1;
+}
+
+// LendingExplorerService serves the public, read-only view of the lending
+// pools' emergency funds, their losses and holdings, and every liquidation's
+// receipt. Nothing it returns names an account or an order. Its methods need
+// no authentication and are rate-limited per client address.
+service LendingExplorerService {
+  option (polyester.api.docs_group) = "trading";
+
+  // Get every regular pool's emergency fund, with the treasury's backstop
+  // beside it, and their total USD value for display.
+  rpc GetEmergencyFund(GetEmergencyFundRequest) returns (GetEmergencyFundResponse) {
+    option (polyester.api.public) = true;
+    option (gnostic.openapi.v3.operation) = {
+      summary: "Get the emergency funds"
+      description: "Get every regular pool's emergency fund, with the treasury's backstop beside it, and their total USD value for display."
+      tags: "Lending Explorer"
+    };
+  }
+
+  // List the committed movements into and out of one pool's emergency fund
+  // and the treasury's backstop of it, newest first.
+  //
+  // Errors: POOL_NOT_FOUND when no pool exists for the asset and kind;
+  // PAGE_TOKEN_INVALID for a well-formed page_token that is not a token of
+  // this request or is no longer valid; INVALID_ARGUMENT for a malformed
+  // page_token, a missing pool kind, an unknown filter value, or an end_time
+  // not after start_time.
+  rpc ListEmergencyFundEntries(ListEmergencyFundEntriesRequest) returns (ListEmergencyFundEntriesResponse) {
+    option (polyester.api.public) = true;
+    option (gnostic.openapi.v3.operation) = {
+      summary: "List emergency fund entries"
+      description: "List the committed movements into and out of one pool's emergency fund and the treasury's backstop of it, newest first."
+      tags: "Lending Explorer"
+    };
+  }
+
+  // List one pool's losses, newest first, each with its declarations, the
+  // payments toward it and the cut that ended it, if any.
+  //
+  // Errors: POOL_NOT_FOUND when no pool exists for the asset and kind;
+  // PAGE_TOKEN_INVALID for a well-formed page_token that is not a token of
+  // this request or is no longer valid; INVALID_ARGUMENT for a malformed
+  // page_token or a missing pool kind.
+  rpc ListPoolLosses(ListPoolLossesRequest) returns (ListPoolLossesResponse) {
+    option (polyester.api.public) = true;
+    option (gnostic.openapi.v3.operation) = {
+      summary: "List pool losses"
+      description: "List one pool's losses, newest first, each with its declarations, the payments toward it and the cut that ended it, if any."
+      tags: "Lending Explorer"
+    };
+  }
+
+  // Get one pool loss by its public ID.
+  //
+  // Errors: LOSS_NOT_FOUND when no loss has this loss ID, which on
+  // ConnectRPC includes an ID of another kind; INVALID_ARGUMENT for an ID of
+  // 0, or on REST for text that is not an lls_ ID (malformed, or another
+  // kind's prefix).
+  rpc GetPoolLoss(GetPoolLossRequest) returns (GetPoolLossResponse) {
+    option (polyester.api.public) = true;
+    option (gnostic.openapi.v3.operation) = {
+      summary: "Get a pool loss"
+      description: "Get one pool loss by its public ID, with its declarations, the payments toward it and the cut that ended it, if any."
+      tags: "Lending Explorer"
+    };
+  }
+
+  // List what the emergency funds and the treasury hold in kind, one
+  // holding at a time, newest first.
+  //
+  // Errors: PAGE_TOKEN_INVALID for a well-formed page_token that is not a
+  // token of this request or is no longer valid; INVALID_ARGUMENT for a
+  // malformed page_token or an unknown filter value.
+  rpc ListFundHoldings(ListFundHoldingsRequest) returns (ListFundHoldingsResponse) {
+    option (polyester.api.public) = true;
+    option (gnostic.openapi.v3.operation) = {
+      summary: "List fund holdings"
+      description: "List what the emergency funds and the treasury hold in kind, one holding at a time, newest first."
+      tags: "Lending Explorer"
+    };
+  }
+
+  // Get one fund holding by its public ID.
+  //
+  // Errors: LOT_NOT_FOUND when no holding has this lot ID, which on
+  // ConnectRPC includes an ID of another kind; INVALID_ARGUMENT for an ID of
+  // 0, or on REST for text that is not a lot_ ID (malformed, or another
+  // kind's prefix).
+  rpc GetFundLot(GetFundLotRequest) returns (GetFundLotResponse) {
+    option (polyester.api.public) = true;
+    option (gnostic.openapi.v3.operation) = {
+      summary: "Get a fund holding"
+      description: "Get one holding of the emergency funds or the treasury by its public ID."
+      tags: "Lending Explorer"
+    };
+  }
+
+  // List liquidation receipts, newest first, without naming any account.
+  //
+  // Errors: PAGE_TOKEN_INVALID for a well-formed page_token that is not a
+  // token of this request or is no longer valid; INVALID_ARGUMENT for a
+  // malformed page_token or an end_time not after start_time.
+  rpc ListLiquidationReceipts(ListLiquidationReceiptsRequest) returns (ListLiquidationReceiptsResponse) {
+    option (polyester.api.public) = true;
+    option (gnostic.openapi.v3.operation) = {
+      summary: "List liquidation receipts"
+      description: "List liquidation receipts, newest first, without naming any account."
+      tags: "Lending Explorer"
+    };
+  }
+
+  // Get one liquidation receipt by its public ID.
+  //
+  // Errors: RECEIPT_NOT_FOUND when no liquidation has this receipt ID,
+  // which on ConnectRPC includes an ID of another kind; INVALID_ARGUMENT for
+  // an ID of 0, or on REST for text that is not a liq_ ID (malformed, or
+  // another kind's prefix).
+  rpc GetLiquidationReceipt(GetLiquidationReceiptRequest) returns (GetLiquidationReceiptResponse) {
+    option (polyester.api.public) = true;
+    option (gnostic.openapi.v3.operation) = {
+      summary: "Get a liquidation receipt"
+      description: "Get one liquidation receipt by its public ID."
+      tags: "Lending Explorer"
+    };
+  }
+}

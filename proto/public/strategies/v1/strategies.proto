@@ -6,6 +6,7 @@ import "buf/validate/validate.proto";
 import "gnostic/openapi/v3/annotations.proto";
 import "google/protobuf/struct.proto";
 import "google/protobuf/timestamp.proto";
+import "orders/v1/orders.proto";
 import "polyester/api/options.proto";
 
 option go_package = "github.com/Fabric-Labs/polyester-sdk-go/gen/strategies/v1;strategiesv1";
@@ -197,9 +198,20 @@ enum ErrorCode {
   // funds again once it is.
   FUNDING_CHANGE_IN_PROGRESS = 48;
   // The bot can't take added funds: it was deployed before funds could be
-  // added to a running bot, or it can no longer take them. Stop it, return
-  // its funds and deploy it again.
+  // added to a running bot, or it can no longer take them. A bot is deployed
+  // once, so stop it, return its funds and deploy a new bot from the same
+  // strategy with the funding you want.
   BOT_FUNDING_CLOSED = 49;
+  // The bot is paused, but not in the pause the request names in
+  // expected_pause_id: since the caller read it, the bot paused again, for
+  // the same reason or another, or funds were added to it. Nothing was
+  // resumed. Read the bot again, check why
+  // it is paused now, and resume it with its current pause_id.
+  BOT_PAUSE_ID_MISMATCH = 50;
+  // The backtest window, once clipped to the market data the bot's markets
+  // and timeframes have, is longer than 3,660 days (ten years). field_path
+  // names start_time: give a later one.
+  WINDOW_TOO_LONG = 51;
 }
 
 // BotCapDetail explains BOT_CAP_REACHED.
@@ -331,13 +343,16 @@ enum NotBacktestableReason {
 
 // Money is an exact amount of one asset.
 message Money {
-  // Asset symbol, for example USDT.
+  // Asset symbol, for example USDT: 1 to 32 printable ASCII characters,
+  // without spaces.
   string asset = 1 [(buf.validate.field).string = {
-    min_len: 1
     max_len: 32
+    pattern: "^[!-~]+$"
   }];
-  // Exact, non-negative decimal amount in whole asset units, for example "50"
-  // or "0.0125". Never a binary floating-point value.
+  // Exact, non-negative decimal amount in whole asset units, for example
+  // "50" or "0.0125": at most 30 digits before the point and 18 after it.
+  // Never a binary floating-point value. Each request field that takes an
+  // amount states its own bounds.
   string amount = 2 [(buf.validate.field).string.pattern = "^[0-9]{1,30}(\\.[0-9]{1,18})?$"];
 }
 
@@ -426,8 +441,9 @@ message GetStrategyReferenceRequest {
   string runtime_version = 1 [(buf.validate.field).string.max_len = 64];
 }
 
-// GetStrategyReferenceResponse is the bot format of one runtime version, and
-// the skill pack for writing bots. Every field is always set.
+// GetStrategyReferenceResponse is the bot format of one runtime version, the
+// skill pack for writing bots and the markets open to bots. Every field is
+// always set, except bot_markets when no market is open to bots.
 message GetStrategyReferenceResponse {
   // The runtime version described, for example 2026-11.
   string runtime_version = 1;
@@ -455,6 +471,11 @@ message GetStrategyReferenceResponse {
   // unsigned 64-bit big-endian integer. It changes exactly when a document's
   // name, content or position does.
   string skill_pack_version = 8;
+  // The markets open to bots on this deployment, as exchange symbols such as
+  // BTC-USDT, sorted, each once. It is the set ProposeDeploy checks: a bot
+  // that trades any other market is refused with MARKET_NOT_ALLOWED, which
+  // lists the markets it refused. Empty when no market is open to bots.
+  repeated string bot_markets = 9;
 }
 
 // SkillDocument is one document of the skill pack.
@@ -605,10 +626,8 @@ message VersionValidation {
 // RunScenariosRequest runs a version's behaviour examples.
 message RunScenariosRequest {
   // Version to run.
-  string version_id = 1 [(buf.validate.field).string = {
-    min_len: 1
-    max_len: 128
-  }];
+  // A version ID: "sha256:" and 64 lowercase hex digits.
+  string version_id = 1 [(buf.validate.field).string.pattern = "^sha256:[0-9a-f]{64}$"];
 }
 
 // ScenarioResult is the outcome of one behaviour example.
@@ -806,7 +825,9 @@ message BacktestReport {
   // The first trades of the whole window, oldest first: at most 20.
   // ListBacktestTrades lists all of them.
   repeated BacktestTrade trades = 9;
-  // Spans without market data, oldest first.
+  // Spans without market data, oldest first: at most the first 1,024, the
+  // rest counted in data_gaps_left_out. The warning about missing data
+  // counts every missing candle.
   repeated DataGap data_gaps = 10;
   // What to keep in mind when reading the result.
   repeated string warnings = 11;
@@ -817,9 +838,14 @@ message BacktestReport {
   // The result under each cost scenario, low, base and high: the range to
   // read, never one exact number.
   repeated BacktestScenario scenarios = 15;
-  // The equity curve over the whole window, with buy-and-hold's, at most
-  // 1,000 points, oldest first. It is sampled, but always holds the peaks and
-  // troughs of every largest fall reported.
+  // The base cost scenario's equity curve over the whole window, with
+  // buy-and-hold's, at most 1,000 points, oldest first. Every close when
+  // they fit; otherwise each of 496 equal spans of the window gives its
+  // lowest and highest close. It always holds the peak and trough of the
+  // base scenario's largest falls reported (metrics, held_back_metrics and
+  // window_max_drawdown_percent), not those of the other scenarios, and at
+  // held_back_start the equity before that instant's trades, then after
+  // them, where they changed it.
   repeated EquityPoint equity = 16;
   // Where held_back_period starts on the curve. Unset without one.
   google.protobuf.Timestamp held_back_start = 17;
@@ -832,6 +858,9 @@ message BacktestReport {
   // True when the caller's earlier backtests already showed part of
   // held_back_period, so it is no longer excluded from tuning.
   bool held_back_seen = 21;
+  // The spans without market data past the first 1,024, left out of
+  // data_gaps. 0 when data_gaps lists every one.
+  uint32 data_gaps_left_out = 22;
 }
 
 // Backtest is one backtest of a version.
@@ -921,11 +950,15 @@ message Backtest {
 // - every decimal in its canonical form, without leading zeros or trailing
 //   fractional zeros, so "50", "50.0" and "050" are the same amount.
 message StartBacktestRequest {
+  option (buf.validate.message).cel = {
+    id: "start_backtest.window_order"
+    message: "start_time must be in an earlier second than end_time"
+    expression: "!has(this.start_time) || !has(this.end_time) || int(this.start_time) < int(this.end_time)"
+  };
+
   // Version to backtest.
-  string version_id = 1 [(buf.validate.field).string = {
-    min_len: 1
-    max_len: 128
-  }];
+  // A version ID: "sha256:" and 64 lowercase hex digits.
+  string version_id = 1 [(buf.validate.field).string.pattern = "^sha256:[0-9a-f]{64}$"];
   // Start of the window, inclusive, floored to a whole second. Unset means
   // the most recent 365 days of data: 365 days before the window's end, or
   // the start of the longest window with data for the bot's markets and
@@ -945,25 +978,55 @@ message StartBacktestRequest {
   // the candles the backtest reads within its 2,000,000, each candle series
   // keeping 10,000 for its warm-up: a bot called more often than hourly, by
   // its schedule or on minute candles, fills on minute candles, so on eight
-  // markets a 30-minute schedule gets 166 days.
-  google.protobuf.Timestamp start_time = 2;
+  // markets a 30-minute schedule gets 166 days. A start earlier than the
+  // data is clipped to it; a window still longer than 3,660 days after that
+  // is WINDOW_TOO_LONG. When set, it is before now and, floored to the
+  // second, before end_time floored to the second.
+  google.protobuf.Timestamp start_time = 2 [(buf.validate.field).timestamp.lt_now = true];
   // End of the window, exclusive, floored to a whole second. Unset means the
-  // end of that longest window.
-  google.protobuf.Timestamp end_time = 3;
+  // end of that longest window. When set, it is at least
+  // 1970-01-01T00:00:01Z: floored to the second, an earlier end is the epoch
+  // or before it, where there is no data. An end later than the data is
+  // clipped to it.
+  google.protobuf.Timestamp end_time = 3 [(buf.validate.field).timestamp.gte = {seconds: 1}];
   // Values for the version's settings form, at most 64, each setting once.
   // Settings left out take their default value.
-  repeated SettingValue settings = 4 [(buf.validate.field).repeated.max_items = 64];
+  repeated SettingInput settings = 4 [
+    (buf.validate.field).repeated.max_items = 64,
+    (buf.validate.field).cel = {
+      id: "settings.unique_names"
+      message: "each setting may be given once"
+      expression: "this.map(s, s.name).unique()"
+    }
+  ];
   // Starting balances of the simulated account, one per asset of the bot's
-  // markets, each amount more than 0: a zero or negative amount is
-  // FUNDING_INVALID. When the settings spend (SettingField.spend), the quote
-  // asset's balance must be at least the funding a deploy of them requires
+  // markets, each asset once and each amount more than 0. When the
+  // settings spend (SettingField.spend), the quote asset's balance must be
+  // at least the funding a deploy of them requires
   // (ExplainStrategyResponse.required_funding), or it is
   // FUNDING_BELOW_SPEND; balances without the quote asset hold none of it.
   // Empty, whether left out or sent as an empty list, means 1,000 of the
   // bot's quote asset, for example 1000 USDT, or that required funding when
   // it is more. Part of the backtest's identity: the same run with other
-  // balances is another backtest.
-  repeated Money initial_balances = 5 [(buf.validate.field).repeated.max_items = 16];
+  // balances is another backtest. An amount with more decimals than its
+  // asset is held to is FUNDING_INVALID.
+  repeated Money initial_balances = 5 [
+    (buf.validate.field).repeated = {
+      max_items: 16
+      items: {
+        cel: [{
+        id: "money.amount_positive"
+        message: "amount must be more than 0"
+        expression: "!this.amount.matches('^[0-9]{1,30}([.][0-9]{1,18})?$') || !this.amount.matches('^[0.]*$')"
+      }]
+      }
+    },
+    (buf.validate.field).cel = {
+      id: "money.unique_assets"
+      message: "each asset may be given once"
+      expression: "this.map(m, m.asset).unique()"
+    }
+  ];
   // Client-chosen key, unique per caller, that makes the call idempotent: the
   // same key and request return the backtest the first call started; another
   // request with the same key is IDEMPOTENCY_CONFLICT.
@@ -1056,14 +1119,19 @@ message BacktestSummary {
 // given settings.
 message ExplainStrategyRequest {
   // Version to explain.
-  string version_id = 1 [(buf.validate.field).string = {
-    min_len: 1
-    max_len: 128
-  }];
+  // A version ID: "sha256:" and 64 lowercase hex digits.
+  string version_id = 1 [(buf.validate.field).string.pattern = "^sha256:[0-9a-f]{64}$"];
   // Values for the version's settings form, at most 64, each setting once,
   // checked as ProposeDeploy checks them. Settings left out take their
   // default value, so an empty list explains the default settings.
-  repeated SettingValue settings = 2 [(buf.validate.field).repeated.max_items = 64];
+  repeated SettingInput settings = 2 [
+    (buf.validate.field).repeated.max_items = 64,
+    (buf.validate.field).cel = {
+      id: "settings.unique_names"
+      message: "each setting may be given once"
+      expression: "this.map(s, s.name).unique()"
+    }
+  ];
 }
 
 // ExplainStrategyResponse is what a user reviews before deploying a version.
@@ -1111,24 +1179,36 @@ message ExplainStrategyResponse {
   Money required_funding = 10;
 }
 
-// SettingValue is one setting and its value.
+// SettingValue is one setting and its value, as a response states it.
 message SettingValue {
+  // Setting name, from the settings form.
+  string name = 1;
+  // Its value, as a string: an amount or number as an exact decimal.
+  string value = 2;
+  // What the setting controls, from the settings form. Set by GetBot.
+  string description = 3;
+  // Kind of value, from the settings form, for example quote for an amount
+  // of the quote asset. Set by GetBot.
+  string kind = 4;
+  // Asset of an amount setting, from the settings form. Empty for other
+  // kinds. Set by GetBot.
+  string asset = 5;
+}
+
+// SettingInput is one setting's value in a request.
+message SettingInput {
   // Setting name, from the settings form.
   string name = 1 [(buf.validate.field).string = {
     min_len: 1
     max_len: 64
   }];
-  // Its value, as a string: an amount or number as an exact decimal.
-  string value = 2 [(buf.validate.field).string.max_len = 256];
-  // What the setting controls, from the settings form. Set by GetBot;
-  // leave it empty in requests.
-  string description = 3;
-  // Kind of value, from the settings form, for example quote for an amount
-  // of the quote asset. Set by GetBot; leave it empty in requests.
-  string kind = 4;
-  // Asset of an amount setting, from the settings form. Empty for other
-  // kinds. Set by GetBot; leave it empty in requests.
-  string asset = 5;
+  // Its value, as a string: an amount or number as an exact, unsigned
+  // decimal, for example "50" or "0.25", at most 256 characters. No sign,
+  // exponent or thousands separator.
+  string value = 2 [(buf.validate.field).string = {
+    max_len: 256
+    pattern: "^[0-9]+(\\.[0-9]+)?$"
+  }];
 }
 
 // DeployProposalSummary is what a deploy proposal binds, for showing beside
@@ -1170,9 +1250,13 @@ message ProposeDeployRequest {
   // Public ID of the caller's strategy to deploy.
   fixed64 strategy_id = 7 [(polyester.api.id_kind) = ID_KIND_STRATEGY, (buf.validate.field).fixed64.gt = 0];
   // The strategy's revision to deploy, as SaveDraftVersion and GetStrategy
-  // return it: its version is the one proposed. A revision the strategy
-  // doesn't have, zero included, is REVISION_NOT_FOUND.
-  uint64 revision = 8;
+  // return it: its version is the one proposed. From 1 to
+  // 9223372036854775807; a revision the strategy doesn't have is
+  // REVISION_NOT_FOUND.
+  uint64 revision = 8 [(buf.validate.field).uint64 = {
+    gt: 0
+    lte: 9223372036854775807
+  }];
   // Name of the new bot.
   string bot_name = 2 [(buf.validate.field).string = {
     min_len: 1
@@ -1180,13 +1264,42 @@ message ProposeDeployRequest {
   }];
   // Values for the version's settings form, at most 64, each setting once.
   // Settings left out take their default value.
-  repeated SettingValue settings = 3 [(buf.validate.field).repeated.max_items = 64];
+  repeated SettingInput settings = 3 [
+    (buf.validate.field).repeated.max_items = 64,
+    (buf.validate.field).cel = {
+      id: "settings.unique_names"
+      message: "each setting may be given once"
+      expression: "this.map(s, s.name).unique()"
+    }
+  ];
   // Assets and amounts to move from the funding account into the bot's new
-  // subaccount when the user deploys it: one to 16 assets, each once.
-  repeated Money funding = 4 [(buf.validate.field).repeated = {
-    min_items: 1
-    max_items: 16
-  }];
+  // subaccount when the user deploys it: one to 16 assets, each once, each
+  // amount more than 0 and at most 340282366920938463463.374607431768211455.
+  repeated Money funding = 4 [
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 16
+      items: {
+        cel: [
+          {
+        id: "money.amount_positive"
+        message: "amount must be more than 0"
+        expression: "!this.amount.matches('^[0-9]{1,30}([.][0-9]{1,18})?$') || !this.amount.matches('^[0.]*$')"
+      },
+          {
+        id: "funding.amount_max"
+        message: "amount must be at most 340282366920938463463.374607431768211455, what 18-decimal units hold in 128 bits"
+        expression: "!this.amount.matches('^[0-9]{1,30}([.][0-9]{1,18})?$') || this.amount.matches('^0*(?:(?:[0-9]{0,20}|[0-2][0-9]{20}|3[0-3][0-9]{19}|340[0-1][0-9]{17}|3402[0-7][0-9]{16}|34028[0-1][0-9]{15}|340282[0-2][0-9]{14}|3402823[0-5][0-9]{13}|34028236[0-5][0-9]{12}|340282366[0-8][0-9]{11}|3402823669[0-1][0-9]{10}|340282366920[0-8][0-9]{8}|3402823669209[0-2][0-9]{7}|34028236692093[0-7][0-9]{6}|340282366920938[0-3][0-9]{5}|3402823669209384[0-5][0-9]{4}|34028236692093846[0-2][0-9]{3}|340282366920938463[0-3][0-9]{2}|3402823669209384634[0-5][0-9]{1}|34028236692093846346[0-2])(?:[.][0-9]{1,18})?|340282366920938463463(?:[.](?:[0-2][0-9]{0,17}|3[0-6][0-9]{0,16}|37[0-3][0-9]{0,15}|374[0-5][0-9]{0,14}|37460[0-6][0-9]{0,12}|374607[0-3][0-9]{0,11}|3746074[0-2][0-9]{0,10}|37460743[0-0][0-9]{0,9}|374607431[0-6][0-9]{0,8}|3746074317[0-5][0-9]{0,7}|37460743176[0-7][0-9]{0,6}|374607431768[0-1][0-9]{0,5}|3746074317682[0-0][0-9]{0,4}|37460743176821[0-0][0-9]{0,3}|374607431768211[0-3][0-9]{0,2}|3746074317682114[0-4][0-9]{0,1}|37460743176821145[0-4]|3|37|374|3746|37460|374607|3746074|37460743|374607431|3746074317|37460743176|374607431768|3746074317682|37460743176821|374607431768211|3746074317682114|37460743176821145|374607431768211455))?)$')"
+      }
+        ]
+      }
+    },
+    (buf.validate.field).cel = {
+      id: "money.unique_assets"
+      message: "each asset may be given once"
+      expression: "this.map(m, m.asset).unique()"
+    }
+  ];
   // Client-chosen key, unique per caller, that makes the call idempotent: the
   // same key and request return the proposal the first call recorded; another
   // request with the same key is IDEMPOTENCY_CONFLICT.
@@ -1196,7 +1309,12 @@ message ProposeDeployRequest {
   // including a disabled one, is FUNDING_SUBACCOUNT_NOT_FOUND. A subaccount
   // that is or was a strategy bot's is FUNDING_SOURCE_IS_BOT, even with no
   // funding.
-  fixed64 funding_subaccount_id = 6 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
+  // Validation: none at the boundary; zero is the main account and any other
+  // ID is checked against the caller's subaccounts.
+  fixed64 funding_subaccount_id = 6 [
+    (polyester.api.id_kind) = ID_KIND_ACCOUNT,
+    (buf.validate.field).ignore = IGNORE_ALWAYS
+  ];
 }
 
 // ProposeDeployResponse is the recorded proposal and where the user deploys
@@ -1330,6 +1448,7 @@ message DeployBotRequest {
   // only when the deploy creates a subaccount: without it, such a deploy
   // answers SUBACCOUNT_AUTHORIZATION_REQUIRED. A deploy that reuses one of
   // the caller's closed bot subaccounts ignores it.
+  // Validation: optional; when set, each of its fields is checked.
   SubaccountAuthorization subaccount_authorization = 2;
 }
 
@@ -1459,7 +1578,7 @@ message Bot {
   // The version it runs.
   string version_id = 6;
   // When the bot last decided: the time of the event behind its newest
-  // decision, over all its deployments. Omitted before its first decision.
+  // decision. Omitted before its first decision.
   // Lags the bot by up to about a minute.
   google.protobuf.Timestamp last_decision_at = 8;
   // When the bot was deployed.
@@ -1474,14 +1593,14 @@ message Bot {
   BotFunding funding = 12;
   // Share of the time since the bot was first deployed during which it was
   // running, as an exact decimal from 0 to 1 rounded to 6 decimal places,
-  // for example "0.9875". Each deployment of the bot runs from the moment its
-  // start completes and the bot first runs, never from a start that failed
+  // for example "0.9875". The bot runs from the moment its start completes
+  // and it first runs, never from a start that failed
   // before it ran, until the stop the user recorded. Time it spent paused
   // after it ran counts as running. A bot whose start failed before it ever
   // ran has run for no time and reads "0". Empty before the bot first starts.
   string uptime_ratio = 13;
-  // When the bot started running: the moment its current deployment's start
-  // completed and it first ran. After a failed start that a later start
+  // When the bot started running: the moment its start completed and it
+  // first ran. After a failed start that a later start
   // fixed, it is that later start, not the failed one. Set only while it is
   // RUNNING.
   google.protobuf.Timestamp running_since = 14;
@@ -1492,8 +1611,7 @@ message Bot {
   PauseReason pause_reason = 15;
   // What the bot did in each of the last 24 hours, oldest first, ending with
   // the current UTC hour, which is still under way. An hour it did nothing
-  // in is there with zero counts. A bot deployed again within the day counts
-  // every one of its runs. Counts lag the bot by up to about a minute.
+  // in is there with zero counts. Counts lag the bot by up to about a minute.
   repeated BotActivityHour activity = 16;
   // Public ID of the strategy the bot was deployed from, as its deploy
   // proposal recorded it. Zero when the run has no linked strategy, for
@@ -1504,6 +1622,164 @@ message Bot {
   // when the run has no linked strategy, for example once the strategy is
   // deleted.
   uint64 revision = 18;
+  // Identifies the pause the bot is in, as this Bot shows it: an opaque
+  // string of 22 characters. ResumeBot takes it as expected_pause_id and
+  // resumes the bot only while it is still in that pause. Two reads of the
+  // same pause carry the same value. It changes when the bot pauses again,
+  // for the same reason or another, and when funds are added to it: read
+  // why the bot is paused again before resuming it. Set only with PAUSED.
+  string pause_id = 19;
+  // Set while the bot's orders keep being refused or not sent: why the
+  // latest was, how many were since the first of them, and since when.
+  // Omitted once an order the bot decided after the first of them is
+  // accepted or fills (an order decided before never clears it, however
+  // late its news), after an environment reset, and while the bot is
+  // deploying, stopping or stopped. It never changes the bot's status. Lags
+  // the bot by up to about a minute, as activity does.
+  BotAttention attention = 20;
+}
+
+// BotAttention says that a bot's orders keep being refused or not sent.
+message BotAttention {
+  // The latest refused or unsent order.
+  BotRefusal latest = 1;
+  // How many of the bot's orders were refused or not sent since the first
+  // of them: at least 1.
+  uint32 refused_orders = 2;
+  // When the first of them was refused or not sent.
+  google.protobuf.Timestamp since = 3;
+}
+
+// BotRefusal is why one of a bot's orders never became an order on the
+// exchange, as the bot was told it.
+message BotRefusal {
+  // What refused it: the code the bot heard in on_order's update.code, or
+  // EXCHANGE_REFUSED and EXCHANGE_REJECTED for the exchange.
+  BotRefusalCode code = 1;
+  // The exchange's error code: set exactly when code is EXCHANGE_REFUSED.
+  // It keeps the exchange's number even when this version doesn't name it;
+  // ERROR_CODE_UNSPECIFIED only when the exchange's code named no number
+  // this version knows.
+  orders.v1.ErrorCode exchange_code = 2;
+  // Why, in words, as the bot was told it: at most 200 bytes of UTF-8,
+  // ending with "…" when shortened.
+  string message = 3;
+  // The order's market, for example BTC-USDT.
+  string market = 4;
+  // The client order ID the bot's order call returned.
+  string client_order_id = 5;
+  // When it was refused or not sent.
+  google.protobuf.Timestamp at = 6;
+}
+
+// BotRefusalCode is what refused one of a bot's orders: one value per code a
+// bot hears in on_order's update.code, under the same name.
+enum BotRefusalCode {
+  // A refusal this version doesn't name yet: message says why.
+  REFUSAL_CODE_UNSPECIFIED = 0;
+  // Not sent: it expired before it could be sent.
+  NOT_SENT_EXPIRED = 1;
+  // Not sent: orders were held back while the service was busy.
+  NOT_SENT_SERVICE_BUSY = 2;
+  // Not sent: the bot was still starting.
+  NOT_SENT_BOT_STARTING = 3;
+  // Not sent: the bot wasn't started.
+  NOT_SENT_BOT_NOT_STARTED = 4;
+  // Not sent: the bot was being recovered.
+  NOT_SENT_BOT_RECOVERING = 5;
+  // Not sent: the bot was handed over to another of the platform's servers
+  // first.
+  NOT_SENT_BOT_HANDED_OVER = 6;
+  // Not sent: the bot's approved limits weren't loaded yet.
+  NOT_SENT_LIMITS_NOT_LOADED = 7;
+  // Not sent: the bot's trading key can't be used. Contact support.
+  NOT_SENT_TRADING_KEY_UNAVAILABLE = 8;
+  // Not sent, for a cause with no code of its own yet.
+  NOT_SENT = 9;
+  // Not placed: the order's answer was lost and the exchange holds no order
+  // for it.
+  NOT_PLACED = 10;
+  // Not placed: the platform restarted, or another server took the bot
+  // over, before it was placed.
+  NOT_PLACED_PLATFORM_RESTARTED = 11;
+  // The bot's open-order limit was reached.
+  MAX_OPEN_ORDERS = 12;
+  // Larger than the bot's largest order.
+  MAX_ORDER_SIZE = 13;
+  // A market order sized in the quote asset where the bot's largest order
+  // is a base quantity: size it in base.
+  BASE_CAP_NEEDS_BASE_SIZE = 14;
+  // No price yet to value the order, such as a pegged order before its
+  // book side has a quote.
+  PRICE_UNKNOWN = 15;
+  // A market the bot wasn't approved for, or a shape the exchange never
+  // takes.
+  INVALID_ORDER = 16;
+  // The order request couldn't be read.
+  UNREADABLE_REQUEST = 17;
+  // Attached exits aren't available yet.
+  EXITS_UNAVAILABLE = 18;
+  // Changing an order isn't available yet.
+  UNAVAILABLE = 19;
+  // A trigger whose child order would rest on the book isn't available
+  // yet.
+  RESTING_CHILD_UNAVAILABLE = 20;
+  // A percent-of-volume order isn't available yet.
+  POV_UNAVAILABLE = 21;
+  // Too many of the bot's orders are open or waiting for their fills to
+  // settle; new orders go out again once they settle.
+  SETTLEMENT_BACKLOG = 22;
+  // The exchange refused settling one of the bot's fills: the bot places
+  // no new orders. Stop it, return its funds and deploy a new bot.
+  SETTLEMENT_REFUSED = 23;
+  // The bot's position is unknown: it places no new orders. Stop it,
+  // return its funds and deploy a new bot.
+  POSITION_UNKNOWN = 24;
+  // Larger than the bot's approved size.
+  BOT_LIMIT_SIZE = 25;
+  // A market the bot wasn't approved for.
+  BOT_LIMIT_MARKET = 26;
+  // An account other than the bot's own.
+  BOT_LIMIT_ACCOUNT = 27;
+  // The bot can't place orders right now: its trading key is missing.
+  // Contact support.
+  BOT_KEY_MISSING = 28;
+  // The bot can't place orders right now: its order couldn't be signed.
+  // Contact support.
+  BOT_SIGNING_FAILED = 29;
+  // A cancel of an order list whose exchange ID isn't known yet.
+  BOT_OCO_NOT_BOUND = 30;
+  // A cancel of a trigger whose exchange ID isn't known yet.
+  BOT_TRIGGER_NOT_BOUND = 31;
+  // The exchange refused it: exchange_code says why, for example
+  // insufficient funds or below the market's minimum.
+  EXCHANGE_REFUSED = 32;
+  // The exchange took the order and then rejected it: message says why.
+  EXCHANGE_REJECTED = 33;
+  // The bot's trading key couldn't be checked right now.
+  AUTH_TEMPORARILY_UNAVAILABLE = 34;
+  // The order's time was too far from the exchange's clock.
+  AUTH_TIMESTAMP_SKEW = 35;
+  // The order lacked a header its trading key needs.
+  AUTH_MISSING_HEADERS = 36;
+  // The bot's trading key has expired. Contact support.
+  AUTH_KEY_EXPIRED = 37;
+  // The bot's trading key is disabled. Contact support.
+  AUTH_KEY_DISABLED = 38;
+  // The order came from an address the bot's trading key doesn't allow.
+  AUTH_IP_NOT_ALLOWED = 39;
+  // The order's receive window was refused.
+  AUTH_RECV_WINDOW_INVALID = 40;
+  // The exchange couldn't record the order against replays right now.
+  AUTH_REPLAY_CAPACITY_EXHAUSTED = 41;
+  // The bot's trading key was refused for another reason.
+  AUTH_REFUSED = 42;
+  // Too many orders reached the exchange at once; new orders go out again
+  // shortly.
+  GATEWAY_RATE_LIMITED = 43;
+  // Not sent: this kind of order, such as an OCO or a native trigger, isn't
+  // enabled yet. Placing it again changes nothing.
+  NOT_SENT_NOT_ENABLED = 44;
 }
 
 // BotActivityHour is what a bot did in one UTC hour, by when each event
@@ -1595,6 +1871,14 @@ message BotDecision {
   // most 256 bytes of UTF-8 and 1 KiB in all. A shortened line ends with
   // "…", and a last line of "…" stands for the lines left out.
   repeated string logs = 4;
+  // The call's sequence number within the bot: unique and increasing for
+  // the bot's whole life, decided or failed; it may skip numbers (an event
+  // that expired without a call takes one). It names this call even when
+  // another has the same decided_at and event (two of the bot's price
+  // triggers crossed by one trade), so a client that reads the bot again and
+  // again keys each call on it. The BotError of a failed call has the same
+  // number.
+  uint64 call_seq = 6;
 }
 
 // BotError is one failed handler call of a bot.
@@ -1608,6 +1892,9 @@ message BotError {
   // broke, or a sentence saying the call ran out of its time or memory or
   // could not finish.
   string message = 3;
+  // The call's sequence number within the bot, as BotDecision.call_seq: it
+  // names this failed call even when another has the same time and event.
+  uint64 call_seq = 4;
 }
 
 // GetBotRequest reads one bot of the caller.
@@ -1641,8 +1928,7 @@ message StopBotRequest {
   // Client-chosen key, unique per caller, that makes the call idempotent: the
   // same key and request return the same stop, of the bot's run the first
   // call stopped, with its status as it stands now (STOPPED once the stop is
-  // reported complete), even after the bot has been deployed again, and
-  // never stop the bot a second time; another request with the same key is
+  // reported complete), and never stop the bot a second time; another request with the same key is
   // IDEMPOTENCY_CONFLICT. Required.
   string idempotency_key = 3 [(buf.validate.field).string.pattern = "^[A-Za-z0-9._:-]{1,128}$"];
 }
@@ -1666,10 +1952,16 @@ message ResumeBotRequest {
   fixed64 bot_id = 1 [(polyester.api.id_kind) = ID_KIND_BOT, (buf.validate.field).fixed64.gt = 0];
   // Client-chosen key, unique per caller, that makes the call idempotent: the
   // same key and request return the same resume, of the bot's run and pause
-  // the first call resumed, with the bot's status as it stands now, and never
-  // resume the bot a second time; another request with the same key, a
+  // the first call resumed, with the bot's status as it stands now, even
+  // after the bot has left that pause, and never resume the bot a second
+  // time; another request with the same key, one naming another pause or a
   // StopBot's included, is IDEMPOTENCY_CONFLICT. Required.
   string idempotency_key = 2 [(buf.validate.field).string.pattern = "^[A-Za-z0-9._:-]{1,128}$"];
+  // The pause the caller read and means to end: the bot's pause_id, as
+  // GetBot, ListBots or the bot's private channel showed it. The bot is
+  // resumed only while it is still in that pause; in any other pause the
+  // call answers BOT_PAUSE_ID_MISMATCH and resumes nothing. Required.
+  string expected_pause_id = 3 [(buf.validate.field).string.pattern = "^[A-Za-z0-9_-]{22}$"];
 }
 
 // ResumeBotResponse is the resumed bot.
@@ -1872,11 +2164,33 @@ message AddBotFundsRequest {
   // Public bot ID. The bot must belong to the caller's main account.
   fixed64 bot_id = 1 [(polyester.api.id_kind) = ID_KIND_BOT, (buf.validate.field).fixed64.gt = 0];
   // What to add: 1 to 16 assets, each once, each one the bot's markets
-  // trade, each amount above zero.
-  repeated Money funding = 2 [(buf.validate.field).repeated = {
-    min_items: 1
-    max_items: 16
-  }];
+  // trade, each amount above zero and at most
+  // 340282366920938463463.374607431768211455.
+  repeated Money funding = 2 [
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 16
+      items: {
+        cel: [
+          {
+        id: "money.amount_positive"
+        message: "amount must be more than 0"
+        expression: "!this.amount.matches('^[0-9]{1,30}([.][0-9]{1,18})?$') || !this.amount.matches('^[0.]*$')"
+      },
+          {
+        id: "funding.amount_max"
+        message: "amount must be at most 340282366920938463463.374607431768211455, what 18-decimal units hold in 128 bits"
+        expression: "!this.amount.matches('^[0-9]{1,30}([.][0-9]{1,18})?$') || this.amount.matches('^0*(?:(?:[0-9]{0,20}|[0-2][0-9]{20}|3[0-3][0-9]{19}|340[0-1][0-9]{17}|3402[0-7][0-9]{16}|34028[0-1][0-9]{15}|340282[0-2][0-9]{14}|3402823[0-5][0-9]{13}|34028236[0-5][0-9]{12}|340282366[0-8][0-9]{11}|3402823669[0-1][0-9]{10}|340282366920[0-8][0-9]{8}|3402823669209[0-2][0-9]{7}|34028236692093[0-7][0-9]{6}|340282366920938[0-3][0-9]{5}|3402823669209384[0-5][0-9]{4}|34028236692093846[0-2][0-9]{3}|340282366920938463[0-3][0-9]{2}|3402823669209384634[0-5][0-9]{1}|34028236692093846346[0-2])(?:[.][0-9]{1,18})?|340282366920938463463(?:[.](?:[0-2][0-9]{0,17}|3[0-6][0-9]{0,16}|37[0-3][0-9]{0,15}|374[0-5][0-9]{0,14}|37460[0-6][0-9]{0,12}|374607[0-3][0-9]{0,11}|3746074[0-2][0-9]{0,10}|37460743[0-0][0-9]{0,9}|374607431[0-6][0-9]{0,8}|3746074317[0-5][0-9]{0,7}|37460743176[0-7][0-9]{0,6}|374607431768[0-1][0-9]{0,5}|3746074317682[0-0][0-9]{0,4}|37460743176821[0-0][0-9]{0,3}|374607431768211[0-3][0-9]{0,2}|3746074317682114[0-4][0-9]{0,1}|37460743176821145[0-4]|3|37|374|3746|37460|374607|3746074|37460743|374607431|3746074317|37460743176|374607431768|3746074317682|37460743176821|374607431768211|3746074317682114|37460743176821145|374607431768211455))?)$')"
+      }
+        ]
+      }
+    },
+    (buf.validate.field).cel = {
+      id: "money.unique_assets"
+      message: "each asset may be given once"
+      expression: "this.map(m, m.asset).unique()"
+    }
+  ];
   // Client-chosen key, unique per caller, that makes the call idempotent: the
   // same key and request answer the same change and never send a second
   // transfer; the same key for another request is IDEMPOTENCY_CONFLICT.
@@ -1890,13 +2204,24 @@ message AddBotFundsRequest {
   // it with the balance update covering the credit; GetBot's settings show
   // the budget it runs. The change's DELIVERED confirms that balance
   // update, not the budget.
-  Money total_budget = 4;
+  // Validation: the setting's minimum and maximum and the current budget are
+  // the bot's, checked by the server.
+  Money total_budget = 4 [(buf.validate.field).cel = {
+    id: "money.amount_positive"
+    message: "amount must be more than 0"
+    expression: "!this.amount.matches('^[0-9]{1,30}([.][0-9]{1,18})?$') || !this.amount.matches('^[0.]*$')"
+  }, (buf.validate.field).cel = {
+    id: "total_budget.digits"
+    message: "amount must have at most 28 digits, leading and trailing zeros aside"
+    expression: "!this.amount.matches('^[0-9]{1,30}([.][0-9]{1,18})?$') || this.amount.matches('^(?:0*(?:[.](?:[0-9]{0,26}[1-9])?0*)?|0*[1-9](?:[.](?:[0-9]{0,26}[1-9])?0*)?|0*[1-9][0-9]{1}(?:[.](?:[0-9]{0,25}[1-9])?0*)?|0*[1-9][0-9]{2}(?:[.](?:[0-9]{0,24}[1-9])?0*)?|0*[1-9][0-9]{3}(?:[.](?:[0-9]{0,23}[1-9])?0*)?|0*[1-9][0-9]{4}(?:[.](?:[0-9]{0,22}[1-9])?0*)?|0*[1-9][0-9]{5}(?:[.](?:[0-9]{0,21}[1-9])?0*)?|0*[1-9][0-9]{6}(?:[.](?:[0-9]{0,20}[1-9])?0*)?|0*[1-9][0-9]{7}(?:[.](?:[0-9]{0,19}[1-9])?0*)?|0*[1-9][0-9]{8}(?:[.](?:[0-9]{0,18}[1-9])?0*)?|0*[1-9][0-9]{9}(?:[.](?:[0-9]{0,17}[1-9])?0*)?|0*[1-9][0-9]{10}(?:[.](?:[0-9]{0,16}[1-9])?0*)?|0*[1-9][0-9]{11}(?:[.](?:[0-9]{0,15}[1-9])?0*)?|0*[1-9][0-9]{12}(?:[.](?:[0-9]{0,14}[1-9])?0*)?|0*[1-9][0-9]{13}(?:[.](?:[0-9]{0,13}[1-9])?0*)?|0*[1-9][0-9]{14}(?:[.](?:[0-9]{0,12}[1-9])?0*)?|0*[1-9][0-9]{15}(?:[.](?:[0-9]{0,11}[1-9])?0*)?|0*[1-9][0-9]{16}(?:[.](?:[0-9]{0,10}[1-9])?0*)?|0*[1-9][0-9]{17}(?:[.](?:[0-9]{0,9}[1-9])?0*)?|0*[1-9][0-9]{18}(?:[.](?:[0-9]{0,8}[1-9])?0*)?|0*[1-9][0-9]{19}(?:[.](?:[0-9]{0,7}[1-9])?0*)?|0*[1-9][0-9]{20}(?:[.](?:[0-9]{0,6}[1-9])?0*)?|0*[1-9][0-9]{21}(?:[.](?:[0-9]{0,5}[1-9])?0*)?|0*[1-9][0-9]{22}(?:[.](?:[0-9]{0,4}[1-9])?0*)?|0*[1-9][0-9]{23}(?:[.](?:[0-9]{0,3}[1-9])?0*)?|0*[1-9][0-9]{24}(?:[.](?:[0-9]{0,2}[1-9])?0*)?|0*[1-9][0-9]{25}(?:[.](?:[0-9]{0,1}[1-9])?0*)?|0*[1-9][0-9]{26}(?:[.](?:[0-9]{0,0}[1-9])?0*)?|0*[1-9][0-9]{27}(?:[.]0*)?)$')"
+  }];
   // Run every check without recording or moving anything. When the funding
   // covers the raise, the response has required_funding and no change;
   // when it doesn't, the call fails with FUNDING_BELOW_SPEND, and the
   // error's ErrorDetail.required_funding gives the least amount. The
   // idempotency key is not used.
-  bool validate_only = 5;
+  // Validation: none; either value is meaningful.
+  bool validate_only = 5 [(buf.validate.field).ignore = IGNORE_ALWAYS];
 }
 
 // AddBotFundsResponse is the change the call recorded or found.
@@ -1969,11 +2294,11 @@ message GetBotResponse {
   // from a funding change's raise. Empty until the deploy flow records the
   // deploy proposal the bot came from.
   repeated SettingValue settings = 3;
-  // Its last decisions, newest first, from the run it is on now: at most 20,
-  // fewer when they are large. Empty until its run's first decision reaches
+  // Its last decisions, newest first: at most 20, fewer when they are large.
+  // Empty until its first decision reaches
   // the service, up to about a minute after the bot made it.
   repeated BotDecision decisions = 6;
-  // Its last errors, newest first, from the run it is on now: at most 20.
+  // Its last errors, newest first: at most 20.
   repeated BotError errors = 7;
   // The version of the bot as this response shows it. It grows with each
   // change of the bot, decisions and errors included, and never repeats:
@@ -1991,13 +2316,12 @@ message GetBotResponse {
 message BotUpdate {
   // The bot, as GetBotResponse.bot.
   Bot bot = 1;
-  // Its last decisions, newest first, from the run it is on now: at most 20,
-  // fewer when they are large, as GetBotResponse.decisions, but without
+  // Its last decisions, newest first: at most 20, fewer when they are large,
+  // as GetBotResponse.decisions, but without
   // their logs, which are always empty here. A higher version can mean new
   // log lines: read them with ListBotLogs.
   repeated BotDecision decisions = 2;
-  // Its last errors, newest first, from the run it is on now: at most 20,
-  // as GetBotResponse.errors.
+  // Its last errors, newest first: at most 20, as GetBotResponse.errors.
   repeated BotError errors = 3;
   // The bot's version, as GetBotResponse.version: it grows with each change
   // and never repeats.
@@ -2010,13 +2334,13 @@ message ListBotVersionsRequest {
   fixed64 bot_id = 1 [(polyester.api.id_kind) = ID_KIND_BOT, (buf.validate.field).fixed64.gt = 0];
   // Maximum number of entries to return: default 50, max 200.
   uint32 limit = 2 [(buf.validate.field).uint32.lte = 200];
-  // Opaque, keyset-backed and exclusive cursor from a previous response's
-  // next_page_token. It is bound to the caller and bot_id; reuse it only
-  // with the same bot_id.
+  // A cursor from a previous response's next_page_token. A bot has one
+  // version, so no response carries one, and any page token is refused as
+  // malformed.
   string page_token = 3 [(buf.validate.field).string.max_len = 256];
 }
 
-// BotVersion is one run of a bot on one version.
+// BotVersion is a bot's run on its version.
 message BotVersion {
   // The version the bot ran. GetStrategyVersion reads it.
   string version_id = 1;
@@ -2040,22 +2364,19 @@ message BotVersion {
   uint64 revision = 7;
 }
 
-// ListBotVersionsResponse returns one page of a bot's versions.
+// ListBotVersionsResponse returns a bot's version.
 message ListBotVersionsResponse {
-  // One entry per run of the bot, newest started first: a version deployed
-  // again appears again.
+  // The bot's run: one entry, as a bot is deployed once.
   repeated BotVersion versions = 1;
-  // Cursor for the next page. Empty when no more results exist.
+  // Cursor for the next page. Always empty: a bot has one version.
   string next_page_token = 2;
 }
 
 // GetStrategyVersionRequest reads one strategy version of the caller.
 message GetStrategyVersionRequest {
   // Version to read.
-  string version_id = 1 [(buf.validate.field).string = {
-    min_len: 1
-    max_len: 128
-  }];
+  // A version ID: "sha256:" and 64 lowercase hex digits.
+  string version_id = 1 [(buf.validate.field).string.pattern = "^sha256:[0-9a-f]{64}$"];
 }
 
 // GetStrategyVersionResponse is a stored strategy version: what a new
@@ -2226,8 +2547,11 @@ message ScenarioTally {
     // version isn't listed, or every attempt hit a time limit). RunScenarios
     // runs them and says why a run fails.
     NOT_RUN = 1;
-    // A run is queued or in progress. It becomes DONE, or NOT_RUN when it
-    // can't complete.
+    // A run is queued or in progress, or a saved result awaits confirmation
+    // that the examples are still judged the same way (for example while the
+    // examples' judge is briefly unavailable). It becomes DONE, without
+    // running the examples again when the saved result is confirmed, or
+    // NOT_RUN when a run can't complete.
     RUNNING = 2;
     // The examples ran; passed and failed count their results.
     DONE = 3;
@@ -2368,10 +2692,8 @@ message CreateStrategyRequest {
     }];
     // One of the caller's own versions, saved as revision 1 of the new
     // strategy.
-    string version_id = 3 [(buf.validate.field).string = {
-      min_len: 1
-      max_len: 128
-    }];
+    // A version ID: "sha256:" and 64 lowercase hex digits.
+    string version_id = 3 [(buf.validate.field).string.pattern = "^sha256:[0-9a-f]{64}$"];
   }
   // Client-chosen key, unique per caller, that makes the call idempotent: the
   // same key and request return the strategy the first call created, as it
@@ -2394,8 +2716,9 @@ message SaveDraftVersionRequest {
   // Public strategy ID.
   fixed64 strategy_id = 1 [(polyester.api.id_kind) = ID_KIND_STRATEGY, (buf.validate.field).fixed64.gt = 0];
   // The revision this draft was made from: the strategy's current revision,
-  // zero for its first save. Any other value is DRAFT_REVISION_CONFLICT.
-  uint64 expected_revision = 2;
+  // zero for its first save. Any other value is DRAFT_REVISION_CONFLICT. At
+  // most 9223372036854775807.
+  uint64 expected_revision = 2 [(buf.validate.field).uint64.lte = 9223372036854775807];
   // Name of the strategy. The save renames the strategy to it.
   string name = 3 [(buf.validate.field).string = {
     min_len: 1
@@ -2404,6 +2727,8 @@ message SaveDraftVersionRequest {
   // The manifest: settings, events, limits and behaviour examples, as a JSON
   // object whose shape the reference's manifest section describes. Write
   // amounts as decimal strings. At most 65536 bytes (64 KiB) as compact JSON.
+  // Validation: its size as canonical JSON (MANIFEST_TOO_LARGE) and its
+  // shape against the reference's manifest schema are checked by the server.
   google.protobuf.Struct manifest = 4 [(buf.validate.field).required = true];
   // The bot code: at most 65536 bytes (64 KiB) of UTF-8.
   string code = 5 [(buf.validate.field).string = {
@@ -2426,8 +2751,8 @@ message SaveDraftVersionRequest {
   // notes never saved. When set, any other current notes revision is
   // NOTES_REVISION_CONFLICT, checked together with expected_revision, so a
   // writer that measured the draft and the notes together saves them as it
-  // measured them.
-  optional uint64 expected_notes_revision = 8;
+  // measured them. At most 9223372036854775807.
+  optional uint64 expected_notes_revision = 8 [(buf.validate.field).uint64.lte = 9223372036854775807];
 }
 
 // SaveDraftVersionResponse is the saved draft.
@@ -2566,8 +2891,9 @@ message SaveStrategyNotesRequest {
   // Public strategy ID.
   fixed64 strategy_id = 1 [(polyester.api.id_kind) = ID_KIND_STRATEGY, (buf.validate.field).fixed64.gt = 0];
   // The notes revision this text was made from: the current one, zero for
-  // the first save. Any other value is NOTES_REVISION_CONFLICT.
-  uint64 expected_notes_revision = 2;
+  // the first save. Any other value is NOTES_REVISION_CONFLICT. At most
+  // 9223372036854775807.
+  uint64 expected_notes_revision = 2 [(buf.validate.field).uint64.lte = 9223372036854775807];
   // What the strategy is, in one line: at most 120 characters, with no line
   // break of any kind.
   string summary = 3 [(buf.validate.field).string = {
@@ -2590,8 +2916,8 @@ message SaveStrategyNotesRequest {
   // for a strategy never saved. When set, any other current revision is
   // DRAFT_REVISION_CONFLICT, checked together with expected_notes_revision,
   // so a writer that measured the draft and the notes together saves them as
-  // it measured them.
-  optional uint64 expected_revision = 6;
+  // it measured them. At most 9223372036854775807.
+  optional uint64 expected_revision = 6 [(buf.validate.field).uint64.lte = 9223372036854775807];
 }
 
 // SaveStrategyNotesResponse is the saved notes.
@@ -2681,9 +3007,8 @@ message BotLogEntry {
     ERROR = 3;
   }
 
-  // Position in the log of the bot's current deployment, increasing within
-  // that deployment. A new deployment starts a new log, whose positions start
-  // low again. A decision comes first, then the lines its call wrote, then
+  // Position in the bot's log, increasing with each entry for the bot's whole
+  // life. A decision comes first, then the lines its call wrote, then
   // its error if the call failed.
   uint64 sequence = 1;
   // When the event behind it was observed: a decision's lines and its error
@@ -2703,15 +3028,18 @@ message ListBotLogsRequest {
   // Earliest entry time, inclusive. Unset reads from the oldest entry kept.
   // It filters by the time of the event behind each entry, which doesn't
   // follow the order of the log: to read what is written later, use
-  // follow_token, never a later start_time.
-  google.protobuf.Timestamp start_time = 2;
+  // follow_token, never a later start_time. When set, at most
+  // 2262-04-11T23:47:16.854775807Z; one before 1970 reads from the oldest
+  // entry, as unset does.
+  google.protobuf.Timestamp start_time = 2 [(buf.validate.field).timestamp.lte = {
+    seconds: 9223372036
+    nanos: 854775807
+  }];
   // Maximum number of entries to return: default 100, max 200.
   uint32 limit = 3 [(buf.validate.field).uint32.lte = 200];
   // Opaque, keyset-backed and exclusive cursor from a previous response's
-  // next_page_token, or follow_token. It is bound to the caller, bot_id,
-  // start_time and the deployment whose log the first page read; reuse it
-  // only with the same values. Its pages read that deployment's log even
-  // after the bot is deployed again.
+  // next_page_token, or follow_token. It is bound to the caller, bot_id and
+  // start_time; reuse it only with the same values.
   string page_token = 4 [(buf.validate.field).string.max_len = 256];
 }
 
@@ -2722,16 +3050,10 @@ message ListBotLogsResponse {
   // Cursor for the next page. Empty when no more results exist now.
   string next_page_token = 2;
   // Cursor for what is written later: pass it as page_token, now or later,
-  // to read the entries after the last one this response read, by sequence,
-  // in the same deployment's log. Set on the last page. An entry that left
-  // the window before it was read is not returned.
+  // to read the entries after the last one this response read, by sequence.
+  // Set on the last page. An entry that left the window before it was read
+  // is not returned.
   string follow_token = 3;
-  // The bot was deployed again after the deployment whose log this response
-  // read: a new run started, whose entries are in a new log, read by listing
-  // again without page_token. It doesn't end this log: entries of this
-  // deployment can still arrive after it, with no set time limit, and
-  // follow_token keeps reading them for as long as they are kept.
-  bool deployed_again = 4;
 }
 
 // StrategyTag is a community strategy's type, from a fixed list. Markets are
@@ -2879,10 +3201,8 @@ message PublishStrategyVersionRequest {
   // Public strategy ID.
   fixed64 strategy_id = 1 [(polyester.api.id_kind) = ID_KIND_STRATEGY, (buf.validate.field).fixed64.gt = 0];
   // The version to publish: the version of one of the strategy's revisions.
-  string version_id = 2 [(buf.validate.field).string = {
-    min_len: 1
-    max_len: 128
-  }];
+  // A version ID: "sha256:" and 64 lowercase hex digits.
+  string version_id = 2 [(buf.validate.field).string.pattern = "^sha256:[0-9a-f]{64}$"];
   // The listing's title.
   string title = 3 [(buf.validate.field).string = {
     min_len: 1
@@ -3028,10 +3348,8 @@ message ReportCommunityStrategyRequest {
   fixed64 listing_id = 1 [(polyester.api.id_kind) = ID_KIND_LISTING, (buf.validate.field).fixed64.gt = 0];
   // The version the reader saw, as GetCommunityStrategy returned it: the
   // report is about that version, whatever the listing shows later.
-  string version_id = 2 [(buf.validate.field).string = {
-    min_len: 1
-    max_len: 128
-  }];
+  // A version ID: "sha256:" and 64 lowercase hex digits.
+  string version_id = 2 [(buf.validate.field).string.pattern = "^sha256:[0-9a-f]{64}$"];
   // Why it is reported.
   ReportReason reason = 3 [
     (buf.validate.field).required = true,
@@ -3065,14 +3383,19 @@ message GetCommunityStrategyResponse {
 // versions.
 message GetStrategyFilmRequest {
   // The version.
-  string version_id = 1 [(buf.validate.field).string = {
-    min_len: 1
-    max_len: 128
-  }];
+  // A version ID: "sha256:" and 64 lowercase hex digits.
+  string version_id = 1 [(buf.validate.field).string.pattern = "^sha256:[0-9a-f]{64}$"];
   // Values for the version's settings form, at most 64, each setting once,
   // checked as ExplainStrategy checks them. Settings left out take their
   // default value, so an empty list asks the default settings' film.
-  repeated SettingValue settings = 2 [(buf.validate.field).repeated.max_items = 64];
+  repeated SettingInput settings = 2 [
+    (buf.validate.field).repeated.max_items = 64,
+    (buf.validate.field).cel = {
+      id: "settings.unique_names"
+      message: "each setting may be given once"
+      expression: "this.map(s, s.name).unique()"
+    }
+  ];
 }
 
 // GetStrategyFilmResponse is the film, or why there is none.
@@ -3162,6 +3485,13 @@ message StrategyFilm {
     // deploy proposal or publication after the reset starts one. Never
     // returned for a template or a listing.
     DAILY_LIMIT = 11;
+    // The film couldn't be made: the failure is ours, not the bot's, and
+    // nothing in the bot or its settings changes it.
+    FILM_FAILED = 12;
+    // A setting the film runs with has a value no simulated run can use,
+    // such as an indicator timeframe that isn't one a bot reads. Other
+    // settings, or a new version, change it.
+    SETTINGS_UNSUPPORTED = 13;
   }
 
   // Whether the film can be played. Always set.
@@ -3314,6 +3644,9 @@ message FilmWatchScene {
   string near_step_id = 5;
   // True to frame the scene tightly.
   bool tight = 6;
+  // A buy whose sizing the scene measures, by FilmStep.id; empty for none.
+  // When that step has a sizing, its stop loss is among level_ids.
+  string sizing_step_id = 7;
 }
 
 // FilmRuleScene shows a rule the run follows: a side of a level.
@@ -3602,6 +3935,43 @@ message FilmData {
   repeated FilmNotShown not_shown = 22;
   // A fast bot's film only: the trades and quotes it reacted to.
   FilmTape tape = 23;
+  // The run's own candles across the film's window, for each traded market:
+  // those its fills and stops are checked on, present where the run has
+  // price data, each market at its own timeframe (FilmBars.timeframe). A
+  // candle with no price data is absent and ends one FilmBars. In the
+  // markets' order, then in time. Empty for a fast bot's film.
+  repeated FilmBars bars = 24;
+}
+
+// FilmBars is one market's consecutive candles from the run: candle i opens
+// at first_ts_sec + i × bar_sec. A candle with no price data is absent: it
+// ends one FilmBars, and the next candle starts another.
+message FilmBars {
+  // Its market, by index in FilmData.markets.
+  uint32 market = 1;
+  // The first candle's open time, Unix seconds.
+  int64 first_ts_sec = 2;
+  // Each candle's length, in seconds.
+  uint32 bar_sec = 3;
+  // Each candle's open, one per candle, in time order: exact decimals, in
+  // the quote asset. A fill's candle is the one whose span holds its
+  // FilmMark.ts_sec. A fill can lie outside its candle's range by the
+  // spread and slippage the run charges.
+  repeated string opens = 4;
+  // Each candle's high, as opens.
+  repeated string highs = 5;
+  // Each candle's low, as opens.
+  repeated string lows = 6;
+  // Each candle's close, as opens.
+  repeated string closes = 7;
+  // The candles' timeframe, for example "15m", "1h" or "4h": the run's own
+  // for the market, or, when the market would carry more than 10,080
+  // candles, the smallest of "1h", "4h" and "1d" that keeps it within that.
+  // A rolled-up candle holds the run's candles inside it: their first open,
+  // highest high, lowest low and last close, from the candles that exist,
+  // so one at the window's edge or beside missing data covers only the
+  // run's candles in it. Every FilmBars of a market has the same.
+  string timeframe = 8;
 }
 
 // FilmChart is one chart: a market's price with what is drawn on it, a
@@ -3837,6 +4207,34 @@ message FilmStep {
   // Why it happened: the crossings at a call, a fill step's own level, or
   // the threshold a sale met. The cause a scene shows comes first.
   repeated FilmCause causes = 9;
+  // A buy the bot sized from its stop: how it was sized. Unset for any
+  // other step.
+  FilmSizing sizing = 10;
+}
+
+// FilmSizing is how a buy was sized from its stop: the one buy order,
+// market or limit, of a fixed quantity, at a call that read the market's
+// average true range, whose position a fixed stop loss then protected.
+// Every value is an exact decimal.
+message FilmSizing {
+  // The market's price at the call, in the quote asset.
+  string price = 1;
+  // The average true range the call read on the market, in the quote
+  // asset.
+  string atr = 2;
+  // How far under the buy's average fill price the stop loss is, in the
+  // quote asset.
+  string stop_distance = 3;
+  // The planned risk of the full order: qty times stop_distance, what a
+  // sale of all of it at the stop loses before fees, in the quote asset. Not
+  // the loss on what a partly filled order holds.
+  string risk_quote = 4;
+  // What the bot's balance was worth at the call, in the quote asset.
+  string equity = 5;
+  // The base quantity the buy ordered.
+  string qty = 6;
+  // The stop loss it was sized against, by FilmLevel.id. Always set.
+  string stop_level_id = 7;
 }
 
 // FilmStepAction is one order or trigger a step placed.
@@ -4141,7 +4539,7 @@ service StrategiesService {
   // GetStrategyReference returns what bot code is written against for one
   // runtime version: the bot API reference and the skill pack, then the
   // manifest's JSON Schema, the allowed indicators and the limits once the
-  // runtime catalog is available.
+  // runtime catalog is available, and the markets open to bots.
   //
   // Errors:
   // - INVALID_ARGUMENT: malformed request, or RUNTIME_VERSION_UNSUPPORTED.
@@ -4151,7 +4549,7 @@ service StrategiesService {
     option (polyester.api.public) = true;
     option (gnostic.openapi.v3.operation) = {
       summary: "Get Strategy Reference"
-      description: "Get the bot API reference and the skill pack for writing bots, and the manifest's JSON Schema, the allowed indicators and the limits of one runtime version once they are available."
+      description: "Get the bot API reference and the skill pack for writing bots, the manifest's JSON Schema, the allowed indicators and the limits of one runtime version once they are available, and the markets open to bots."
       tags: "Strategies Service"
       security: [{}]
     };
@@ -4505,8 +4903,8 @@ service StrategiesService {
   // bot's family of versions.
   //
   // Errors:
-  // - INVALID_ARGUMENT: malformed request, SETTINGS_INVALID, FUNDING_INVALID
-  //   or FUNDING_BELOW_SPEND.
+  // - INVALID_ARGUMENT: malformed request, SETTINGS_INVALID, FUNDING_INVALID,
+  //   FUNDING_BELOW_SPEND or WINDOW_TOO_LONG.
   // - NOT_FOUND: VERSION_NOT_FOUND.
   // - FAILED_PRECONDITION: VERSION_INVALID, WINDOW_HAS_NO_DATA or
   //   NOT_BACKTESTABLE.
@@ -4665,9 +5063,10 @@ service StrategiesService {
   // - INVALID_ARGUMENT: malformed request.
   // - NOT_FOUND: PROPOSAL_NOT_FOUND, for another account's proposal as for
   //   an unknown one.
-  // - FAILED_PRECONDITION: PROPOSAL_EXPIRED, BOT_CAP_REACHED (nothing was
-  //   started), or SUBACCOUNT_AUTHORIZATION_REQUIRED (the deploy keeps its
-  //   progress).
+  // - FAILED_PRECONDITION: PROPOSAL_EXPIRED, BOT_CAP_REACHED, or
+  //   MARKET_NOT_ALLOWED with the markets no longer open to bots (nothing
+  //   was started), or SUBACCOUNT_AUTHORIZATION_REQUIRED (the deploy keeps
+  //   its progress).
   // - PERMISSION_DENIED: MFA_ELEVATION_REQUIRED; or
   //   AUTH_SESSION_KIND_NOT_ALLOWED for an API key or a session a connected
   //   app holds on the user's behalf.
@@ -4772,9 +5171,9 @@ service StrategiesService {
     };
   }
 
-  // ListBotVersions lists the versions one bot of the caller ran, newest
-  // started first, with when each run started and when its stop was
-  // recorded. Only the caller's main account reads its bots.
+  // ListBotVersions lists the version one bot of the caller runs, with when
+  // it started and when its stop was recorded: one entry, as a bot is
+  // deployed once. Only the caller's main account reads its bots.
   //
   // Errors:
   // - INVALID_ARGUMENT: malformed request or page token.
@@ -4819,8 +5218,8 @@ service StrategiesService {
     };
   }
 
-  // ListBotLogs reads a bot's recent activity, oldest first: the last 20
-  // decisions of its current deployment, each with the lines its call wrote,
+  // ListBotLogs reads a bot's recent activity, oldest first: its last 20
+  // decisions, each with the lines its call wrote,
   // and its last 20 errors. Older entries are not kept. Each entry lags the
   // bot by up to about a minute.
   //
@@ -4837,7 +5236,7 @@ service StrategiesService {
     option (polyester.api.authentication_methods) = API_KEY;
     option (gnostic.openapi.v3.operation) = {
       summary: "List Bot Logs"
-      description: "Read a bot's recent activity, oldest first: the last 20 decisions of its current deployment, each with the lines its call wrote, and its last 20 errors. Older entries are not kept. An API key needs READ_STRATEGIES and must be scoped to the main account."
+      description: "Read a bot's recent activity, oldest first: its last 20 decisions, each with the lines its call wrote, and its last 20 errors. Older entries are not kept. An API key needs READ_STRATEGIES and must be scoped to the main account."
       tags: "Strategies Service"
     };
   }
@@ -5076,12 +5475,15 @@ service StrategiesService {
   // gives, and resuming tells the service the owner has checked what that
   // reason asks. The resume is recorded before the call answers; the bot
   // reads PAUSED until its resumption has been reported to the service, then
-  // RUNNING. Calling again for the same pause, under any key, returns the
-  // resume already recorded and resumes nothing more. A resume ends only the
-  // pause the bot read when it was called: if the bot paused again before it
+  // RUNNING. The request names the pause its caller read, the bot's pause_id,
+  // as expected_pause_id, and the bot is resumed only while it is still in
+  // that pause: the comparison and the record are one step, so no change of
+  // the bot comes between them. Calling again for the same pause, under any
+  // key, returns the resume already recorded and resumes nothing more. A
+  // resume ends only the pause it names: if the bot paused again before it
   // took the resume, for another reason or its own once more, it stays
-  // PAUSED with the new reason, and the owner resumes it again. A stop
-  // recorded after a resume stands. Resuming takes no MFA.
+  // PAUSED with the new reason and a new pause_id, and the owner resumes it
+  // again. A stop recorded after a resume stands. Resuming takes no MFA.
   //
   // Who may resume: the bot's owner only, with a session or an API key
   // scoped to the main account whose policy grants RESUME_STRATEGY_BOTS. A
@@ -5095,7 +5497,10 @@ service StrategiesService {
   // - FAILED_PRECONDITION: BOT_NOT_PAUSED while the bot is deploying or
   //   running, a pause not yet reported to the service included;
   //   BOT_ALREADY_STOPPING while it is being stopped; BOT_NOT_RUNNING once it
-  //   has stopped.
+  //   has stopped. Each answers before the pause is compared.
+  // - ABORTED: BOT_PAUSE_ID_MISMATCH when the bot is paused, but not in the
+  //   pause expected_pause_id names. Read the bot again and resume it with
+  //   its current pause_id.
   // - ALREADY_EXISTS: IDEMPOTENCY_CONFLICT.
   // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry the same request.
   // - PERMISSION_DENIED: AUTH_API_KEY_ACCESS_DENIED when the API key's policy
