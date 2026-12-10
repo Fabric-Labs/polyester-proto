@@ -7,8 +7,10 @@ import "auth/v1/subaccounts.proto";
 import "buf/validate/validate.proto";
 import "gnostic/openapi/v3/annotations.proto";
 import "google/protobuf/timestamp.proto";
+import "orders/v1/orders.proto";
 import "polyester/api/options.proto";
 import "polyester/type/v1/u128.proto";
+import "strategies/v1/strategies.proto";
 import "swap/quickswap/v1/quickswap_broker.proto";
 
 option go_package = "github.com/Fabric-Labs/polyester-sdk-go/gen/notifications/v1;notificationsv1";
@@ -82,6 +84,16 @@ enum NotificationType {
   // could not cover the amount, and nothing was paid. Category
   // AUTO_WITHDRAW; detail auto_withdraw.
   AUTO_WITHDRAW_PAYOUT_SKIPPED_INSUFFICIENT_BALANCE = 9;
+  // A bot's orders keep being refused or not sent. Category BOTS; detail
+  // bot. A bot gets at most one a day, the first once several orders in a
+  // row were refused or not sent, or one that no retry can fix was.
+  BOT_ORDERS_REFUSED = 10;
+  // A bot that was told its orders kept being refused placed an order the
+  // exchange accepted again. Category BOTS; detail bot.
+  BOT_ORDERS_RESUMED = 11;
+  // A bot paused. Category BOTS; detail bot. A pause after an environment
+  // reset is not notified: the reset is announced apart.
+  BOT_PAUSED = 12;
 }
 
 // NotificationCategory groups notification types for filtering and counts.
@@ -96,6 +108,8 @@ enum NotificationCategory {
   // Auto-withdraw payouts and rules of the account, its sub-accounts and the
   // QuickSwap broker vaults the caller manages payouts of.
   AUTO_WITHDRAW = 3;
+  // The caller's trading bots.
+  BOTS = 4;
 }
 
 // ReadState filters notifications by whether the caller has read them.
@@ -142,6 +156,8 @@ message Notification {
     AdminKeyActionNotice admin_key_action = 14;
     // The auto-withdraw payout or rule pause.
     AutoWithdrawNotice auto_withdraw = 15;
+    // The bot it is about.
+    BotNotice bot = 16;
   }
 }
 
@@ -508,6 +524,63 @@ message AdminKeyActionNotice {
   uint32 ip_allowlist_removed_not_shown = 16;
 }
 
+// BotNotice is what happened to one of the caller's trading bots, as it was
+// when the notification was created. It carries typed values only: codes,
+// reasons, times, counts and markets, never words a bot or service wrote. Read the bot with strategies.v1.StrategiesService.GetBot for
+// where it stands now, the latest refusal's message included.
+message BotNotice {
+  // Public bot ID.
+  fixed64 bot_id = 1 [(polyester.api.id_kind) = ID_KIND_BOT, (buf.validate.field).fixed64.gt = 0];
+  // The name the caller gave the bot, when the notification was created: 1
+  // to 64 characters. It is the owner's own label from the bot's record,
+  // shown only in the owner's notification center, as the bot's page shows
+  // it.
+  string bot_name = 2 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 64
+  }];
+  // Public ID of the bot's own subaccount.
+  fixed64 subaccount_id = 3 [(polyester.api.id_kind) = ID_KIND_ACCOUNT, (buf.validate.field).fixed64.gt = 0];
+  // BOT_ORDERS_REFUSED: the bot's orders refused or not sent so far.
+  // BOT_ORDERS_RESUMED: those the accepted order ended, the last of them
+  // included. Not set for BOT_PAUSED.
+  BotNoticeRefusals refusals = 4;
+  // BOT_ORDERS_REFUSED only: true when an earlier notification already
+  // reported these refusals, and they still continue a day or more later.
+  bool continuing = 5;
+  // BOT_ORDERS_RESUMED only: when the exchange accepted the bot's order.
+  google.protobuf.Timestamp resumed_at = 6;
+  // BOT_PAUSED only: why the bot paused, as Bot.pause_reason read then.
+  strategies.v1.Bot.PauseReason pause_reason = 7 [(buf.validate.field).enum.defined_only = true];
+  // BOT_PAUSED only: when the bot paused.
+  google.protobuf.Timestamp paused_at = 8;
+}
+
+// BotNoticeRefusals is a run of a bot's orders refused or not sent, as
+// Bot.attention reported it.
+message BotNoticeRefusals {
+  // How many of the bot's orders were refused or not sent since the first of
+  // them: at least 1.
+  uint32 refused_orders = 1;
+  // When the first of them was refused or not sent.
+  google.protobuf.Timestamp since = 2;
+  // What refused the latest, as Bot.attention.latest.code: a refusal this
+  // version doesn't name is REFUSAL_CODE_UNSPECIFIED.
+  strategies.v1.BotRefusalCode latest_code = 3 [(buf.validate.field).enum.defined_only = true];
+  // The exchange's error code, set exactly when latest_code is
+  // EXCHANGE_REFUSED, as Bot.attention.latest.exchange_code: it keeps the
+  // exchange's number even when this version doesn't name it.
+  orders.v1.ErrorCode latest_exchange_code = 4;
+  // Numeric spot market identifier of the latest's market.
+  uint32 latest_symbol_id = 5;
+  // Its market symbol, for example BTC-USDT, at most 64 characters, as the
+  // exchange's market catalog named latest_symbol_id when the notification
+  // was created.
+  string latest_symbol = 6 [(buf.validate.field).string.max_len = 64];
+  // When the latest was refused or not sent.
+  google.protobuf.Timestamp latest_at = 7;
+}
+
 // ListNotificationsRequest lists the caller's notifications.
 message ListNotificationsRequest {
   // Return only notifications in these categories. Empty returns every
@@ -767,8 +840,8 @@ enum AutoWithdrawFundsLocation {
 // AutoWithdrawNotice is one auto-withdraw payout outcome or rule pause, as
 // the auto-withdraw records show it. The notification's type says which.
 // Read the rule with chain.withdraw.v1.AutoWithdrawService.GetAutoWithdrawRule
-// for the account it belongs to (subaccount_id, or the main account) and its
-// runs with ListAutoWithdrawRuns; for a QuickSwap broker vault, read the run
+// (rule_id) and its runs with ListAutoWithdrawRuns (subaccount_id, or the
+// main account, and rule_id); for a QuickSwap broker vault, read the run
 // with swap.quickswap.v1.QuickSwapBrokerService.GetPayout (broker and run_id)
 // and the rule with ListVaultPayoutRules.
 message AutoWithdrawNotice {
@@ -822,9 +895,7 @@ message AutoWithdrawNotice {
   // withdrawal_refused, withdrawal_released or withdrawal_failed; for
   // AUTO_WITHDRAW_RULE_PAUSED, the pause's reason
   // (chain.withdraw.v1.AutoWithdrawPause.reason): destination_not_whitelisted,
-  // destination_invalid, authority_revoked, or reauthorization_required when
-  // the rule's signed authorization expired and a person who may manage the
-  // rule must sign it again with a fresh step-up; empty otherwise.
+  // destination_invalid or authority_revoked; empty otherwise.
   string reason = 13;
   // When it happened: when the payout completed, failed or was skipped, or
   // when the rule paused.

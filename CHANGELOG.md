@@ -3,6 +3,21 @@
 Public contract publications to `develop`, newest first. Each entry lists
 the change notes it published; read them under `changes/`.
 
+## 2026-12-10 — develop-20261210T204424Z
+
+Auto-withdraw rules with sweep and keep-at-least sizing, Quick Swap destination minimum reason, OCO leg order limit, strategies share-sized refusal codes, trigger and notification updates.
+
+- [2026-12-09T1312Z-notifications-v1](changes/2026-12-09T1312Z-notifications-v1.md): changed `notifications.v1.NotificationService`.
+- [2026-12-09T1451Z-auth-v1](changes/2026-12-09T1451Z-auth-v1.md): changed `auth.v1.AccountActivityService`, `auth.v1.SubaccountViewService`, `swap.quickswap.v1.QuickSwapBrokerService`.
+- [2026-12-10T0100Z-chain-withdraw-v1](changes/2026-12-10T0100Z-chain-withdraw-v1.md): removed `chain.withdraw.v1.AutoWithdrawService`, `swap.quickswap.v1.QuickSwapBrokerService`, `auth.v1.SubaccountViewService`, `notifications.v1.NotificationService`. **Breaking.**
+- [2026-12-10T0410Z-chain-withdraw-v1](changes/2026-12-10T0410Z-chain-withdraw-v1.md): changed `chain.withdraw.v1.AutoWithdrawService`.
+- [2026-12-10T0953Z-chain-withdraw-v1](changes/2026-12-10T0953Z-chain-withdraw-v1.md): removed `chain.withdraw.v1.AutoWithdrawService`, `swap.quickswap.v1.QuickSwapBrokerService`. **Breaking.**
+- [2026-12-10T1018Z-chain-withdraw-v1](changes/2026-12-10T1018Z-chain-withdraw-v1.md): changed `chain.withdraw.v1.AutoWithdrawService`, `notifications.v1.NotificationService`.
+- [2026-12-10T1243Z-triggers-v1](changes/2026-12-10T1243Z-triggers-v1.md): changed `triggers.v1.TriggersService`, `orders.v1.OrdersService`, `orders.v1.OrdersReadService`.
+- [2026-12-10T1345Z-strategies-v1](changes/2026-12-10T1345Z-strategies-v1.md): changed `strategies.v1.StrategiesService`. **Breaking.**
+- [2026-12-10T1416Z-chain-withdraw-v1](changes/2026-12-10T1416Z-chain-withdraw-v1.md): changed `chain.withdraw.v1.AutoWithdrawService`, `swap.quickswap.v1.QuickSwapBrokerService`. **Breaking.**
+- [2026-12-10T1422Z-swap-quickswap-v1](changes/2026-12-10T1422Z-swap-quickswap-v1.md): changed `swap.quickswap.v1.QuickSwapService`, `swap.quickswap.v1.QuickSwapBrokerService`. **Breaking.**
+
 ## 2026-12-10 — develop-20261210T112901Z
 
 Add integrator registration, fee profiles and approvals, lending, and earliest statement-history lookup, and remove deployed_again from bot logs.
