@@ -3,6 +3,13 @@
 Public contract publications to `develop`, newest first. Each entry lists
 the change notes it published; read them under `changes/`.
 
+## 2026-12-11 — develop-20261211T104112Z
+
+0.94.6: Orders trailing-limit buy-only, request deadline and timing refusals, OCO leg child limit, lending permissions, Quick Swap destination minimum.
+
+- [2026-12-07T0703Z-orders-v1](changes/2026-12-07T0703Z-orders-v1.md): changed `orders.v1.OrdersService`, `orders.v1.OrdersReadService`, `triggers.v1.TriggersService`, `system.v1.SystemService`. **Breaking.**
+- [2026-12-10T2333Z-orders-v1](changes/2026-12-10T2333Z-orders-v1.md): changed `orders.v1.OrdersService`. **Breaking.**
+
 ## 2026-12-11 — develop-20261211T050006Z
 
 orders/triggers: TRAILING_LIMIT_PRICE_BUY_ONLY (329) for a maximum price on a selling trailing stop; lending permissions and per-method errors; withdrawals: remove WITHDRAWALS_PAUSED (52).
