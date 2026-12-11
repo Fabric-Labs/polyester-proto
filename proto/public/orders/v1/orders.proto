@@ -574,7 +574,7 @@ enum ErrorCode {
   ERROR_CODE_QTY_STEP_SIZE = 8;
   // Client order ID is already in use on this account, by an open order or by
   // an order that ended recently; an ended order keeps its client order ID
-  // reserved for at least 60 seconds. Reuse returns this code even with the
+  // reserved for at least 90 seconds. Reuse returns this code even with the
   // same payload. Use GetOrder to reconcile, then retry with a new client
   // order ID.
   ERROR_CODE_CONFLICT_DUPLICATE_CLIENT_ORDER_ID = 9;
@@ -1114,8 +1114,9 @@ enum ErrorCode {
   // it may have been accepted; read the order by its client order ID, or read
   // open orders, before retrying. For a batch create, every item's outcome is
   // unknown; read them back, or repeat the batch with the same request ID and
-  // payload within 15 minutes, which returns decided items' original results
-  // and retries the rest without admitting any item twice.
+  // payload within 90 seconds of the first attempt, which returns decided
+  // items' original results and retries the rest without admitting any item
+  // twice.
   ERROR_CODE_ORDER_CREATE_OUTCOME_UNKNOWN = 303;
   // The trigger was sent but not confirmed in time. Its outcome is unknown and
   // it may have been created; read the triggers for its client trigger ID,
@@ -1181,11 +1182,26 @@ enum ErrorCode {
   // read. Ask for at most 31 days per call, and step the range back to read
   // older history.
   ERROR_CODE_TIME_RANGE_TOO_LONG = 98;
-  // The request's receive window ended before it was sent on for admission:
-  // the request was not processed and changed nothing. The window is the
-  // request's timestamp plus its receive window: the X-API-RECV-WINDOW header
-  // of a signed request, or recv_window_ms of a WebSocket command. Send a new
-  // request with a fresh timestamp.
+  // The request's deadline passed before it was recorded for processing: the
+  // request was not processed and changed nothing. The deadline is the
+  // request's timestamp plus its receive window plus 1 ms: the X-API-TIMESTAMP
+  // and X-API-RECV-WINDOW headers of a request signed with an API key, or of a
+  // request with a session token that sends them, or timestamp_ms and
+  // recv_window_ms of a WebSocket command. The rule: a request is sent on for
+  // processing, and then recorded, only while the clock that judges it reads
+  // before the deadline: the clock of the server that sends it on, then the
+  // exchange clock reading its record carries. So a request is processed
+  // through the millisecond timestamp plus receive window, and refused from
+  // the next one.
+  // A write that names no timestamp (a request with a session token and no
+  // X-API-TIMESTAMP, or a WebSocket command with timestamp_ms zero) gets the
+  // deadline of a request stamped at its arrival, to the millisecond, with a
+  // 5000 ms window, which bounds how long it can wait and gives no retry
+  // guarantee. The answer carries no clock reading, because no retry of this
+  // deadline can pass: send a new request with a fresh timestamp, once every
+  // earlier attempt of it is known to be refused or has been read back. A
+  // client that set the timestamp as a deadline treats the request as expired
+  // instead.
   ERROR_CODE_REQUEST_DEADLINE_EXCEEDED = 308;
   // A display quantity was set on an order that cannot be an iceberg order.
   // Only good-till-cancelled and good-till-date limit orders without attached
@@ -1258,6 +1274,42 @@ enum ErrorCode {
   // An order that names an integrator can't carry take-profit or stop legs.
   // Nothing changed.
   ERROR_CODE_INTEGRATOR_ATTACHED_RISK_NOT_ALLOWED = 328;
+  // The request's deadline lies too far ahead of the exchange clock. The
+  // rule: the exchange records a request for processing only while its
+  // deadline, timestamp plus receive window plus 1 ms, is at most 61001 ms
+  // ahead of the clock reading the record carries. Nothing was executed and
+  // nothing changed. That clock is not the one that checked the timestamp at
+  // arrival, and the two can read a few milliseconds apart: a request stamped
+  // close to 1000 ms ahead with a 60000 ms receive window can pass arrival
+  // and get this code.
+  // ErrorDetail.deadline_horizon (deadlineHorizon in the REST problem) carries
+  // what decided, and the rule is exact in its fields: the request was
+  // refused because deadline_ms minus server_time_ms is over
+  // max_deadline_ahead_ms, and the same request is accepted once that clock
+  // reads deadline_ms minus max_deadline_ahead_ms or later, which is
+  // deadline_ms minus server_time_ms minus max_deadline_ahead_ms milliseconds
+  // after the refusal.
+  // What to send next: if an earlier attempt of this request has an unknown
+  // outcome, send it again with the same deadline, never a later one.
+  // Otherwise send the same request again, or a new request stamped with a
+  // clock corrected against GetTime. server_time_ms is not the clock GetTime
+  // reads, so never correct a clock with it.
+  // On the trading WebSocket this code rejects a command by either of two
+  // rules, the one above and one at the command's arrival:
+  // tradews.v1.ClientFrame.timestamp_ms states both.
+  ERROR_CODE_REQUEST_TIMESTAMP_AHEAD = 330;
+  // One leg of an OCO placed its fourth order and quantity was still left, so
+  // that leg ended instead of placing another. The other leg keeps protecting
+  // the rest. Only a trigger's failure reason.
+  ERROR_CODE_LEG_CHILD_LIMIT = 331;
+  // A trailing stop's maximum price (limit_price_ticks) was set on a trailing
+  // stop that sells. Only a trailing stop that buys takes a maximum price; one
+  // that sells takes no absolute maximum, and its slippage protection bounds
+  // its exit instead.
+  // Answered for a SELL trailing stop trigger, and for the trailing stop
+  // attached to an order that buys, whose exit sells. Nothing changed: unset
+  // the maximum price and send again.
+  ERROR_CODE_TRAILING_LIMIT_PRICE_BUY_ONLY = 329;
 }
 
 // FieldViolation describes one actionable request validation failure.
@@ -1315,6 +1367,31 @@ message ErrorDetail {
   // quote asset units per base asset unit, for example "1837.5". Protobuf
   // uses quote units scaled by 1e9. Omitted for every other error.
   optional int64 price_band_limit_ticks = 10;
+  // What decided a rejection with REQUEST_TIMESTAMP_AHEAD: the exchange
+  // clock reading, the request's deadline and the limit between them. REST
+  // returns it as deadlineHorizon. Omitted for every other error.
+  DeadlineHorizon deadline_horizon = 11;
+}
+
+// DeadlineHorizon is how far ahead of the exchange clock a request's deadline
+// may lie when the exchange records the request for processing: the request
+// is accepted while deadline_ms minus server_time_ms is at most
+// max_deadline_ahead_ms, and refused when it is over. The rule is exact in
+// these fields: every deadline is a whole millisecond, and server_time_ms is
+// the clock reading rounded down to the millisecond.
+message DeadlineHorizon {
+  // The exchange clock reading that decided, in milliseconds since the Unix
+  // epoch (UTC), rounded down: the time the request's record would have
+  // carried. It is not the clock GetTime reads.
+  int64 server_time_ms = 1;
+  // The request's deadline, in milliseconds since the Unix epoch (UTC): its
+  // timestamp plus its receive window plus 1. For a write that named no
+  // timestamp, its arrival time in milliseconds plus 5001.
+  int64 deadline_ms = 2;
+  // How far a deadline may lie ahead of server_time_ms, in milliseconds:
+  // 61001, the largest receive window (60000) plus the 1000 ms a timestamp
+  // may run ahead plus 1.
+  uint32 max_deadline_ahead_ms = 3;
 }
 
 // =============================================================================
@@ -1470,10 +1547,13 @@ message TrailingStopPolicy {
   TriggerPriceSource trigger_price_source = 8 [(buf.validate.field).enum.defined_only = true];
   // Positive maximum price of a trailing stop that buys back, in quote units
   // scaled by 1e9: the most its exit pays per unit, at which the quote it may
-  // spend is reserved with the exit's fee. Required when the parent order
-  // sells, so the trailing stop buys; must be unset when the parent order
-  // buys. A rise that fires above it still fires, and the exit fills only at
-  // or below it. Changing it with ModifyOrder replaces the leg.
+  // spend is reserved with the exit's fee. Only for a trailing stop that buys:
+  // required when the parent order sells, so the trailing stop buys
+  // (ERROR_CODE_TRIGGER_BUY_REQUIRES_LIMIT when missing). Must be unset when
+  // the parent order buys, so the trailing stop sells: set, the order or
+  // modify is rejected with ERROR_CODE_TRAILING_LIMIT_PRICE_BUY_ONLY. A rise
+  // that fires above it still fires, and the exit fills only at or below it.
+  // Changing it with ModifyOrder replaces the leg.
   int64 limit_price_ticks = 4 [
     (buf.validate.field).int64.gt = 0,
     (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
@@ -1970,12 +2050,14 @@ message BatchCreateOrdersRequest {
   // account.
   optional fixed64 subaccount_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
   // Required account-scoped idempotency key for the entire ordered batch.
-  // Reusing it with the same payload within 15 minutes returns each decided
-  // item's original result and result time, and retries the items still
-  // unresolved, never admitting an already admitted item again. Reusing it
-  // with a different payload during that window returns
-  // CONFLICT_IDEMPOTENCY_KEY_REUSE. After 15 minutes the ID is free: a repeat
-  // is a new request and can place its orders again, so read the items back
+  // Reusing it with the same payload within 90 seconds of the first attempt
+  // returns each decided item's original result and result time, and retries
+  // the items still unresolved, never admitting an already admitted item
+  // again. Reusing it with a different payload during that window returns
+  // CONFLICT_IDEMPOTENCY_KEY_REUSE. After 90 seconds the ID is free: a repeat
+  // is a new request and can place its orders again, except an item whose
+  // client_order_id is still in use, which is refused
+  // ERROR_CODE_CONFLICT_DUPLICATE_CLIENT_ORDER_ID; so read the items back
   // instead of repeating an older batch.
   // A batch in which no item counted against the rate limit (every item was
   // rate limited, or rejected before reaching admission) keeps no result: a
@@ -2043,7 +2125,7 @@ message ModifyOrderRequest {
     ];
   }
   // Idempotency key (required). Outstanding modifications retain this key;
-  // identical retries replay the final result for 60 seconds after the answer.
+  // identical retries replay the final result for 90 seconds after the answer.
   // 1 to 64 ASCII characters using letters, digits, period, underscore, colon,
   // slash, or hyphen.
   string request_id = 4 [
@@ -2219,7 +2301,7 @@ message BatchReplaceAdmissionItem {
 // order, supplies no patch field or breaks a field rule, or a failed
 // authentication, permission or receive-window check. Once a request reaches
 // admission, each item is admitted or rejected on its own.
-// A batch that admitted at least one item keeps its admission result for 60
+// A batch that admitted at least one item keeps its admission result for 90
 // seconds from acceptance: an identical retry returns each item's original
 // status, IDs and code with the batch's accepted_ts, and admits nothing
 // again (a rate-limited item's retry guidance is as of the retry), and a
@@ -2245,7 +2327,7 @@ message BatchReplaceAdmissionItem {
 // that. The trading WebSocket reports each such refusal with one
 // BatchReplaceItemReject, which can arrive before this response. A refusal at
 // admission is reported in this response alone, so the same code there means
-// the item was never admitted. For 60 seconds from acceptance,
+// the item was never admitted. For 90 seconds from acceptance,
 // GetBatchReplaceStatus reports a refused item as REJECTED, and GetOrder of a
 // refused replacement's successor answers REJECTED with the same code, with no
 // order terms: you know them from the batch you sent. After
@@ -2445,7 +2527,7 @@ service OrdersService {
   // while an earlier cancel of the order is still in progress is accepted
   // again and changes nothing.
   // By client order ID, an ended order returns
-  // ERROR_CODE_ORDER_ALREADY_TERMINAL for at least a minute after it ends;
+  // ERROR_CODE_ORDER_ALREADY_TERMINAL for at least 90 seconds after it ends;
   // later the client order ID may name no order, and the cancel returns
   // ERROR_CODE_ORDER_UNKNOWN.
   // By order ID, an ended order returns ERROR_CODE_ORDER_ALREADY_TERMINAL
@@ -2633,7 +2715,7 @@ service OrdersService {
   // ERROR_CODE_ORDER_ALREADY_TERMINAL; one naming no order is refused with
   // ERROR_CODE_ORDER_UNKNOWN. An ended order is told apart as for
   // CancelOrder: by client order ID it returns
-  // ERROR_CODE_ORDER_ALREADY_TERMINAL for at least a minute after it ends; by
+  // ERROR_CODE_ORDER_ALREADY_TERMINAL for at least 90 seconds after it ends; by
   // order ID it returns ERROR_CODE_ORDER_UNKNOWN once the exchange can no
   // longer confirm that it placed an order under that ID. Read the order with
   // OrdersReadService.GetOrder to tell the two apart.

@@ -1056,9 +1056,8 @@ enum PayoutStatus {
   // valued an asset), destination_cooling_down (the destination was added
   // to the vault's external withdraw whitelist less than 24 hours ago),
   // route_suspended (withdrawals to the destination's network were
-  // suspended), supply_unavailable (the destination route's zToken supply
-  // was not known or not current) or withdrawals_paused (withdrawals were
-  // paused for scheduled maintenance). Each
+  // suspended) or supply_unavailable (the destination route's zToken supply
+  // was not known or not current). Each
   // step carries the balance evaluated, its value and the minimum it was
   // held to.
   PAYOUT_ROLLED_OVER = 4;
@@ -1145,9 +1144,7 @@ message PayoutStep {
   // for a later run), route_suspended (withdrawals to the destination's
   // network were suspended; the balance stays for a later run),
   // supply_unavailable (the destination route's zToken supply was not known
-  // or not current; the balance stays for a later run), withdrawals_paused
-  // (withdrawals were paused for scheduled maintenance; the balance stays
-  // for a later run), destination_invalid, authority_revoked,
+  // or not current; the balance stays for a later run), destination_invalid, authority_revoked,
   // withdrawal_refused,
   // gateway_capacity_insufficient, withdrawal_released (the withdrawal was
   // released before it was sent; nothing left the vault) or
@@ -1220,10 +1217,14 @@ message Payout {
   // One step per destination of the rule version, in asset_id order. Empty
   // while the run is planning or converting.
   repeated PayoutStep steps = 11;
-  // On a rule with a payout asset, each other asset the run converts into
-  // it before its one payout step, in source_asset_id order; empty for an
-  // in-kind run and while the run is planning.
+  // On a rule with a conversion, each source asset the run converts into
+  // its payout asset before its one payout step, in source_asset_id order;
+  // empty for an in-kind run and while the run is planning.
   repeated PayoutConversion conversions = 12;
+  // Public ID of the payout rule the run executed, as
+  // chain.withdraw.v1.AutoWithdrawRule.rule_id. A deleted rule's ID keeps
+  // naming its runs.
+  fixed64 rule_id = 13 [(polyester.api.id_kind) = ID_KIND_AUTO_WITHDRAW_RULE];
 }
 
 // PayoutConversion is one asset a payout run converts into its rule's
@@ -1367,8 +1368,7 @@ message UpcomingPayoutAsset {
   // converts, which pays nothing in kind.
   TokenAmount payable = 5;
   // What of the asset would stay in the vault, in the asset's own units:
-  // available minus payable. Zero on an asset that converts (hold_reason
-  // converts): its whole balance leaves the vault through the conversion.
+  // available less the sized sale for a conversion source, or less payable for a payout.
   TokenAmount held_back = 6;
   // Why held_back stays, or why nothing pays: below_minimum,
   // price_unavailable, no_destination (the rule pays no destination for the
@@ -1404,7 +1404,7 @@ message UpcomingPayoutAsset {
   // reason when the time is not known yet.
   google.protobuf.Timestamp payable_from = 13;
   // Set on an asset the rule converts into its payout asset: what converting
-  // its whole available balance is quoted to deliver now. Such an asset pays
+  // its sized sale is quoted to deliver now. Such an asset pays
   // nothing in kind (payable zero); its hold_reason is converts, or why it
   // would stay in the vault.
   UpcomingPayoutConversion conversion = 14;
@@ -1428,7 +1428,7 @@ message UpcomingPayoutConversion {
   // Quoted price impact of the whole amount, in basis points.
   uint32 price_impact_bps = 4;
   // How the run would execute the conversion: market, or TWAP over the
-  // rule's conversion duration (VaultPayoutRule.conversion_twap_duration_ms)
+  // rule's conversion duration (PayoutRuleConversion.twap_duration_ms)
   // when its USD value exceeds 10,000 or its price impact exceeds 0.5%. A
   // TWAP whose slices would fall below the route's minimum runs in fewer,
   // longer slices, never fewer than two; otherwise the asset is skipped with
@@ -1437,36 +1437,49 @@ message UpcomingPayoutConversion {
   // Why the asset would not be converted now: route_unsupported (no route
   // converts it into the payout asset), below_minimum, above_maximum,
   // conversion_unavailable (the route's depth cannot meet the conversion's
-  // slippage protection now) or price_unavailable (no current price values
-  // it); empty when it would. Its balance stays in the vault.
+  // slippage protection now), price_unavailable (no current price values
+  // it), source_below_reserve, source_cap_zero or dust; empty when it would. Its balance stays in the vault.
   string skip_reason = 6;
+  // Source amount the run would sell, in base units of 18 decimals. Zero when skipped.
+  TokenAmount sell_amount = 7;
 }
 
-// UpcomingPayout previews one vault's next payout run from its balances now.
-// It plans exactly as the run does; balances, prices and fees can change
-// before the run starts.
+// UpcomingPayout previews the next payout run of one of a vault's payout
+// rules from the vault's balances now. It plans exactly as the run does;
+// balances, prices and fees can change before the run starts.
 message UpcomingPayout {
-  // Public sub-account ID of the vault.
-  fixed64 vault_account_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
+  // Public ID of the payout rule.
+  fixed64 rule_id = 9 [(polyester.api.id_kind) = ID_KIND_AUTO_WITHDRAW_RULE];
   // Whether the next run would pay.
   chain.withdraw.v1.AutoWithdrawPreviewStatus status = 2;
   // When the next run starts: its UTC slot, or, while a due slot waits to
   // start, that slot. For an hourly rule, the next hourly check. Unset when
-  // the vault has no rule or the rule is paused.
+  // the rule is paused.
   google.protobuf.Timestamp next_run_at = 3;
-  // The rule's latest version; zero when the vault has no rule.
+  // The rule's latest version.
   uint32 rule_version = 4;
   // Set when the rule paused itself; a rule paused by a member has none.
   chain.withdraw.v1.AutoWithdrawPause pause = 5;
   // The rule's least USD value of one payout, in base units of 18 decimals;
-  // unset when the vault has no rule or the rule has no USD minimum.
+  // unset when the rule has no USD minimum.
   TokenAmount min_usd_value = 6;
   // One entry per destination of the rule, then per other asset with a
-  // positive balance, in asset_id order. Empty when the vault has no rule or
-  // the rule is paused.
+  // positive balance, in asset_id order. Empty when the rule is paused.
   repeated UpcomingPayoutAsset assets = 7;
   // When the balances, prices and fees this preview used were read.
   google.protobuf.Timestamp computed_at = 8;
+}
+
+// VaultUpcomingPayouts previews the next payout run of each payout rule of
+// one vault.
+message VaultUpcomingPayouts {
+  // Public sub-account ID of the vault.
+  fixed64 vault_account_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
+  // One preview per payout rule of the vault that is not deleted, oldest
+  // rule first; empty when the vault has no rule. Each preview sizes its
+  // rule from the balances now: when rules have different next runs, an
+  // earlier run may spend a balance first and leave less for a later one.
+  repeated UpcomingPayout upcoming_payouts = 2;
 }
 
 // ListUpcomingPayoutsRequest previews the next payout run of the broker's
@@ -1489,14 +1502,14 @@ message ListUpcomingPayoutsRequest {
 // order, as ListVaultBalances does. A vault whose preview cannot be read
 // fails the entire page; it is never shown as having nothing to pay.
 message ListUpcomingPayoutsResponse {
-  // One preview per vault, at most limit vaults, vaults without a rule
+  // The previews of each vault, at most limit vaults, vaults without a rule
   // included.
-  repeated UpcomingPayout upcoming_payouts = 1;
+  repeated VaultUpcomingPayouts vaults = 3;
   // Opaque exclusive keyset cursor. Empty when no more results exist.
   string next_page_token = 2;
 }
 
-// PayoutRuleDestination pays one asset of a vault, in kind, to one address.
+// PayoutRuleDestination pays one asset of a vault to one address.
 // Amounts are in base units of 18 decimals.
 message PayoutRuleDestination {
   // Asset paid, as an AssetConfig.ledger_id from
@@ -1520,10 +1533,15 @@ message PayoutRuleDestination {
   TokenAmount estimated_network_fee = 7;
   // When estimated_network_fee was sampled; unset with it.
   google.protobuf.Timestamp estimated_network_fee_sampled_at = 8;
+  // A payout sends only what is above this amount when it is calculated;
+  // unset keeps nothing. The vault's other activity between the calculation
+  // and the payout can leave less in the vault.
+  TokenAmount keep_at_least = 9;
 }
 
 // AssetWithoutDestination is an asset a vault holds or was ever credited
-// in, which its rule pays no destination for, so no run pays it out in kind.
+// in, which no rule of the vault pays a destination for, so no run pays it
+// out in kind.
 message AssetWithoutDestination {
   // Asset, as an AssetConfig.ledger_id from
   // GET /v1/chain/deposit-withdraw/config.
@@ -1534,43 +1552,85 @@ message AssetWithoutDestination {
   TokenAmount balance = 2;
 }
 
-// VaultPayoutRule is one broker vault's payout rule and the assets it leaves
-// in the vault.
+// PayoutRuleSweep pays each destination's balance above what it keeps, up
+// to its maximum.
+message PayoutRuleSweep {
+  // One destination per paid asset, in asset_id order.
+  repeated PayoutRuleDestination destinations = 1;
+  // Least USD value one payout of the rule pays, in base units of 18
+  // decimals; unset when the rule has no USD minimum.
+  TokenAmount min_usd_value = 2;
+}
+
+// PayoutRuleConversionSource describes the sale limits for one vault asset.
+message PayoutRuleConversionSource {
+  // Source asset ID.
+  uint32 asset_id = 1;
+  // Balance kept when the run is sized, in base units of 18 decimals.
+  // Unset keeps nothing.
+  TokenAmount keep_at_least = 2;
+  // Maximum sale when the run is sized, in base units of 18 decimals.
+  // Unset means no cap.
+  TokenAmount max_per_run = 3;
+}
+
+// PayoutRuleConversion converts the listed assets into one payout asset,
+// through Swaps placed from the vault, before a run pays. An asset it does
+// not list is never converted.
+message PayoutRuleConversion {
+  // Asset the listed assets are converted into, and the asset of the rule's
+  // one destination, as an AssetConfig.ledger_id from
+  // GET /v1/chain/deposit-withdraw/config.
+  uint32 payout_asset_id = 1;
+  // Assets converted, in asset ID order.
+  repeated PayoutRuleConversionSource sources = 2;
+  // Duration of a conversion that runs as TWAP, in milliseconds, 60000 to
+  // 3600000. A conversion runs as TWAP when its USD value exceeds 10,000 or
+  // its quoted price impact exceeds 0.5%, otherwise at market.
+  uint64 twap_duration_ms = 3;
+}
+
+// VaultPayoutRule is the latest version of one of a broker vault's payout
+// rules.
 message VaultPayoutRule {
-  // Public sub-account ID of the vault.
-  fixed64 vault_account_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
-  // The rule's latest version; zero when the vault has no rule, and every
-  // other rule field is then unset.
+  // Public ID of the rule, as chain.withdraw.v1.AutoWithdrawRule.rule_id.
+  fixed64 rule_id = 12 [(polyester.api.id_kind) = ID_KIND_AUTO_WITHDRAW_RULE];
+  // The rule's latest version.
   uint32 rule_version = 2;
+  // The rule's label; empty when it has none.
+  string name = 13;
   // Whether the rule runs: it runs only while enabled and without a pause.
   bool enabled = 3;
   // When the rule runs.
   chain.withdraw.v1.AutoWithdrawSchedule schedule = 4;
-  // One destination per paid asset, in asset_id order.
-  repeated PayoutRuleDestination destinations = 5;
+  // How the rule's payouts are sized.
+  oneof payout {
+    // Pays each destination's balance above what it keeps.
+    PayoutRuleSweep sweep = 14;
+  }
+  // Set on a rule that converts assets into one payout asset before it
+  // pays; unset pays every asset in kind.
+  PayoutRuleConversion conversion = 15;
   // Set when the rule paused itself; an Owner or Finance member resumes it.
   chain.withdraw.v1.AutoWithdrawPause pause = 6;
-  // Least USD value one payout of the rule pays, in base units of 18
-  // decimals; unset when the rule has no USD minimum.
-  TokenAmount min_usd_value = 7;
   // When the rule's latest version was set.
   google.protobuf.Timestamp updated_at = 8;
-  // Every asset the vault holds or was ever credited in that the rule pays
-  // no destination for, in asset_id order; every such asset when the vault
-  // has no rule. On a rule with a payout asset, each run converts those with
-  // a balance into the payout asset before it pays (see payout_asset_id).
-  repeated AssetWithoutDestination assets_without_destination = 9;
-  // Asset every other asset with a balance is converted into, through a
-  // Swap placed from the vault, before a run pays it, as an
-  // AssetConfig.ledger_id from GET /v1/chain/deposit-withdraw/config; zero
-  // when the rule pays every asset in kind. When set, destinations has
-  // exactly one entry, for this asset.
-  uint32 payout_asset_id = 10;
-  // Duration of a conversion that runs as TWAP, in milliseconds, 60000 to
-  // 3600000. A conversion runs as TWAP when its USD value exceeds 10,000 or
-  // its quoted price impact exceeds 0.5%, otherwise at market. Zero when
-  // the rule has no payout asset.
-  uint64 conversion_twap_duration_ms = 11;
+}
+
+// VaultPayoutRules is one broker vault's payout rules and the assets they
+// leave in the vault.
+message VaultPayoutRules {
+  // Public sub-account ID of the vault.
+  fixed64 vault_account_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
+  // The latest version of each rule of the vault that is not deleted,
+  // oldest rule first; empty when the vault has no rule. A vault holds at
+  // most one rule.
+  repeated VaultPayoutRule rules = 2;
+  // Every asset the vault holds or was ever credited in that no rule pays a
+  // destination for, in asset_id order; every such asset when the vault has
+  // no rule. A rule's conversion converts those of its source assets with a
+  // balance into its payout asset before it pays.
+  repeated AssetWithoutDestination assets_without_destination = 3;
 }
 
 // ListVaultPayoutRulesRequest reads the payout rules of the broker's vaults.
@@ -1594,7 +1654,7 @@ message ListVaultPayoutRulesRequest {
 message ListVaultPayoutRulesResponse {
   // One entry per vault, at most limit vaults, vaults without a rule
   // included.
-  repeated VaultPayoutRule rules = 1;
+  repeated VaultPayoutRules vaults = 3;
   // Opaque exclusive keyset cursor. Empty when no more results exist.
   string next_page_token = 2;
 }
@@ -1862,9 +1922,9 @@ message VaultAllowlistEntry {
   // Whether payable_from is still in the future when the allowlist was
   // read.
   bool cooling_down = 7;
-  // Whether the latest version of the vault's payout rule pays this
-  // destination, enabled or paused. A destination a rule pays cannot be
-  // removed: change the rule first.
+  // Whether the latest version of one of the vault's payout rules that is
+  // not deleted pays this destination, enabled or paused. A destination a
+  // rule pays cannot be removed: change or delete the rule first.
   bool used_by_payout_rule = 8;
 }
 
@@ -2031,8 +2091,9 @@ message RequestVaultAllowlistChangeResponse {
 // DEADLINE_EXCEEDED with 504: the outcome is unknown and a retry may create
 // another key, so list the broker's keys before retrying.
 service QuickSwapBrokerService {
-  // List recorded broker provisioning, membership, invitation, ownership and
-  // vault allowlist activity. Requires an Owner, Admin or Finance session.
+  // List broker provisioning, membership, invitation and ownership events, along
+  // with changes to vault allowlists, auto-withdraw rules and default deposit
+  // destinations. Requires an Owner, Admin or Finance session.
   rpc ListBrokerActivity(ListBrokerActivityRequest) returns (ListBrokerActivityResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.error_codes) = "ACTION_DENIED";
@@ -2042,7 +2103,7 @@ service QuickSwapBrokerService {
     option (google.api.http) = {get: "/v1/quickswap/brokers/{broker}/activity"};
     option (gnostic.openapi.v3.operation) = {
       summary: "List broker activity"
-      description: "Read recorded broker activity, newest first, with an Owner, Admin or Finance session."
+      description: "Read broker provisioning, membership, invitation and ownership events and changes to vault allowlists, auto-withdraw rules and default deposit destinations, newest first. Requires an Owner, Admin or Finance session."
       tags: "QuickSwap Broker"
     };
   }
@@ -2543,7 +2604,8 @@ service QuickSwapBrokerService {
     };
   }
 
-  // ListUpcomingPayouts previews the next payout run of each vault.
+  // ListUpcomingPayouts previews the next payout run of each payout rule of
+  // each vault.
   //
   // The preview uses the vault's balances now: when the run starts, whether
   // it would pay, and per asset what it would pay, what would stay and why,
@@ -2569,12 +2631,14 @@ service QuickSwapBrokerService {
     };
   }
 
-  // ListVaultPayoutRules reads the payout rule of each of the broker's vaults.
+  // ListVaultPayoutRules reads the payout rules of each of the broker's
+  // vaults.
   //
-  // Each vault also lists the assets it holds or was credited in that its
-  // rule pays no destination for, and the payout asset its rule converts
-  // them into, if any. Every broker role and the broker's API keys can read,
-  // without step-up; only Owner and Finance members change rules.
+  // Each vault lists the latest version of each of its rules that is not
+  // deleted, with its rule_id, and the assets it holds or was credited in
+  // that no rule pays a destination for. Every broker role and the broker's
+  // API keys can read, without step-up; only Owner and Finance members
+  // change rules.
   //
   // Errors:
   // - NOT_FOUND: BROKER_NOT_FOUND or VAULT_NOT_FOUND.
@@ -2590,7 +2654,7 @@ service QuickSwapBrokerService {
     option (polyester.api.error_codes) = "VAULT_NOT_FOUND";
     option (gnostic.openapi.v3.operation) = {
       summary: "List vault payout rules"
-      description: "Read the payout rule of each of the broker's vaults and the assets it pays no destination for."
+      description: "Read the payout rules of each of the broker's vaults and the assets no rule pays a destination for."
       tags: "QuickSwap Broker"
     };
   }
@@ -2631,7 +2695,7 @@ service QuickSwapBrokerService {
   //
   // Errors:
   // - NOT_FOUND: BROKER_NOT_FOUND or VAULT_NOT_FOUND.
-  // - UNAVAILABLE: the allowlist or the vault's payout rule cannot be read;
+  // - UNAVAILABLE: the allowlist or the vault's payout rules cannot be read;
   //   no partial list is returned.
   rpc ListVaultAllowlist(ListVaultAllowlistRequest) returns (ListVaultAllowlistResponse) {
     option (polyester.api.authentication_methods) = BROKER_API_KEY;
