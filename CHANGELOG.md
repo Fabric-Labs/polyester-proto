@@ -3,6 +3,14 @@
 Public contract publications to `develop`, newest first. Each entry lists
 the change notes it published; read them under `changes/`.
 
+## 2026-12-11 — develop-20261211T050006Z
+
+orders/triggers: TRAILING_LIMIT_PRICE_BUY_ONLY (329) for a maximum price on a selling trailing stop; lending permissions and per-method errors; withdrawals: remove WITHDRAWALS_PAUSED (52).
+
+- [2026-12-09T0503Z-orders-v1](changes/2026-12-09T0503Z-orders-v1.md): changed `orders.v1.OrdersService`, `triggers.v1.TriggersService`. **Breaking.**
+- [2026-12-10T0244Z-lending-v1](changes/2026-12-10T0244Z-lending-v1.md): added `lending.v1.LendingReadService`, `lending.v1.LendingSettingsService`, `lending.v1.LendingExplorerService`, `auth.v1.PolicyService`, `auth.v1.SubaccountService`, `auth.v1.SubaccountRoleService`, `auth.v1.SubaccountViewService`.
+- [2026-12-10T2158Z-chain-withdraw-v1](changes/2026-12-10T2158Z-chain-withdraw-v1.md): removed `chain.withdraw.v1.WithdrawService`, `chain.withdraw.v1.AutoWithdrawService`, `swap.quickswap.v1.QuickSwapBrokerService`. **Breaking.**
+
 ## 2026-12-10 — develop-20261210T204424Z
 
 Auto-withdraw rules with sweep and keep-at-least sizing, Quick Swap destination minimum reason, OCO leg order limit, strategies share-sized refusal codes, trigger and notification updates.
