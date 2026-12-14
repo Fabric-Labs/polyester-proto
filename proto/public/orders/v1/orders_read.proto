@@ -3,6 +3,7 @@ syntax = "proto3";
 package orders.v1;
 
 import "buf/validate/validate.proto";
+import "google/api/field_behavior.proto";
 import "google/protobuf/timestamp.proto";
 import "ledger/v1/catalog.proto";
 import "orders/v1/orders.proto";
@@ -103,9 +104,10 @@ enum CancelReason {
   CANCEL_REASON_STRATEGY_CANCEL = 15;
   // The exchange canceled the order for a reason it does not name.
   CANCEL_REASON_SYSTEM = 16;
-  // The market was halted: the exchange canceled every open order of the
-  // market. Fills before the cancel stand. The market refuses new orders until
-  // it trades again.
+  // The exchange stopped the market to protect its integrity and canceled its
+  // open orders. Fills before cancellation stand. The market refuses new
+  // orders until it trades again. A change to the halted pair status alone
+  // does not cancel orders with this reason.
   CANCEL_REASON_MARKET_HALTED = 17;
   // The order's attached take-profit, stop-loss or trailing stop fired while
   // the order still rested: the exchange canceled the order's unfilled
@@ -256,7 +258,8 @@ message AttachedRiskLegState {
   Status status = 1 [(buf.validate.field).enum.defined_only = true];
   // Time the leg was armed, in nanoseconds since epoch (UTC). Zero if not armed.
   uint64 armed_ts_ns = 2;
-  // Time the leg reached a terminal state, in nanoseconds since epoch (UTC). Zero if not terminal.
+  // Time the leg reached a terminal state, in nanoseconds since epoch (UTC).
+  // Set only when `status` is `COMPLETED` or `CANCELED` or `FAILED`.
   uint64 terminal_ts_ns = 3;
   // Trigger identifier for this attached-risk leg.
   optional fixed64 trigger_id = 4 [(polyester.api.id_kind) = ID_KIND_TRIGGER];
@@ -407,15 +410,19 @@ message Order {
   int64 orig_qty_scaled = 12;
   // Cumulative filled quantity across the lineage through this generation,
   // scaled by the pair's base_quantity_scale from GetSpotConfig for symbol_id.
+  // Example: Zero when `status` is `PENDING` or `REJECTED`.
+  // Equal to `orig_qty_scaled` when `status` is `FILLED`.
   int64 cum_qty_scaled = 13;
   // Cumulative filled base quantity inherited from predecessors when this
   // replacement was accepted, scaled by the pair's base_quantity_scale from
   // GetSpotConfig for symbol_id. Zero for the original order and immutable
   // within a generation. cum_qty_scaled minus this value is the quantity
   // executed by this generation, not the quantity new to a client session.
+  // Zero when `cum_qty_scaled` is zero.
   int64 inherited_cum_qty_scaled = 33;
   // Remaining working quantity scaled by the pair's base_quantity_scale from
-  // GetSpotConfig for symbol_id. Zero for terminal orders.
+  // GetSpotConfig for symbol_id.
+  // Zero when `status` is `FILLED` or `CANCELED` or `REJECTED`.
   int64 leaves_qty_scaled = 20;
   // Iceberg display quantity the order was placed with, scaled by the pair's
   // base_quantity_scale from GetSpotConfig for symbol_id: the most of the
@@ -439,11 +446,12 @@ message Order {
   // Average execution price across the lineage through this generation,
   // in quote units scaled by 1e9, rounded down. Zero if no fills.
   // avg_price_e18 carries the exact average.
+  // Zero when `cum_qty_scaled` is zero.
   int64 avg_price_ticks = 14;
   // Average execution price across the lineage through this generation, in
   // quote units scaled by 1e18: the exact executed quote amount divided by
-  // cum_qty_scaled, rounded half to even at the 18th decimal. Unset if no
-  // fills.
+  // cum_qty_scaled, rounded half to even at the 18th decimal.
+  // Omitted when `cum_qty_scaled` is zero.
   polyester.type.v1.U128 avg_price_e18 = 36;
   // Exact quote amount of the fills across the lineage through this
   // generation, before fees: the sum over the fills of their quantity,
@@ -468,6 +476,7 @@ message Order {
   // is this amount less fee_total's amount_e18, or plus it when fee_total's
   // is_rebate is true. What it did not receive is
   // submitted_quote_proceeds_scaled less this amount.
+  // Omitted when `cum_qty_scaled` is zero.
   polyester.type.v1.U128 cum_notional = 37;
   // Total fee of the fills across the lineage through this generation, net
   // of rebates, in the order's fee asset. A fill's fee is recorded once the
@@ -485,6 +494,7 @@ message Order {
   // with a filled quantity above zero, read the order by its ID, and read it
   // again, a few hundred milliseconds apart, until the fee total's quantity
   // equals the order's filled quantity.
+  // Omitted when `cum_qty_scaled` is zero.
   OrderFeeTotal fee_total = 38;
   // Price in quote units scaled by 1e9. For a LIMIT order, its limit price.
   // For a MARKET order, whatever placed it, its protection price: the worst
@@ -504,15 +514,16 @@ message Order {
   int64 price_ticks = 15;
   // Creation timestamp in nanoseconds since epoch (UTC).
   uint64 created_ts_ns = 16;
-  // Terminal timestamp in nanoseconds since epoch (UTC). Zero for open orders.
+  // Terminal timestamp in nanoseconds since epoch (UTC).
+  // Zero when `status` is `PENDING` or `PENDING_CANCEL` or `WORKING`.
   uint64 terminal_ts_ns = 17;
 
   // For a REJECTED order, why it was refused: the same error code the Orders
-  // API returns for the same refusal. Not set for every other status; JSON and
-  // REST responses then omit it.
+  // API returns for the same refusal.
+  // Set only when `status` is `REJECTED`.
   ErrorCode reject_reason = 34;
-  // For a CANCELED order, why it ended. Not set for every other status; JSON
-  // and REST responses then omit it.
+  // Why the order ended.
+  // Set only when `status` is `CANCELED`.
   CancelReason cancel_reason = 35;
   // Attached risk controls + runtime state on the parent order.
   // Empty when no attached risk exists. Order reads include it only when the
@@ -1003,6 +1014,7 @@ message GetModifyOrderResultRequest {
   // The request_id ModifyOrder was sent with: 1 to 64 ASCII characters
   // using letters, digits, period, underscore, colon, slash, or hyphen.
   string request_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
     (buf.validate.field).string.min_len = 1,
     (buf.validate.field).string.max_len = 64,
     (buf.validate.field).string.pattern = "^[A-Za-z0-9._:/-]+$"

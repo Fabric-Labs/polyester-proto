@@ -7,8 +7,11 @@ import "auth/v1/subaccounts.proto";
 import "buf/validate/validate.proto";
 import "gnostic/openapi/v3/annotations.proto";
 import "google/protobuf/timestamp.proto";
+import "lending/v1/lending.proto";
+import "lending/v1/lending_explorer.proto";
 import "orders/v1/orders.proto";
 import "polyester/api/options.proto";
+import "polyester/type/v1/auto_withdraw_funds_location.proto";
 import "polyester/type/v1/u128.proto";
 import "strategies/v1/strategies.proto";
 import "swap/quickswap/v1/quickswap_broker.proto";
@@ -94,6 +97,24 @@ enum NotificationType {
   // A bot paused. Category BOTS; detail bot. A pause after an environment
   // reset is not notified: the reset is announced apart.
   BOT_PAUSED = 12;
+  // A trading account can no longer add risk because its worst-case health
+  // fell below initial margin. Category LENDING; detail margin_restricted.
+  MARGIN_RESTRICTED = 13;
+  // A liquidation began after a confirmed maintenance margin breach.
+  // Category LENDING; detail liquidation_started.
+  LIQUIDATION_STARTED = 14;
+  // A liquidation closed. Category LENDING; detail liquidation_ended.
+  LIQUIDATION_ENDED = 15;
+  // Deposits and withdrawals paused while a lending pool covers a loss.
+  // Category LENDING; detail lending_pool_covering.
+  LENDING_POOL_COVERING = 16;
+  // Calls of a bot's code keep failing. Category BOTS; detail bot. A bot gets
+  // at most one a day, once 3 calls of its code failed since the first of
+  // them.
+  BOT_CALLS_FAILING = 17;
+  // A bot that was told its code kept failing runs without error again.
+  // Category BOTS; detail bot.
+  BOT_CALLS_RECOVERED = 18;
 }
 
 // NotificationCategory groups notification types for filtering and counts.
@@ -110,6 +131,8 @@ enum NotificationCategory {
   AUTO_WITHDRAW = 3;
   // The caller's trading bots.
   BOTS = 4;
+  // Lending pools and the account's margin and liquidations.
+  LENDING = 5;
 }
 
 // ReadState filters notifications by whether the caller has read them.
@@ -158,7 +181,77 @@ message Notification {
     AutoWithdrawNotice auto_withdraw = 15;
     // The bot it is about.
     BotNotice bot = 16;
+    // The trading account became restricted.
+    MarginRestrictedNotice margin_restricted = 17;
+    // The liquidation opened.
+    LiquidationStartedNotice liquidation_started = 18;
+    // The liquidation closed.
+    LiquidationEndedNotice liquidation_ended = 19;
+    // The lending pool began covering a loss.
+    LendingPoolCoveringNotice lending_pool_covering = 20;
   }
+}
+
+// MarginRestrictedNotice reports when a trading account stopped being able
+// to add risk. Read the lending account for its current state.
+message MarginRestrictedNotice {
+  // Public ID of the affected trading account.
+  fixed64 trading_account_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT, (buf.validate.field).fixed64.gt = 0];
+  // When the account became restricted.
+  google.protobuf.Timestamp restricted_at = 2 [(buf.validate.field).required = true];
+  // Health factor with open orders valued at their worst outcomes, as a
+  // decimal ratio. Omitted when unavailable for the restriction time.
+  optional string worst_case_health_factor = 3 [(buf.validate.field).string = {
+    max_len: 64
+    pattern: "^[0-9]+([.][0-9]+)?$"
+  }];
+}
+
+// LiquidationStartedNotice reports the start of a liquidation.
+message LiquidationStartedNotice {
+  // Public ID of the affected trading account.
+  fixed64 trading_account_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT, (buf.validate.field).fixed64.gt = 0];
+  // Public ID of the liquidation receipt.
+  fixed64 receipt_id = 2 [(polyester.api.id_kind) = ID_KIND_LIQUIDATION_RECEIPT, (buf.validate.field).fixed64.gt = 0];
+  // When the liquidation began.
+  google.protobuf.Timestamp started_at = 3 [(buf.validate.field).required = true];
+  // Health factor at the start of liquidation, as a decimal ratio.
+  string health_factor = 4 [(buf.validate.field).string = {
+    max_len: 64
+    pattern: "^[0-9]+([.][0-9]+)?$"
+  }];
+}
+
+// LiquidationEndedNotice reports the outcome of a liquidation.
+message LiquidationEndedNotice {
+  // Public ID of the affected trading account.
+  fixed64 trading_account_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT, (buf.validate.field).fixed64.gt = 0];
+  // Public ID of the liquidation receipt.
+  fixed64 receipt_id = 2 [(polyester.api.id_kind) = ID_KIND_LIQUIDATION_RECEIPT, (buf.validate.field).fixed64.gt = 0];
+  // When the liquidation ended.
+  google.protobuf.Timestamp ended_at = 3 [(buf.validate.field).required = true];
+  // Why the liquidation ended, as stated on its receipt.
+  lending.v1.LiquidationEndReason end_reason = 4 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).enum.defined_only = true
+  ];
+}
+
+// LendingPoolCoveringNotice reports that a lending pool started covering a
+// loss. Read the pool for its current status.
+message LendingPoolCoveringNotice {
+  // Numeric ID of the pool's asset.
+  uint32 asset_id = 1 [(buf.validate.field).uint32.gt = 0];
+  // Which lending pool of the asset is covering the loss.
+  lending.v1.PoolKind pool_kind = 2 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).enum.defined_only = true
+  ];
+  // When the pool began covering the loss.
+  google.protobuf.Timestamp started_at = 3 [(buf.validate.field).required = true];
+  // Amount the pool still had to cover at that time, in pool asset units
+  // scaled by 10^18. This is the pending loss shown on the pool.
+  polyester.type.v1.U128 pending_loss_e18 = 4 [(buf.validate.field).required = true];
 }
 
 // PriceAlertNotice is a price alert that fired, as it was when it fired.
@@ -554,6 +647,34 @@ message BotNotice {
   strategies.v1.Bot.PauseReason pause_reason = 7 [(buf.validate.field).enum.defined_only = true];
   // BOT_PAUSED only: when the bot paused.
   google.protobuf.Timestamp paused_at = 8;
+  // BOT_CALLS_FAILING and BOT_CALLS_RECOVERED: the bot's failed calls. Not
+  // set for the other types.
+  BotNoticeCallFailures call_failures = 9;
+}
+
+// BotNoticeCallFailures is a run of a bot's failed calls, as
+// Bot.call_failures reported it.
+message BotNoticeCallFailures {
+  // BOT_CALLS_FAILING: how many calls of the bot's code had failed since the
+  // first of them when the notification was created. BOT_CALLS_RECOVERED:
+  // how many failed before it recovered. At least 1.
+  uint32 failed_calls = 1 [(buf.validate.field).uint32.gt = 0];
+  // When the first of them failed.
+  google.protobuf.Timestamp since = 2 [(buf.validate.field).required = true];
+  // The handler the first of them ran, for example on_candle.
+  string first_handler = 3 [(buf.validate.field).string.pattern = "^on_[a-z_]{1,29}$"];
+  // BOT_CALLS_RECOVERED only: when the last handler that failed ran without
+  // error.
+  google.protobuf.Timestamp recovered_at = 4;
+  // BOT_CALLS_FAILING only: the latest failed call's error when the
+  // notification was created, which the bot's own code produced, as the
+  // notification's text shows it: one line of plain text, at most 200
+  // characters and 512 bytes of UTF-8, ending with "…" when shortened. Line
+  // breaks and control or format characters read as spaces, and brackets,
+  // angle brackets, backticks, asterisks, underscores, tildes and links'
+  // "://" and "www." read as look-alikes, so that nothing shows it as
+  // markup or a link. A request may set at most 512 bytes of UTF-8.
+  string latest_error = 5 [(buf.validate.field).string.max_bytes = 512];
 }
 
 // BotNoticeRefusals is a run of a bot's orders refused or not sent, as
@@ -814,29 +935,6 @@ service NotificationService {
   }
 }
 
-// AutoWithdrawFundsLocation is where the funds of a failed auto-withdraw
-// payout are, as chain.withdraw.v1.AutoWithdrawStepState STEP_FAILED
-// describes it.
-enum AutoWithdrawFundsLocation {
-  // Not set: the notice is not of a failed payout.
-  FUNDS_LOCATION_UNSPECIFIED = 0;
-  // The payout failed before it left the account: the funds stay on the
-  // account.
-  FUNDS_ON_ACCOUNT = 1;
-  // Zipper rejected the withdrawal: amount_e18 less its network fee is
-  // refunded, as zTokens, to the account's smart account wallet, not to the
-  // account's balance, and the network fee is not refunded.
-  FUNDS_REFUNDED_TO_SMART_ACCOUNT_WALLET = 2;
-  // The withdrawal's execution failed after its destination transaction was
-  // sent: Zipper reviews it and settles it outside Polyester Chain; nothing
-  // is returned to the account.
-  FUNDS_SETTLED_OUTSIDE_POLYESTER_CHAIN = 3;
-  // The withdrawal was accepted, but how it ended, and so where its funds
-  // are, could not be confirmed. No later notice updates it: check the
-  // account's Funding and Trading balances.
-  FUNDS_LOCATION_UNCONFIRMED = 4;
-}
-
 // AutoWithdrawNotice is one auto-withdraw payout outcome or rule pause, as
 // the auto-withdraw records show it. The notification's type says which.
 // Read the rule with chain.withdraw.v1.AutoWithdrawService.GetAutoWithdrawRule
@@ -889,7 +987,7 @@ message AutoWithdrawNotice {
   // show it).
   string tx_hash = 11;
   // Where the funds are; set only for AUTO_WITHDRAW_PAYOUT_FAILED.
-  AutoWithdrawFundsLocation funds_location = 12;
+  polyester.type.v1.AutoWithdrawFundsLocation funds_location = 12;
   // Machine-readable reason: for AUTO_WITHDRAW_PAYOUT_FAILED, the failed
   // step's reason (chain.withdraw.v1.AutoWithdrawStep.reason), such as
   // withdrawal_refused, withdrawal_released or withdrawal_failed; for
@@ -900,6 +998,9 @@ message AutoWithdrawNotice {
   // When it happened: when the payout completed, failed or was skipped, or
   // when the rule paused.
   google.protobuf.Timestamp occurred_at = 14;
+  // The rule's label on rule_version; empty when that version had none.
+  // Renaming or deleting the rule later never changes it.
+  string rule_name = 15;
 }
 
 // TelegramLinkNotice is a Telegram account linked to the caller's account, as

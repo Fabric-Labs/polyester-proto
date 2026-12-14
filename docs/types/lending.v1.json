@@ -139,6 +139,65 @@
       }
     },
     {
+      "name": "lending.v1.CancelWithdrawalRequest",
+      "kind": "message",
+      "doc": "CancelWithdrawalRequest cancels the queued part of one withdrawal, named\n by its public ID.",
+      "message": {
+        "fields": [
+          {
+            "idKind": "acc",
+            "name": "subaccount_id",
+            "jsonName": "subaccountId",
+            "number": 1,
+            "doc": "Subaccount that owns the withdrawal; omit for the caller's root account.\n Above 0 when set.\n\nPublic ID. ConnectRPC carries it as fixed64 (a decimal string in JSON).",
+            "protoScalar": "fixed64",
+            "jsonType": "string",
+            "format": "uint64",
+            "validate": {
+              "number": {
+                "gt": "0"
+              }
+            }
+          },
+          {
+            "idKind": "lrq",
+            "name": "lending_request_id",
+            "jsonName": "lendingRequestId",
+            "number": 2,
+            "doc": "Public ID of the withdrawal, from WithdrawResponse or the request\n lookup, of the account named above: an ID is unique within its account\n only. A request_id is never enough to cancel.\n\nPublic ID. ConnectRPC carries it as fixed64 (a decimal string in JSON).",
+            "protoScalar": "fixed64",
+            "jsonType": "string",
+            "format": "uint64",
+            "validate": {
+              "number": {
+                "gt": "0"
+              }
+            }
+          },
+          {
+            "name": "not_after",
+            "jsonName": "notAfter",
+            "number": 3,
+            "doc": "Deadline of this cancel, inclusive, unrelated to the withdrawal's own:\n the cancel is taken only at or before it, and must be at most 15\n minutes after the moment it is taken. Required.",
+            "protoRef": "google.protobuf.Timestamp",
+            "jsonType": "string",
+            "format": "date-time",
+            "validate": {
+              "required": true
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "lending.v1.CancelWithdrawalResponse",
+      "kind": "message",
+      "doc": "CancelWithdrawalResponse says the cancel was taken. Its outcome is the\n withdrawal's: cancelled with what had been paid by then, or already paid\n in full. The request lookup reads it.",
+      "message": {
+        "fields": []
+      }
+    },
+    {
       "name": "lending.v1.ClaimSale",
       "kind": "message",
       "doc": "ClaimSale is the sale of a claim on a lending pool, held as collateral,\n to a backstop of the debt's pool.",
@@ -373,7 +432,7 @@
     {
       "name": "lending.v1.ErrorCode",
       "kind": "enum",
-      "doc": "ErrorCode identifies the stable, machine-readable errors of the lending\n read, settings and explorer APIs. REST answers the value name as the\n problem code. Each RPC's comment says which codes it returns.",
+      "doc": "ErrorCode identifies the stable, machine-readable errors of the lending\n command, read, settings and explorer APIs. REST answers the value name as\n the problem code. Each RPC's comment says which codes it returns.",
       "enum": {
         "values": [
           {
@@ -404,7 +463,7 @@
           {
             "name": "STEP_UP_REQUIRED",
             "number": 6,
-            "doc": "The change switches margin on, which needs a session login and a fresh,\n single-use step-up proof; the request carried none, or one that was\n already used or expired. Complete a step-up challenge and send the\n request again with its proof. PermissionDenied."
+            "doc": "The change switches margin on and the step-up proof is missing, invalid\n or expired. A proof used by a completed request returns\n AUTH_STEP_UP_PROOF_CONSUMED. A proof already claimed by another request\n returns AUTH_STEP_UP_ALREADY_CLAIMED. Complete a fresh step-up and send\n the request again with the new proof. PermissionDenied."
           },
           {
             "name": "RECEIPT_NOT_FOUND",
@@ -424,12 +483,102 @@
           {
             "name": "SETTINGS_CHANGE_PENDING",
             "number": 10,
-            "doc": "The previous change to this setting is still being applied to the\n account's trading, so a new one cannot be taken yet. Nothing was\n written. Retry once the previous change is in force. Never answered to\n a change that only switches margin off: switching margin off is taken\n even while an earlier change, an enable included, is being applied.\n Aborted."
+            "doc": "An earlier change is still being applied to the account's trading, so a\n new one cannot be taken yet: for the account's lending settings, a\n change to any of their fields; for auto-lend, a change to that pool's\n setting. Nothing was written. Retry once the earlier change is in\n force. Never answered to a change that only switches margin off:\n switching margin off is not held back by an earlier change, an enable\n included, though it still needs its authority and the current revision.\n Aborted."
           },
           {
             "name": "ACCOUNT_NOT_READY",
             "number": 11,
             "doc": "The account is not ready for lending settings yet. Nothing was written.\n FailedPrecondition."
+          },
+          {
+            "name": "NOT_AFTER_REQUIRED",
+            "number": 12,
+            "doc": "The supply or withdrawal carried no not_after. Every copy of it is\n refused the same way, so it never took effect: send the intent again at\n once, with a deadline. InvalidArgument."
+          },
+          {
+            "name": "NOT_AFTER_TOO_FAR",
+            "number": 13,
+            "doc": "not_after is more than 15 minutes after the time the request was taken.\n This request can never take effect: send the intent again at once as a\n new request, with a new request_id and a nearer deadline.\n InvalidArgument."
+          },
+          {
+            "name": "REQUEST_EXPIRED",
+            "number": 14,
+            "doc": "This delivery arrived after not_after and was refused; no later one can\n take effect. An earlier delivery of the same request may have: look the\n request up, and do not send the intent under a new request_id while the\n answer is UNRESOLVED. FailedPrecondition."
+          },
+          {
+            "name": "REQUEST_ID_IN_USE",
+            "number": 15,
+            "doc": "The request_id is held by a queued withdrawal of the account. A\n request_id is never used twice. This request stays alive until its\n not_after. FailedPrecondition."
+          },
+          {
+            "name": "REQUEST_ID_CONFLICT",
+            "number": 16,
+            "doc": "The request_id was already taken, within its 15 minutes, for other\n terms: another command, pool, amount, expected revision or not_after.\n Use a new request_id for a new request. FailedPrecondition."
+          },
+          {
+            "name": "POSITION_CHANGED",
+            "number": 17,
+            "doc": "The position's revision is not expected_position_revision, and nothing\n moved. ErrorDetail.current_position_revision carries the current one.\n Below it, the request can never take effect: read the account and\n decide again. Above it, the request stays alive until its not_after.\n FailedPrecondition."
+          },
+          {
+            "name": "POSITION_REVISION_EXHAUSTED",
+            "number": 18,
+            "doc": "The position's revision count, or the account's count of lending\n requests taken, has reached its bound, so the position, or the account,\n takes no further supply or withdrawal. Nothing moved. Final.\n FailedPrecondition."
+          },
+          {
+            "name": "POOL_UNAVAILABLE",
+            "number": 19,
+            "doc": "The pool cannot take a request now: its current state is not known yet.\n Nothing was taken; the request stays alive until its not_after, and the\n same request may be sent again. Unavailable."
+          },
+          {
+            "name": "INSUFFICIENT_FUNDS",
+            "number": 20,
+            "doc": "The free balance does not cover the supply, or the free part of the\n position does not cover the withdrawal, or a withdrawal of everything\n found nothing free. The request stays alive until its not_after.\n FailedPrecondition."
+          },
+          {
+            "name": "REQUEST_RECEIPTS_EXHAUSTED",
+            "number": 21,
+            "doc": "The account has too many requests in flight to take another now. Keep\n the same request_id and terms, and send it again later; it stays alive\n until its not_after. ResourceExhausted."
+          },
+          {
+            "name": "POSITIONS_FULL",
+            "number": 22,
+            "doc": "No new lending position can be opened for the account now. Keep the\n same request_id and terms, and send it again later; it stays alive\n until its not_after. ResourceExhausted."
+          },
+          {
+            "name": "REQUEST_IN_PROGRESS",
+            "number": 23,
+            "doc": "An earlier copy of the same request is still being taken. Send the same\n request again, with the same request_id and terms: it answers as the\n first copy did. Never a final refusal. Unavailable."
+          },
+          {
+            "name": "OVERLOADED",
+            "number": 24,
+            "doc": "The service had too many requests waiting to reach the account to take\n this one now. Nothing was sent, so nothing was taken: send the same\n request again shortly. Unavailable."
+          },
+          {
+            "name": "OUTCOME_UNKNOWN",
+            "number": 25,
+            "doc": "The request was sent but no answer came in time, so whether it was\n taken is not known. Never a final refusal: send the same request again,\n with the same request_id and terms, which answers as the first delivery\n did (a cancel sent again changes nothing), or read the request with the\n request lookup. Unavailable."
+          },
+          {
+            "name": "RATE_LIMIT_EXCEEDED",
+            "number": 29,
+            "doc": "The account's request rate limit, which lending commands share with\n order entry, is exhausted. Nothing was taken: send the same request\n again later, before its not_after. ResourceExhausted."
+          },
+          {
+            "name": "SYSTEM_RATE_LIMITED",
+            "number": 30,
+            "doc": "The venue's shared admission capacity is exhausted right now; the\n account's own limit was not reached. Nothing was taken: send the same\n request again shortly, before its not_after. ResourceExhausted."
+          },
+          {
+            "name": "RATE_LIMIT_POLICY_UNAVAILABLE",
+            "number": 31,
+            "doc": "The account's rate limits cannot be evaluated right now, so the request\n was refused rather than taken without a limit. Nothing was taken: send\n the same request again later, before its not_after. Unavailable."
+          },
+          {
+            "name": "SETTINGS_FROZEN",
+            "number": 32,
+            "doc": "An earlier change to this setting could not be completed, and the\n setting takes no further change until the venue has resolved it. Nothing\n was written. The same request is refused again until then, so do not\n retry it: contact support. Never answered to a change that only\n switches margin off, which is still taken. FailedPrecondition."
           }
         ]
       }
@@ -446,6 +595,15 @@
             "number": 1,
             "doc": "Stable error code.",
             "protoRef": "lending.v1.ErrorCode"
+          },
+          {
+            "name": "current_position_revision",
+            "jsonName": "currentPositionRevision",
+            "number": 2,
+            "doc": "With POSITION_CHANGED only: the position's current revision, the whole\n value, to compare with expected_position_revision. 0 otherwise.",
+            "protoScalar": "fixed64",
+            "jsonType": "string",
+            "format": "uint64"
           }
         ]
       }
@@ -807,6 +965,120 @@
       }
     },
     {
+      "name": "lending.v1.GetLendingRequestRequest",
+      "kind": "message",
+      "doc": "GetLendingRequestRequest names one request of the account: exactly by its\n public ID, or by its request_id, best with its terms.",
+      "message": {
+        "oneofs": [
+          {
+            "name": "target",
+            "required": true,
+            "fields": [
+              "lending_request_id",
+              "request_id"
+            ]
+          }
+        ],
+        "fields": [
+          {
+            "idKind": "acc",
+            "name": "subaccount_id",
+            "jsonName": "subaccountId",
+            "number": 1,
+            "doc": "Subaccount that sent the request; omit for the caller's root account.\n Above 0 when set.\n\nPublic ID. ConnectRPC carries it as fixed64 (a decimal string in JSON).",
+            "protoScalar": "fixed64",
+            "jsonType": "string",
+            "format": "uint64",
+            "validate": {
+              "number": {
+                "gt": "0"
+              }
+            }
+          },
+          {
+            "idKind": "lrq",
+            "name": "lending_request_id",
+            "jsonName": "lendingRequestId",
+            "number": 2,
+            "doc": "Public ID of the request, from the command's answer: exact within the\n account named above, the account the request was taken for.\n\nPublic ID. ConnectRPC carries it as fixed64 (a decimal string in JSON).",
+            "protoScalar": "fixed64",
+            "jsonType": "string",
+            "format": "uint64",
+            "validate": {
+              "number": {
+                "gt": "0"
+              }
+            },
+            "oneof": "target"
+          },
+          {
+            "name": "request_id",
+            "jsonName": "requestId",
+            "number": 3,
+            "doc": "The client's request_id, for a request whose answer was lost.",
+            "protoScalar": "string",
+            "jsonType": "string",
+            "validate": {
+              "string": {
+                "minLen": 1,
+                "maxLen": 64,
+                "pattern": "^[A-Za-z0-9._:/-]+$"
+              }
+            },
+            "oneof": "target"
+          },
+          {
+            "name": "terms",
+            "jsonName": "terms",
+            "number": 4,
+            "doc": "With request_id: the terms the request was sent with. Needed to tell\n this request from another one sent under the same request_id.\n NO_EFFECT is answered only with them. Ignored with lending_request_id.",
+            "protoRef": "lending.v1.LendingRequestTerms"
+          }
+        ]
+      }
+    },
+    {
+      "name": "lending.v1.GetLendingRequestResponse",
+      "kind": "message",
+      "doc": "GetLendingRequestResponse is what can be proved about one request.",
+      "message": {
+        "fields": [
+          {
+            "name": "answer",
+            "jsonName": "answer",
+            "number": 1,
+            "doc": "The answer.",
+            "protoRef": "lending.v1.LendingRequestAnswer"
+          },
+          {
+            "name": "request",
+            "jsonName": "request",
+            "number": 2,
+            "doc": "With ADMITTED: the request, with its terms as taken and its result.",
+            "protoRef": "lending.v1.LendingRequest"
+          },
+          {
+            "name": "unresolved_reason",
+            "jsonName": "unresolvedReason",
+            "number": 3,
+            "doc": "With UNRESOLVED: why.",
+            "protoRef": "lending.v1.UnresolvedReason"
+          },
+          {
+            "idKind": "lrq",
+            "name": "admissions",
+            "jsonName": "admissions",
+            "number": 4,
+            "doc": "With REQUEST_ID_REUSED: the public ID of every request taken under the\n request_id, oldest first. Read each one by its public ID.\n\nPublic ID. ConnectRPC carries it as fixed64 (a decimal string in JSON).",
+            "repeated": true,
+            "protoScalar": "fixed64",
+            "jsonType": "string",
+            "format": "uint64"
+          }
+        ]
+      }
+    },
+    {
       "name": "lending.v1.GetLendingSettingsRequest",
       "kind": "message",
       "doc": "GetLendingSettingsRequest reads an account's lending settings.",
@@ -1154,6 +1426,301 @@
       }
     },
     {
+      "name": "lending.v1.LendingCommand",
+      "kind": "enum",
+      "doc": "LendingCommand is the command a lending request carried.",
+      "enum": {
+        "values": [
+          {
+            "name": "SUPPLY",
+            "number": 1,
+            "doc": "A supply to a pool."
+          },
+          {
+            "name": "WITHDRAW",
+            "number": 2,
+            "doc": "A withdrawal from a pool."
+          }
+        ]
+      }
+    },
+    {
+      "name": "lending.v1.LendingPosition",
+      "kind": "message",
+      "doc": "LendingPosition is what the account has supplied to one pool, valued at\n the pool's last checkpoint (position). Amounts are in whole units of the\n pool's asset scaled by 10^18. A supply in progress is not in it until the\n pool books it; a withdrawal in progress, or waiting in the pool's queue,\n is in it until it is paid.",
+      "message": {
+        "fields": [
+          {
+            "name": "asset_id",
+            "jsonName": "assetId",
+            "number": 1,
+            "doc": "Asset of the pool.",
+            "protoScalar": "uint32",
+            "jsonType": "integer",
+            "format": "uint32"
+          },
+          {
+            "name": "pool_kind",
+            "jsonName": "poolKind",
+            "number": 2,
+            "doc": "Kind of the pool.",
+            "protoRef": "lending.v1.PoolKind"
+          },
+          {
+            "name": "shares",
+            "jsonName": "shares",
+            "number": 3,
+            "doc": "The account's supply shares in the pool.",
+            "protoRef": "polyester.type.v1.U128"
+          },
+          {
+            "name": "value_e18",
+            "jsonName": "valueE18",
+            "number": 4,
+            "doc": "What the shares can claim from the pool, less the account's share of\n any loss: principal_e18 plus interest_e18.",
+            "protoRef": "polyester.type.v1.U128"
+          },
+          {
+            "name": "principal_e18",
+            "jsonName": "principalE18",
+            "number": 5,
+            "doc": "What the account supplied and has not withdrawn.",
+            "protoRef": "polyester.type.v1.U128"
+          },
+          {
+            "name": "interest_e18",
+            "jsonName": "interestE18",
+            "number": 6,
+            "doc": "The interest value_e18 holds above principal_e18.",
+            "protoRef": "polyester.type.v1.U128"
+          },
+          {
+            "name": "position",
+            "jsonName": "position",
+            "number": 7,
+            "doc": "Position of the pool's record at which every figure of this row was\n read.",
+            "protoRef": "lending.v1.PoolRecordPosition"
+          }
+        ]
+      }
+    },
+    {
+      "name": "lending.v1.LendingRequest",
+      "kind": "message",
+      "doc": "LendingRequest is one request that was taken, and where it stands.",
+      "message": {
+        "fields": [
+          {
+            "idKind": "lrq",
+            "name": "lending_request_id",
+            "jsonName": "lendingRequestId",
+            "number": 1,
+            "doc": "Public ID of the request, unique within its account.\n\nPublic ID. ConnectRPC carries it as fixed64 (a decimal string in JSON).",
+            "protoScalar": "fixed64",
+            "jsonType": "string",
+            "format": "uint64"
+          },
+          {
+            "name": "terms",
+            "jsonName": "terms",
+            "number": 2,
+            "doc": "The terms as taken.",
+            "protoRef": "lending.v1.LendingRequestTerms"
+          },
+          {
+            "name": "admitted_at",
+            "jsonName": "admittedAt",
+            "number": 3,
+            "doc": "When the request was taken.",
+            "protoRef": "google.protobuf.Timestamp",
+            "jsonType": "string",
+            "format": "date-time"
+          },
+          {
+            "name": "result",
+            "jsonName": "result",
+            "number": 4,
+            "doc": "Where the request stands.",
+            "protoRef": "lending.v1.LendingRequestResult"
+          },
+          {
+            "name": "settled_e18",
+            "jsonName": "settledE18",
+            "number": 5,
+            "doc": "What the request has booked or paid so far, in whole units of the\n asset scaled by 10^18: the supply booked with DONE, the withdrawal paid\n with QUEUED, DONE or CANCELLED. Absent otherwise.",
+            "protoRef": "polyester.type.v1.U128"
+          },
+          {
+            "name": "pool_refusal",
+            "jsonName": "poolRefusal",
+            "number": 6,
+            "doc": "Why the pool refused it, with POOL_REFUSED.",
+            "protoRef": "lending.v1.PoolRefusal"
+          },
+          {
+            "name": "covered_until",
+            "jsonName": "coveredUntil",
+            "number": 7,
+            "doc": "The time up to which every cancel taken for this withdrawal is in the\n result. A QUEUED result settles a cancel as not applied only when this\n is strictly after the cancel's not_after; at or before it, nothing is\n known yet. Absent while that time cannot be stated.",
+            "protoRef": "google.protobuf.Timestamp",
+            "jsonType": "string",
+            "format": "date-time"
+          },
+          {
+            "name": "withdrawal_queue",
+            "jsonName": "withdrawalQueue",
+            "number": 8,
+            "doc": "Current queue position. Present while this withdrawal is waiting.",
+            "protoRef": "lending.v1.WithdrawalQueue"
+          }
+        ]
+      }
+    },
+    {
+      "name": "lending.v1.LendingRequestAnswer",
+      "kind": "enum",
+      "doc": "LendingRequestAnswer is what the request lookup can prove about a\n request.",
+      "enum": {
+        "values": [
+          {
+            "name": "ADMITTED",
+            "number": 1,
+            "doc": "The request was taken: the request field holds it, with its result."
+          },
+          {
+            "name": "NO_EFFECT",
+            "number": 2,
+            "doc": "The request was not taken and never can be: send the intent again as a\n new request. Answered for a request looked up by request_id with its\n terms, once its not_after has passed and the records prove it."
+          },
+          {
+            "name": "UNRESOLVED",
+            "number": 3,
+            "doc": "Neither can be proved yet: unresolved_reason says why. Never final. Do\n not send the intent under a new request_id meanwhile, and do not count\n it as done: a withdrawal behind it may be queued and paid at any time."
+          }
+        ]
+      }
+    },
+    {
+      "name": "lending.v1.LendingRequestResult",
+      "kind": "enum",
+      "doc": "LendingRequestResult is where a request that was taken stands.",
+      "enum": {
+        "values": [
+          {
+            "name": "PENDING",
+            "number": 1,
+            "doc": "Taken; the pool has not decided yet. Not finished: wait."
+          },
+          {
+            "name": "QUEUED",
+            "number": 2,
+            "doc": "A withdrawal has paid settled_e18 so far and the remainder is waiting\n in the pool's queue. A queued supply is waiting to be priced and has\n yet to be booked."
+          },
+          {
+            "name": "DONE",
+            "number": 3,
+            "doc": "Booked in full (a supply) or paid in full (a withdrawal), for\n settled_e18."
+          },
+          {
+            "name": "CANCELLED",
+            "number": 4,
+            "doc": "A withdrawal whose queued rest was cancelled, after paying settled_e18."
+          },
+          {
+            "name": "POOL_REFUSED",
+            "number": 5,
+            "doc": "The pool refused the request and nothing moved: pool_refusal says why.\n Final, so the intent may be sent again as a new request at once."
+          }
+        ]
+      }
+    },
+    {
+      "name": "lending.v1.LendingRequestTerms",
+      "kind": "message",
+      "doc": "LendingRequestTerms are a request's terms, as it was sent.",
+      "message": {
+        "fields": [
+          {
+            "name": "asset_id",
+            "jsonName": "assetId",
+            "number": 1,
+            "doc": "Asset of the pool: an asset ID above 0 and below 2^29.",
+            "protoScalar": "uint32",
+            "jsonType": "integer",
+            "format": "uint32",
+            "validate": {
+              "number": {
+                "gt": "0",
+                "lt": "536870912"
+              }
+            }
+          },
+          {
+            "name": "pool_kind",
+            "jsonName": "poolKind",
+            "number": 2,
+            "doc": "Kind of the pool. Required.",
+            "protoRef": "lending.v1.PoolKind",
+            "validate": {
+              "required": true,
+              "enum": {
+                "definedOnly": true
+              }
+            }
+          },
+          {
+            "name": "command",
+            "jsonName": "command",
+            "number": 3,
+            "doc": "The command. Required.",
+            "protoRef": "lending.v1.LendingCommand",
+            "validate": {
+              "required": true,
+              "enum": {
+                "definedOnly": true
+              }
+            }
+          },
+          {
+            "name": "amount_e18",
+            "jsonName": "amountE18",
+            "number": 4,
+            "doc": "The amount, in whole units of the asset scaled by 10^18. Absent for a\n withdrawal of everything.",
+            "protoRef": "polyester.type.v1.U128"
+          },
+          {
+            "name": "all",
+            "jsonName": "all",
+            "number": 5,
+            "doc": "A withdrawal of everything the position held free.",
+            "protoScalar": "bool",
+            "jsonType": "boolean"
+          },
+          {
+            "name": "not_after",
+            "jsonName": "notAfter",
+            "number": 6,
+            "doc": "The request's deadline, inclusive. Required.",
+            "protoRef": "google.protobuf.Timestamp",
+            "jsonType": "string",
+            "format": "date-time",
+            "validate": {
+              "required": true
+            }
+          },
+          {
+            "name": "expected_position_revision",
+            "jsonName": "expectedPositionRevision",
+            "number": 7,
+            "doc": "A withdrawal's expected_position_revision, when it had one.",
+            "protoScalar": "fixed64",
+            "jsonType": "string",
+            "format": "uint64"
+          }
+        ]
+      }
+    },
+    {
       "name": "lending.v1.LendingSettings",
       "kind": "message",
       "doc": "LendingSettings is an account's margin and lending settings. In an\n update, the field rules below other than the size limits apply to the\n fields the update mask names only; UpdateLendingSettingsRequest says how.",
@@ -1163,7 +1730,7 @@
             "name": "margin_enabled",
             "jsonName": "marginEnabled",
             "number": 1,
-            "doc": "Whether the account may borrow to fund orders that allow it. Switching\n it on needs a session login and a fresh step-up. Switching it off is\n never refused: the account stops borrowing, its resting orders funded by\n borrowing are cancelled, and its debt stays to be repaid.",
+            "doc": "Whether the account may borrow to fund orders that allow it. Switching\n it on needs a session login and a fresh step-up. Switching it off is\n never refused because the account has debt. A request that only\n switches margin off, naming no other field, can be saved while an\n earlier change is still being applied; it takes effect when applied. A\n request that also changes another field, such as asset_ranking, still\n gets SETTINGS_CHANGE_PENDING. Either way it needs its authority and the\n current expected_revision. Once off, the account stops borrowing\n and its debt stays to be repaid. Switching it off does not cancel the\n account's open orders.",
             "protoScalar": "bool",
             "jsonType": "boolean"
           },
@@ -1940,6 +2507,124 @@
       }
     },
     {
+      "name": "lending.v1.ListLendingPositionsRequest",
+      "kind": "message",
+      "doc": "ListLendingPositionsRequest lists one account's lending positions.",
+      "message": {
+        "fields": [
+          {
+            "idKind": "acc",
+            "name": "subaccount_id",
+            "jsonName": "subaccountId",
+            "number": 1,
+            "doc": "Subaccount whose positions to list; omit for the caller's root account.\n Above 0 when set.\n\nPublic ID. ConnectRPC carries it as fixed64 (a decimal string in JSON).",
+            "protoScalar": "fixed64",
+            "jsonType": "string",
+            "format": "uint64",
+            "validate": {
+              "number": {
+                "gt": "0"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "lending.v1.ListLendingPositionsResponse",
+      "kind": "message",
+      "doc": "ListLendingPositionsResponse is every pool the account holds supply\n shares of: a finite list, not paginated, ordered by asset_id ascending,\n then by pool kind. Each row is read at its own pool's position.",
+      "message": {
+        "fields": [
+          {
+            "name": "positions",
+            "jsonName": "positions",
+            "number": 1,
+            "doc": "The positions.",
+            "repeated": true,
+            "protoRef": "lending.v1.LendingPosition"
+          }
+        ]
+      }
+    },
+    {
+      "name": "lending.v1.ListLendingRequestsRequest",
+      "kind": "message",
+      "doc": "ListLendingRequestsRequest lists the lending requests of one account.",
+      "message": {
+        "fields": [
+          {
+            "idKind": "acc",
+            "name": "subaccount_id",
+            "jsonName": "subaccountId",
+            "number": 1,
+            "doc": "Subaccount that sent the requests; omit for the caller's root account.\n Above 0 when set.\n\nPublic ID. ConnectRPC carries it as fixed64 (a decimal string in JSON).",
+            "protoScalar": "fixed64",
+            "jsonType": "string",
+            "format": "uint64",
+            "validate": {
+              "number": {
+                "gt": "0"
+              }
+            }
+          },
+          {
+            "name": "limit",
+            "jsonName": "limit",
+            "number": 2,
+            "doc": "Maximum number of requests to return; 0 means 50, at most 200.",
+            "protoScalar": "uint32",
+            "jsonType": "integer",
+            "format": "uint32",
+            "validate": {
+              "number": {
+                "lte": "200"
+              }
+            }
+          },
+          {
+            "name": "page_token",
+            "jsonName": "pageToken",
+            "number": 3,
+            "doc": "Opaque keyset cursor from a previous next_page_token, exclusive. It is\n bound to the account and the newest-first order by lending_request_id,\n not to limit. Empty for the first page.\n A page_token that is not unpadded base64url of a possible length or is\n longer than 256 characters is malformed: INVALID_ARGUMENT, before the\n read. A well-formed one that is not a token of this request answers\n PAGE_TOKEN_INVALID.",
+            "protoScalar": "string",
+            "jsonType": "string",
+            "validate": {
+              "string": {
+                "maxLen": 256,
+                "pattern": "^([A-Za-z0-9_-]{4})*([A-Za-z0-9_-]{2,3})?$"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "lending.v1.ListLendingRequestsResponse",
+      "kind": "message",
+      "doc": "ListLendingRequestsResponse is one page of the account's lending\n requests.",
+      "message": {
+        "fields": [
+          {
+            "name": "requests",
+            "jsonName": "requests",
+            "number": 1,
+            "doc": "The requests, newest first. A request appears once its admission has\n reached the read side, usually within seconds of its answer.",
+            "repeated": true,
+            "protoRef": "lending.v1.LendingRequest"
+          },
+          {
+            "name": "next_page_token",
+            "jsonName": "nextPageToken",
+            "number": 2,
+            "doc": "Cursor for the next page. Empty when no more results exist.",
+            "protoScalar": "string",
+            "jsonType": "string"
+          }
+        ]
+      }
+    },
+    {
       "name": "lending.v1.ListLiquidationReceiptsRequest",
       "kind": "message",
       "doc": "ListLiquidationReceiptsRequest lists liquidation receipts.",
@@ -2568,6 +3253,14 @@
             "number": 21,
             "doc": "Position of the pool's record at which every figure of this pool was\n read, the caps and the curve included.",
             "protoRef": "lending.v1.PoolRecordPosition"
+          },
+          {
+            "name": "lender_ratio",
+            "jsonName": "lenderRatio",
+            "number": 22,
+            "doc": "Approximate value of one supply share, in asset atoms per share. An\n asset atom is 10^-18 of the asset. This decimal string has up to 27\n fractional digits, rounded down. Use it to estimate live position\n value. It does not determine the amount booked or paid.",
+            "protoScalar": "string",
+            "jsonType": "string"
           }
         ]
       }
@@ -2790,6 +3483,90 @@
             "protoScalar": "uint64",
             "jsonType": "string",
             "format": "uint64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "lending.v1.PoolRefusal",
+      "kind": "enum",
+      "doc": "PoolRefusal is why the pool refused a request it was given.",
+      "enum": {
+        "values": [
+          {
+            "name": "SUPPLY_CAP_REACHED",
+            "number": 1,
+            "doc": "The supply would take the pool above its supply cap."
+          },
+          {
+            "name": "POOL_COVERING",
+            "number": 2,
+            "doc": "The pool is covering a loss, and takes no supply meanwhile."
+          },
+          {
+            "name": "POOL_NOT_ENABLED",
+            "number": 3,
+            "doc": "The pool is not open."
+          },
+          {
+            "name": "AMOUNT_BELOW_MINIMUM",
+            "number": 4,
+            "doc": "The amount is below the pool's minimum, or too small to buy or pay\n anything."
+          },
+          {
+            "name": "ROUNDING_COST_TOO_HIGH",
+            "number": 5,
+            "doc": "Rounding the amount to the pool's shares would cost the lender too\n much; a nearby amount is accepted."
+          },
+          {
+            "name": "POOL_INTERVAL_BUDGET_SPENT",
+            "number": 6,
+            "doc": "The pool has paid what it can pay at once in this interval."
+          },
+          {
+            "name": "SUPPLY_SHARES_LIMIT",
+            "number": 7,
+            "doc": "The supply would give the account more of the pool's shares than one\n account may hold."
+          },
+          {
+            "name": "POOL_BUSY",
+            "number": 8,
+            "doc": "The pool had too many operations in progress to take the supply."
+          },
+          {
+            "name": "SHARE_PRICE_UNAVAILABLE",
+            "number": 9,
+            "doc": "The pool could not price its shares for the supply."
+          },
+          {
+            "name": "SUPPLY_NOT_SETTLED",
+            "number": 10,
+            "doc": "The pool took the supply but could not settle it, and gave it back:\n nothing moved."
+          },
+          {
+            "name": "WITHDRAWAL_PAYS_NOTHING",
+            "number": 11,
+            "doc": "The withdrawal would pay nothing: what its shares are worth rounds to\n zero, or the pool has no cash to pay with now."
+          },
+          {
+            "name": "POOL_CHANGED",
+            "number": 12,
+            "doc": "The pool changed between the withdrawal being sent and the pool\n deciding it, so it was priced on another state of the pool: nothing was\n queued or paid."
+          },
+          {
+            "name": "SHARES_REISSUED",
+            "number": 13,
+            "doc": "The pool's supply shares were reissued after the request was sent, so\n it no longer names shares the pool holds: nothing moved."
+          },
+          {
+            "name": "NOT_TAKEN_AFTER_RESTART",
+            "number": 14,
+            "doc": "A restart came between the request and the pool, and the pool proved it\n never took the request: nothing moved."
+          },
+          {
+            "name": "POOL_QUEUE_FULL",
+            "number": 15,
+            "doc": "The pool's queue was full: it already holds as many waiting withdrawals,\n or as many supplies waiting to be priced, as it takes. Nothing moved;\n send the intent again later, as a new request."
           }
         ]
       }
@@ -3153,6 +3930,123 @@
       }
     },
     {
+      "name": "lending.v1.SupplyRequest",
+      "kind": "message",
+      "doc": "SupplyRequest supplies an amount of an asset from the account's free\n balance to one lending pool.",
+      "message": {
+        "fields": [
+          {
+            "idKind": "acc",
+            "name": "subaccount_id",
+            "jsonName": "subaccountId",
+            "number": 1,
+            "doc": "Subaccount that supplies; omit for the caller's root account. Above 0\n when set.\n\nPublic ID. ConnectRPC carries it as fixed64 (a decimal string in JSON).",
+            "protoScalar": "fixed64",
+            "jsonType": "string",
+            "format": "uint64",
+            "validate": {
+              "number": {
+                "gt": "0"
+              }
+            }
+          },
+          {
+            "name": "asset_id",
+            "jsonName": "assetId",
+            "number": 2,
+            "doc": "Asset of the pool: an asset ID above 0 and below 2^29.",
+            "protoScalar": "uint32",
+            "jsonType": "integer",
+            "format": "uint32",
+            "validate": {
+              "number": {
+                "gt": "0",
+                "lt": "536870912"
+              }
+            }
+          },
+          {
+            "name": "pool_kind",
+            "jsonName": "poolKind",
+            "number": 3,
+            "doc": "Kind of the pool. Required.",
+            "protoRef": "lending.v1.PoolKind",
+            "validate": {
+              "required": true,
+              "enum": {
+                "definedOnly": true
+              }
+            }
+          },
+          {
+            "name": "amount_e18",
+            "jsonName": "amountE18",
+            "number": 4,
+            "doc": "Amount to supply, in whole units of the asset scaled by 10^18. Above 0.",
+            "protoRef": "polyester.type.v1.U128",
+            "validate": {
+              "required": true
+            }
+          },
+          {
+            "name": "request_id",
+            "jsonName": "requestId",
+            "number": 5,
+            "doc": "The client's identifier of this request: 1 to 64 ASCII characters using\n letters, digits, period, underscore, colon, slash or hyphen, not\n starting with \"yr:\", which is reserved. It names one request of the\n account for ever, across every pool and both commands: never use one\n twice. Send a copy of a request under the same request_id and the same\n terms, not_after included: a copy never takes effect twice.",
+            "protoScalar": "string",
+            "jsonType": "string",
+            "validate": {
+              "string": {
+                "minLen": 1,
+                "maxLen": 64,
+                "pattern": "^[A-Za-z0-9._:/-]+$"
+              }
+            }
+          },
+          {
+            "name": "not_after",
+            "jsonName": "notAfter",
+            "number": 6,
+            "doc": "Deadline of the request, inclusive. Required: the request is taken only\n at or before it, and must be at most 15 minutes after the moment the\n request is taken. A default of 10 minutes after sending leaves room for\n a client clock that runs ahead.",
+            "protoRef": "google.protobuf.Timestamp",
+            "jsonType": "string",
+            "format": "date-time",
+            "validate": {
+              "required": true
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "lending.v1.SupplyResponse",
+      "kind": "message",
+      "doc": "SupplyResponse says the supply was taken. The amount leaves the free\n balance at once; the pool's outcome follows, and the request lookup reads\n it.",
+      "message": {
+        "fields": [
+          {
+            "idKind": "lrq",
+            "name": "lending_request_id",
+            "jsonName": "lendingRequestId",
+            "number": 1,
+            "doc": "Public ID of this request, one per request taken. Unique within the\n account only: read the request with it, naming the same account.\n\nPublic ID. ConnectRPC carries it as fixed64 (a decimal string in JSON).",
+            "protoScalar": "fixed64",
+            "jsonType": "string",
+            "format": "uint64"
+          },
+          {
+            "name": "admitted_at",
+            "jsonName": "admittedAt",
+            "number": 2,
+            "doc": "When the request was taken.",
+            "protoRef": "google.protobuf.Timestamp",
+            "jsonType": "string",
+            "format": "date-time"
+          }
+        ]
+      }
+    },
+    {
       "name": "lending.v1.Takeover",
       "kind": "message",
       "doc": "Takeover is the backstop taking over a liquidation's remaining collateral,\n when the liquidation made no material progress for too long or was too\n large for the order book. The backstop buys what it can pay for at the\n index price less the penalty cap; what it cannot pay for moves to the\n emergency fund in kind, and the debt left is bad debt.",
@@ -3256,6 +4150,45 @@
             "protoRef": "google.protobuf.Timestamp",
             "jsonType": "string",
             "format": "date-time"
+          }
+        ]
+      }
+    },
+    {
+      "name": "lending.v1.UnresolvedReason",
+      "kind": "enum",
+      "doc": "UnresolvedReason says why a request is UNRESOLVED.",
+      "enum": {
+        "values": [
+          {
+            "name": "DEADLINE_NOT_PASSED",
+            "number": 1,
+            "doc": "not_after has not passed: the request can still be taken."
+          },
+          {
+            "name": "TERMS_REQUIRED",
+            "number": 2,
+            "doc": "Looked up by request_id without its terms, and no request was taken\n under it: send the terms to tell this request from another one sent\n under the same request_id. NO_EFFECT is answered only with the terms."
+          },
+          {
+            "name": "EVIDENCE_PENDING",
+            "number": 3,
+            "doc": "The records that settle the request are not all in yet. Ask again: once\n not_after has passed they are usually in within a minute."
+          },
+          {
+            "name": "HISTORY_GAP",
+            "number": 4,
+            "doc": "The records needed to settle the request have a gap. The answer cannot\n be NO_EFFECT while the gap remains."
+          },
+          {
+            "name": "WINDOW_NOT_PROVED",
+            "number": 5,
+            "doc": "The records cannot verify that the 15-minute limit on request deadlines\n was in effect from 15 minutes before not_after."
+          },
+          {
+            "name": "REQUEST_ID_REUSED",
+            "number": 6,
+            "doc": "The request_id names another request than the terms sent, or more than\n one request: admissions lists the public ID of each, to read it\n exactly."
           }
         ]
       }
@@ -3370,6 +4303,149 @@
       }
     },
     {
+      "name": "lending.v1.WithdrawRequest",
+      "kind": "message",
+      "doc": "WithdrawRequest withdraws from one lending pool to the account's free\n balance: an amount, or everything the position holds free.",
+      "message": {
+        "oneofs": [
+          {
+            "name": "amount",
+            "required": true,
+            "fields": [
+              "amount_e18",
+              "all"
+            ]
+          }
+        ],
+        "fields": [
+          {
+            "idKind": "acc",
+            "name": "subaccount_id",
+            "jsonName": "subaccountId",
+            "number": 1,
+            "doc": "Subaccount that withdraws; omit for the caller's root account. Above 0\n when set.\n\nPublic ID. ConnectRPC carries it as fixed64 (a decimal string in JSON).",
+            "protoScalar": "fixed64",
+            "jsonType": "string",
+            "format": "uint64",
+            "validate": {
+              "number": {
+                "gt": "0"
+              }
+            }
+          },
+          {
+            "name": "asset_id",
+            "jsonName": "assetId",
+            "number": 2,
+            "doc": "Asset of the pool: an asset ID above 0 and below 2^29.",
+            "protoScalar": "uint32",
+            "jsonType": "integer",
+            "format": "uint32",
+            "validate": {
+              "number": {
+                "gt": "0",
+                "lt": "536870912"
+              }
+            }
+          },
+          {
+            "name": "pool_kind",
+            "jsonName": "poolKind",
+            "number": 3,
+            "doc": "Kind of the pool. Required.",
+            "protoRef": "lending.v1.PoolKind",
+            "validate": {
+              "required": true,
+              "enum": {
+                "definedOnly": true
+              }
+            }
+          },
+          {
+            "name": "amount_e18",
+            "jsonName": "amountE18",
+            "number": 4,
+            "doc": "Amount to withdraw, in whole units of the asset scaled by 10^18. Above\n 0.",
+            "protoRef": "polyester.type.v1.U128",
+            "oneof": "amount"
+          },
+          {
+            "name": "all",
+            "jsonName": "all",
+            "number": 5,
+            "doc": "Withdraw everything the position holds free. Only true is accepted.",
+            "protoScalar": "bool",
+            "jsonType": "boolean",
+            "oneof": "amount"
+          },
+          {
+            "name": "request_id",
+            "jsonName": "requestId",
+            "number": 6,
+            "doc": "The client's identifier of this request, as SupplyRequest.request_id\n says: 1 to 64 ASCII characters, not starting with \"yr:\", never used\n twice.",
+            "protoScalar": "string",
+            "jsonType": "string",
+            "validate": {
+              "string": {
+                "minLen": 1,
+                "maxLen": 64,
+                "pattern": "^[A-Za-z0-9._:/-]+$"
+              }
+            }
+          },
+          {
+            "name": "not_after",
+            "jsonName": "notAfter",
+            "number": 7,
+            "doc": "Deadline of the request, inclusive, as SupplyRequest.not_after says.\n Required, and at most 15 minutes after the moment the request is taken.",
+            "protoRef": "google.protobuf.Timestamp",
+            "jsonType": "string",
+            "format": "date-time",
+            "validate": {
+              "required": true
+            }
+          },
+          {
+            "name": "expected_position_revision",
+            "jsonName": "expectedPositionRevision",
+            "number": 8,
+            "doc": "Withdraw only if the position's revision is this one. The revision\n rises with every request the position takes and never goes back. No\n read returns it yet: omit this field to withdraw whatever the revision.\n The only source of a revision today is the current_position_revision of\n a POSITION_CHANGED refusal.",
+            "protoScalar": "fixed64",
+            "jsonType": "string",
+            "format": "uint64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "lending.v1.WithdrawResponse",
+      "kind": "message",
+      "doc": "WithdrawResponse says the withdrawal was taken. The pool pays what it can\n at once and queues the rest; the request lookup reads the outcome and a\n queued withdrawal's place.",
+      "message": {
+        "fields": [
+          {
+            "idKind": "lrq",
+            "name": "lending_request_id",
+            "jsonName": "lendingRequestId",
+            "number": 1,
+            "doc": "Public ID of this request, one per request taken. Unique within the\n account only: read the request and cancel a queued withdrawal with it,\n naming the same account.\n\nPublic ID. ConnectRPC carries it as fixed64 (a decimal string in JSON).",
+            "protoScalar": "fixed64",
+            "jsonType": "string",
+            "format": "uint64"
+          },
+          {
+            "name": "admitted_at",
+            "jsonName": "admittedAt",
+            "number": 2,
+            "doc": "When the request was taken.",
+            "protoRef": "google.protobuf.Timestamp",
+            "jsonType": "string",
+            "format": "date-time"
+          }
+        ]
+      }
+    },
+    {
       "name": "lending.v1.WithdrawalCancel",
       "kind": "message",
       "doc": "WithdrawalCancel is the cancel of the account's queued withdrawal from a\n pool, so that its claim could be sold.",
@@ -3390,6 +4466,24 @@
             "number": 2,
             "doc": "Kind of the pool.",
             "protoRef": "lending.v1.PoolKind"
+          }
+        ]
+      }
+    },
+    {
+      "name": "lending.v1.WithdrawalQueue",
+      "kind": "message",
+      "doc": "WithdrawalQueue describes a withdrawal's place in its pool's queue.",
+      "message": {
+        "fields": [
+          {
+            "name": "withdrawals_ahead",
+            "jsonName": "withdrawalsAhead",
+            "number": 1,
+            "doc": "Number of withdrawals ahead when this request was read. Zero means this\n withdrawal is first in the queue.",
+            "protoScalar": "uint64",
+            "jsonType": "string",
+            "format": "uint64"
           }
         ]
       }

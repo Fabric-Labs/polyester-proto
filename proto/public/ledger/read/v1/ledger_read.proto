@@ -51,6 +51,7 @@ message AssetBalance {
   polyester.type.v1.U128 reserved = 4;
   // Amount currently available for new trading activity at fixed 18-decimal
   // ledger scale. This value already accounts for active reservations.
+  // Example: Equal to `trading` minus `reserved`.
   polyester.type.v1.U128 available = 5;
   // Opaque monotonic revision for the funding value. Higher means newer; zero
   // means no funding state has been observed. Trading values have no
@@ -339,6 +340,7 @@ message GetPortfolioEquityHistorySeriesResponse {
   uint32 points = 6;
   // Master account first, followed by up to nine owned subaccounts ordered by
   // current equity descending, then Remaining when other subaccounts exist.
+  // Uses the `portfolio_account` grouping.
   repeated EquitySeries series = 7;
   // BTC-USDT close price at each timestamp, scaled by 1e9 (same as price_ticks).
   // Enables client-side conversion to BTC denomination without refetch.
@@ -405,9 +407,10 @@ message ListTransfersRequest {
   // rows are returned oldest first.
   bool reversed = 3;
   // Optional lower transfer timestamp bound in microseconds since epoch (UTC),
-  // inclusive. Omit or 0 for 7 days before the upper bound. The range from
-  // lower to upper bound is at most 31 days; a longer one is refused with
-  // ERROR_CODE_TIME_RANGE_TOO_LONG.
+  // inclusive. Omit or 0 for no lower bound: the list then covers the whole
+  // transfer history up to the upper bound, and page_token leads through all
+  // of it. When set, the range from lower to upper bound is at most 31 days; a
+  // longer one is refused with ERROR_CODE_TIME_RANGE_TOO_LONG.
   uint64 ts_min_us = 4;
   // Optional upper transfer timestamp bound in microseconds since epoch (UTC),
   // inclusive. Omit for now, or for ts_min_us when it is later than the
@@ -420,12 +423,13 @@ message ListTransfersRequest {
   uint32 ledger = 7;
   // Opaque keyset cursor from a previous response. The cursor is exclusive and
   // bound to the authenticated account, sub-account scope, filters, timestamp
-  // bounds, and sort direction. It keeps the time range of the first page, so
-  // its pages stay in that range even when the bounds were omitted. Cursors
-  // page within the range; to read further back, call again with an older
-  // range. Omit it, or send it empty, for the first page. A token that
-  // cannot continue this request, a blank one or one longer than 512
-  // characters included, fails with invalid_argument
+  // bounds, and sort direction. Send each next_page_token back until it comes
+  // back empty: with ts_min_us omitted the pages lead through the whole
+  // transfer history, and with ts_min_us set they stay inside the range. The
+  // upper bound is the first page's, so an omitted ts_max_us stays the time
+  // of the first page. Omit page_token, or send it empty, for the first page.
+  // A token that cannot continue this request, a blank one or one longer
+  // than 512 characters included, fails with invalid_argument
   // (ERROR_CODE_PAGE_TOKEN_INVALID).
   string page_token = 9 [(buf.validate.field).string.max_len = 512];
 }
@@ -527,7 +531,9 @@ message TransferRowBatch {
 message ListTransfersResponse {
   // Transfer rows in requested order.
   repeated TransferRow transfers = 1;
-  // Opaque cursor for the next page. Empty when no more results exist.
+  // Opaque cursor for the next page. Empty when no more results exist: only
+  // an empty token ends the list. A page can hold fewer rows than limit and
+  // still be followed by another, and the last page can be empty.
   string next_page_token = 3 [(buf.validate.field).string.max_len = 512];
 }
 
@@ -576,8 +582,9 @@ service LedgerReadService {
 
   // List finalized transfer history for an account.
   // Supports optional subaccount, asset, inclusive time-bound, ordering, and cursor filters.
-  // Each call reads a time range of at most 31 days, the last 7 days when the
-  // lower bound is omitted; cursors page within it.
+  // Without a lower time bound the list covers the whole transfer history,
+  // and its page tokens lead through all of it. With one, the range is at
+  // most 31 days and its page tokens stay inside it.
   rpc ListTransfers(ListTransfersRequest) returns (ListTransfersResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
@@ -639,8 +646,8 @@ enum ErrorCode {
   // is that instant.
   ERROR_CODE_STATEMENT_HISTORY_UNAVAILABLE = 19;
   // The time range of a list request is longer than 31 days. Nothing was
-  // read. Ask for at most 31 days per call, and step the range back to read
-  // older history.
+  // read. Ask for at most 31 days per call, or omit the lower bound to page
+  // through the whole history.
   ERROR_CODE_TIME_RANGE_TOO_LONG = 20;
   // The page_token cannot continue this request: it is malformed, or was
   // issued for another account scope. Request the first page again without

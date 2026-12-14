@@ -516,11 +516,11 @@ message QuickSwapSummary {
   // value was recorded: usually the DESTINATION withdrawal's amount plus its
   // network fee, but a payout sent again for another amount after the value
   // was recorded keeps the value of the earlier amount. At the
-  // destination asset's USD price when that payout was requested, in base
-  // units of 18 decimals, rounded down.
-  // Set only once that withdrawal is FINALIZED; unset for good when no
+  // live destination asset's USD price once the withdrawal is requested,
+  // in base units of 18 decimals, rounded down.
+  // Shown once that withdrawal is FINALIZED; unset for good when no
   // current price valued the payout within minutes of its request or the
-  // QuickSwap predates USD values; never zero for unknown. As
+  // payout predates USD values; never zero for unknown. As
   // QuickSwap.delivered_value_usd.
   TokenAmount delivered_value_usd = 12;
   // When the QuickSwap ended; unset while not terminal. As
@@ -634,9 +634,14 @@ enum FeeTotalsGrouping {
 // vaults, never a referral partner's commission.
 message GetFeeTotalsRequest {
   option (buf.validate.message).cel = {
+    id: "get_fee_totals_request.window_order"
+    message: "end_time must be after start_time"
+    expression: "this.end_time > this.start_time"
+  };
+  option (buf.validate.message).cel = {
     id: "get_fee_totals_request.window"
-    message: "end_time must be after start_time and at most 366 days later"
-    expression: "this.end_time > this.start_time && this.end_time - this.start_time <= duration('8784h')"
+    message: "end_time must be at most 366 days after start_time"
+    expression: "this.start_time <= timestamp('1970-01-01T00:00:00Z') || this.end_time > timestamp('2262-04-11T23:47:16Z') || this.end_time <= this.start_time || this.end_time - this.start_time <= duration('8784h')"
   };
 
   // Broker name. A broker API key may name only its own broker.
@@ -646,10 +651,18 @@ message GetFeeTotalsRequest {
     (buf.validate.field).required = true,
     (buf.validate.field).enum.defined_only = true
   ];
-  // Start of the window, inclusive: fees charged at or after it.
-  google.protobuf.Timestamp start_time = 3 [(buf.validate.field).required = true];
-  // End of the window, exclusive, at most 366 days after start_time.
-  google.protobuf.Timestamp end_time = 4 [(buf.validate.field).required = true];
+  // Start of the window, inclusive: fees charged at or after it. After
+  // 1970-01-01T00:00:00Z.
+  google.protobuf.Timestamp start_time = 3 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).timestamp.gt = {seconds: 0}
+  ];
+  // End of the window, exclusive, after start_time and at most 366 days
+  // later. At most 2262-04-11T23:47:16Z.
+  google.protobuf.Timestamp end_time = 4 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).timestamp.lte = {seconds: 9223372036}
+  ];
   // Only fees credited to this vault; zero for every vault.
   fixed64 vault_account_id = 5 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
 }
@@ -668,15 +681,14 @@ message FeeTotal {
   // QuickSwaps that were charged a fee in this group and asset.
   uint64 swap_count = 5;
   // USD value of the fees in amount that have one, each valued at the
-  // asset's USD price when it was charged, in base units of 18 decimals,
-  // rounded down. Each fee is valued once, within minutes of being charged,
-  // and never repriced, so a past group keeps its value. Unset when none
+  // asset's USD price when the charge is recorded, in base units of 18
+  // decimals, rounded down. Each fee is valued once, within minutes of
+  // recording the charge, and never repriced. Unset when none
   // has one; never zero for unknown.
   TokenAmount value_usd = 6;
   // Fees summed in amount without a USD value, and so left out of value_usd:
-  // charged in the last few minutes, not valued by a current price in time,
-  // or charged before USD values existed. Zero when value_usd covers all of
-  // amount.
+  // newly recorded, not valued by a current price in time, or recorded
+  // before USD values existed. Zero when value_usd covers all of amount.
   uint64 unvalued_count = 7;
 }
 
@@ -711,7 +723,7 @@ enum StatsBreakdown {
   ROUTE = 1;
   // By the vault the QuickSwaps credited a broker or affiliate fee to. A
   // QuickSwap that credited several vaults counts in each, so vault groups
-  // overlap.
+  // overlap. Each vault's fees count when charged.
   VAULT = 2;
   // By source asset and network.
   SOURCE_ASSET = 3;
@@ -734,9 +746,14 @@ message StatsRoute {
 // breakdown.
 message GetBrokerStatsRequest {
   option (buf.validate.message).cel = {
+    id: "get_broker_stats_request.window_order"
+    message: "end_time must be after start_time"
+    expression: "this.end_time > this.start_time"
+  };
+  option (buf.validate.message).cel = {
     id: "get_broker_stats_request.window"
-    message: "end_time must be after start_time, at most 7 days later for HOUR, 366 days for DAY and 3660 days for MONTH"
-    expression: "this.end_time > this.start_time && this.end_time - this.start_time <= (this.group_by == 3 ? duration('168h') : this.group_by == 1 ? duration('8784h') : duration('87840h'))"
+    message: "end_time must be at most 7 days after start_time for HOUR, 366 days for DAY and 3660 days for MONTH"
+    expression: "this.start_time <= timestamp('1970-01-01T00:00:00Z') || this.end_time > timestamp('2262-04-11T23:47:16Z') || this.end_time <= this.start_time || this.end_time - this.start_time <= (this.group_by == 3 ? duration('168h') : this.group_by == 1 ? duration('8784h') : duration('87840h'))"
   };
   option (buf.validate.message).cel = {
     id: "get_broker_stats_request.drill_down"
@@ -752,10 +769,18 @@ message GetBrokerStatsRequest {
     (buf.validate.field).enum.defined_only = true
   ];
   // Start of the window, inclusive. A window that starts or ends inside a
-  // bucket counts only the part of that bucket inside the window.
-  google.protobuf.Timestamp start_time = 3 [(buf.validate.field).required = true];
-  // End of the window, exclusive.
-  google.protobuf.Timestamp end_time = 4 [(buf.validate.field).required = true];
+  // bucket counts only the part of that bucket inside the window. After
+  // 1970-01-01T00:00:00Z.
+  google.protobuf.Timestamp start_time = 3 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).timestamp.gt = {seconds: 0}
+  ];
+  // End of the window, exclusive, after start_time. At most
+  // 2262-04-11T23:47:16Z.
+  google.protobuf.Timestamp end_time = 4 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).timestamp.lte = {seconds: 9223372036}
+  ];
   // The breakdown; unset for the totals series only.
   StatsBreakdown breakdown = 5 [(buf.validate.field).enum.defined_only = true];
   // One group of the breakdown to return with its per-bucket columns even
@@ -788,10 +813,10 @@ message AssetVolume {
   // Total, in base units of 18 decimals.
   TokenAmount amount = 2;
   // USD value of the amounts summed in amount that have one, each valued at
-  // the asset's USD price when it happened, as the field holding this entry
-  // says, in base units of 18 decimals, rounded down. Each amount is valued
-  // once, within minutes of happening, and never repriced, so a past period
-  // keeps its value. Unset when none has one; never zero for unknown.
+  // the asset's USD price when eligible for valuation, as the field holding
+  // this entry says, in base units of 18 decimals, rounded down. Each amount
+  // is valued once, within minutes of eligibility, and never repriced.
+  // Unset when none has one; never zero for unknown.
   TokenAmount value_usd = 3;
   // Amounts summed in amount without a USD value (one per QuickSwap for a
   // volume, one per fee for a fee total), and so left out of value_usd:
@@ -819,8 +844,8 @@ message FeeSplit {
   // vault of the broker, in base units of 18 decimals.
   TokenAmount referral_fee = 5;
   // USD value of service_fee: each fee valued at the asset's USD price when
-  // it was charged, once, within minutes, and never repriced, in base units
-  // of 18 decimals, rounded down. Zero when service_fee is zero; otherwise
+  // the charge is recorded, once, within minutes, and never repriced, in
+  // base units of 18 decimals, rounded down. Zero when service_fee is zero; otherwise
   // the value of its fees that have one, unset when none has; never zero
   // for unknown. unvalued_count counts the fees left out.
   TokenAmount service_fee_usd = 6;
@@ -831,8 +856,8 @@ message FeeSplit {
   // USD value of referral_fee, as service_fee_usd.
   TokenAmount referral_fee_usd = 9;
   // Fees of the split without a USD value, and so left out of the USD
-  // fields: charged in the last few minutes, not valued by a current price
-  // in time, or charged before USD values existed. Zero when the USD fields
+  // fields: newly recorded, not valued by a current price in time, or
+  // recorded before USD values existed. Zero when the USD fields
   // cover every fee.
   uint64 unvalued_count = 10;
 }
@@ -843,10 +868,10 @@ message FeeSplit {
 //
 // A QuickSwap counts in the bucket it was created in, with its current
 // status, its credited deposit and its destination payout, so a bucket's
-// numbers keep moving until its QuickSwaps end. On the totals series a fee
-// counts in the bucket it was charged in, as in GetFeeTotals. On a group
-// series the fees charged to the group's QuickSwaps count in the bucket the
-// QuickSwap was created in.
+// numbers keep moving until its QuickSwaps end. On the totals and VAULT
+// series, a fee counts in the bucket it was charged in, even if its QuickSwap
+// was created outside the window. On route and asset series, a fee counts
+// in the bucket its QuickSwap was created in.
 //
 // Deposited counts the deposits credited to the QuickSwaps and taken in for
 // execution: including a deposit later found ineligible and returned,
@@ -855,9 +880,8 @@ message FeeSplit {
 // what was paid to the destination of the QuickSwaps whose DESTINATION
 // withdrawal is FINALIZED: after service, broker and affiliate fees, before
 // the destination network fee, each valued in USD when it was requested, as
-// QuickSwap.delivered_value_usd. A fee is valued in USD when it was charged.
-// Each value is fixed once, within minutes, and never repriced, so a past
-// bucket keeps its value.
+// QuickSwap.delivered_value_usd. A fee is valued in USD when the charge is
+// recorded. Each value is fixed once, within minutes, and never repriced.
 //
 // Amounts are exact, in base units of 18 decimals, each list parallel to
 // GetBrokerStatsResponse.asset_ids. USD values are scaled by 1e4 (4
@@ -955,6 +979,39 @@ message BrokerStatsSeries {
   repeated polyester.type.v1.U128 cell_affiliate_fee = 32;
   // Referral commissions per cell.
   repeated polyester.type.v1.U128 cell_referral_fee = 33;
+
+  // QuickSwaps created in the window whose credited deposit was taken into
+  // execution. Deposits detected, held or returned before execution do not
+  // count.
+  uint32 funded_count = 34;
+  // Funded QuickSwaps per creation bucket, as funded_count. Empty when the
+  // series has no per-bucket columns.
+  repeated uint32 funded = 35;
+  // USD valuation coverage of credited deposits taken into execution.
+  StatsValuationCoverage deposited_usd_coverage = 36;
+  // USD valuation coverage of finalized destination payouts.
+  StatsValuationCoverage delivered_usd_coverage = 37;
+  // USD valuation coverage of fee accruals.
+  StatsValuationCoverage fees_usd_coverage = 38;
+}
+
+// StatsValuationCoverage counts amounts with and without a USD value, one
+// per deposit, payout or fee accrual for the corresponding USD total.
+// That total covers every amount when unvalued_count is zero. An amount
+// whose USD mark is zero has a USD value, zero, and counts as valued; only
+// an amount without a mark is unvalued.
+message StatsValuationCoverage {
+  // Amounts in the window included in the USD total, a zero USD mark
+  // included.
+  uint32 valued_count = 1;
+  // Amounts in the window missing a USD value and omitted from the USD total.
+  uint32 unvalued_count = 2;
+  // Amounts with a USD value per bucket, aligned with the corresponding USD
+  // column. Empty when the series has no per-bucket columns.
+  repeated uint32 valued = 3;
+  // Amounts missing a USD value per bucket, aligned with the corresponding
+  // USD column. Empty when the series has no per-bucket columns.
+  repeated uint32 unvalued = 4;
 }
 
 // GetBrokerStatsResponse is the broker's (or, in GetReferralStatsResponse,
@@ -1265,6 +1322,43 @@ message PayoutConversion {
   // author may no longer convert or withdraw from the vault); empty
   // otherwise. Its balance stays in the vault.
   string skip_reason = 12;
+}
+
+// ListPayoutChecksRequest selects check history for one vault of the broker.
+message ListPayoutChecksRequest {
+  // Broker name. A broker API key may name only its own broker.
+  string broker = 1 [(buf.validate.field).string.pattern = "^[a-z0-9][a-z0-9_-]{0,62}$"];
+  // Required public subaccount ID of the default or affiliate vault.
+  fixed64 vault_account_id = 2 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
+  // Public rule ID, including a deleted rule. Omit for all rules.
+  optional fixed64 rule_id = 3 [(polyester.api.id_kind) = ID_KIND_AUTO_WITHDRAW_RULE];
+  // Match a payout or conversion asset of the rule version.
+  optional uint32 asset_id = 4;
+  // Set of outcomes. Omit for all outcomes.
+  repeated chain.withdraw.v1.AutoWithdrawCheckOutcome outcomes = 5;
+  // Inclusive UTC slot bound. Defaults to the start of coverage and clamps to it.
+  google.protobuf.Timestamp start_time = 6;
+  // Exclusive UTC slot bound. Defaults to now. Future bounds are allowed.
+  google.protobuf.Timestamp end_time = 7;
+  // Maximum rows. Zero selects 20, maximum 100.
+  uint32 limit = 8 [(buf.validate.field).uint32.lte = 100];
+  // Opaque, exclusive keyset cursor bound to the caller, broker, vault, filters,
+  // resolved window, first slot and rule creation order. The limit may change.
+  string page_token = 9;
+}
+
+// ListPayoutChecksResponse returns whole rows with a slot in the resolved window.
+message ListPayoutChecksResponse {
+  // Ordered by first slot descending, then rule creation order newest first.
+  repeated chain.withdraw.v1.AutoWithdrawCheck checks = 1;
+  // Cursor for the next page. Empty when no more results exist.
+  string next_page_token = 2;
+  // Earliest covered slot in scope. Unset until capture starts.
+  google.protobuf.Timestamp coverage_start = 3;
+  // Resolved inclusive start for this traversal.
+  google.protobuf.Timestamp window_start = 4;
+  // Resolved exclusive end for this traversal.
+  google.protobuf.Timestamp window_end = 5;
 }
 
 // ListPayoutsRequest lists the payout runs of the broker's vaults, newest
@@ -1590,6 +1684,28 @@ message PayoutRuleConversion {
   uint64 twap_duration_ms = 3;
 }
 
+// PayoutRuleFixedDestination pays one external destination a fixed net amount.
+message PayoutRuleFixedDestination {
+  // Ledger asset paid.
+  uint32 asset_id = 1;
+  // Destination network identifier.
+  uint64 destination_chain_id = 2;
+  // Canonical destination address.
+  string destination_address = 3;
+  // Net amount the destination is set to receive per run.
+  TokenAmount amount = 4;
+  // Estimated network fee paid on top, when available.
+  TokenAmount estimated_network_fee = 5;
+  // When the estimated fee was observed, when available.
+  google.protobuf.Timestamp estimated_network_fee_sampled_at = 6;
+}
+
+// PayoutRuleFixed pays exact amounts in kind.
+message PayoutRuleFixed {
+  // One destination per paid asset, ordered by asset ID.
+  repeated PayoutRuleFixedDestination destinations = 1;
+}
+
 // VaultPayoutRule is the latest version of one of a broker vault's payout
 // rules.
 message VaultPayoutRule {
@@ -1607,6 +1723,8 @@ message VaultPayoutRule {
   oneof payout {
     // Pays each destination's balance above what it keeps.
     PayoutRuleSweep sweep = 14;
+    // Pays each destination a fixed amount in kind.
+    PayoutRuleFixed fixed = 16;
   }
   // Set on a rule that converts assets into one payout asset before it
   // pays; unset pays every asset in kind.
@@ -1623,8 +1741,8 @@ message VaultPayoutRules {
   // Public sub-account ID of the vault.
   fixed64 vault_account_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
   // The latest version of each rule of the vault that is not deleted,
-  // oldest rule first; empty when the vault has no rule. A vault holds at
-  // most one rule.
+  // oldest rule first; empty when the vault has no rule. A vault holds up to
+  // eight rules.
   repeated VaultPayoutRule rules = 2;
   // Every asset the vault holds or was ever credited in that no rule pays a
   // destination for, in asset_id order; every such asset when the vault has
@@ -2036,9 +2154,10 @@ message RequestVaultAllowlistChangeRequest {
     min_len: 1
     max_len: 385
   }];
-  // ADD_DESTINATION only: the member's name for the destination, at most 64
-  // characters without leading or trailing whitespace. Optional; must be
-  // empty for REMOVE_DESTINATION.
+  // The member's optional name for a destination being added, up to 64
+  // characters. A nonempty label needs a visible character and cannot start
+  // or end with whitespace or contain bidi controls. Join controls and
+  // variation selectors are allowed in visible text. Omit for a removal.
   string label = 6 [(buf.validate.field).string = {
     max_len: 64
     pattern: "^(\\S([\\s\\S]*\\S)?)?$"
@@ -2059,7 +2178,7 @@ message RequestVaultAllowlistChangeResponse {
 //
 // | Action | Owner | Admin | Finance | Affiliate manager | Viewer | API key |
 // | --- | --- | --- | --- | --- | --- | --- |
-// | Read (GetBroker, ListKeys, ListVaults, GetVault, ListMembers, ListQuickSwaps, GetQuickSwap, GetFeeTotals, GetBrokerStats, ListVaultBalances, ListPayouts, GetPayout, ListUpcomingPayouts, ListVaultPayoutRules, ListVaultLedger, ListVaultAllowlist, ListVaultAllowlistChanges) | yes | yes | yes | yes | yes | yes, except ListMembers |
+// | Read (GetBroker, ListKeys, ListVaults, GetVault, ListMembers, ListQuickSwaps, GetQuickSwap, GetFeeTotals, GetBrokerStats, ListVaultBalances, ListPayoutChecks, ListPayouts, GetPayout, ListUpcomingPayouts, ListVaultPayoutRules, ListVaultLedger, ListVaultAllowlist, ListVaultAllowlistChanges) | yes | yes | yes | yes | yes | yes, except ListMembers |
 // | Create vaults (CreateAffiliateVault, SetVaultStatus) | yes | yes | no | yes | no | yes |
 // | Manage keys (CreateKey, RotateKey, RevokeKey) | yes | yes | no | no | no | RotateKey of itself only |
 // | Manage members (InviteMember, SetMemberRole, RemoveMember) | yes | yes, never the Owner | no | no | no | no |
@@ -2071,8 +2190,10 @@ message RequestVaultAllowlistChangeResponse {
 // the X-Auth-Step-Up header, obtained by completing an MFA challenge for
 // fresh step-up; each proof authorizes one change. Reads, vaults and a key
 // rotating itself need none. A denied action fails with PERMISSION_DENIED /
-// ACTION_DENIED, a missing or used proof with PERMISSION_DENIED /
-// STEP_UP_REQUIRED.
+// ACTION_DENIED. Step-up refusals use PERMISSION_DENIED with an auth error
+// detail: AUTH_STEP_UP_REQUIRED for a missing or invalid proof,
+// AUTH_STEP_UP_PROOF_CONSUMED for a used proof, or
+// AUTH_STEP_UP_ALREADY_CLAIMED for a proof held by another request.
 //
 // An API key's calls count against the broker's read_rps for the key. A
 // member's session calls count against the member's account, across every
@@ -2216,7 +2337,7 @@ service QuickSwapBrokerService {
   // Errors:
   // - NOT_FOUND: BROKER_NOT_FOUND, or MEMBER_NOT_FOUND when the account does
   //   not exist.
-  // - PERMISSION_DENIED: ACTION_DENIED or STEP_UP_REQUIRED.
+  // - PERMISSION_DENIED: ACTION_DENIED or a step-up refusal.
   // - ALREADY_EXISTS: ALREADY_MEMBER.
   rpc InviteMember(InviteMemberRequest) returns (InviteMemberResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
@@ -2225,7 +2346,9 @@ service QuickSwapBrokerService {
     option (polyester.api.error_codes) = "BROKER_LIMIT";
     option (polyester.api.error_codes) = "BROKER_NOT_FOUND";
     option (polyester.api.error_codes) = "MEMBER_NOT_FOUND";
-    option (polyester.api.error_codes) = "STEP_UP_REQUIRED";
+    option (polyester.api.error_codes) = "AUTH_STEP_UP_REQUIRED";
+    option (polyester.api.error_codes) = "AUTH_STEP_UP_PROOF_CONSUMED";
+    option (polyester.api.error_codes) = "AUTH_STEP_UP_ALREADY_CLAIMED";
     option (gnostic.openapi.v3.operation) = {
       summary: "Invite member"
       description: "Invite a person to the broker with a role other than Owner."
@@ -2240,7 +2363,7 @@ service QuickSwapBrokerService {
   //
   // Errors:
   // - NOT_FOUND: BROKER_NOT_FOUND or MEMBER_NOT_FOUND.
-  // - PERMISSION_DENIED: ACTION_DENIED or STEP_UP_REQUIRED.
+  // - PERMISSION_DENIED: ACTION_DENIED or a step-up refusal.
   // - FAILED_PRECONDITION: OWNER_IMMUTABLE.
   rpc SetMemberRole(SetMemberRoleRequest) returns (SetMemberRoleResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
@@ -2249,7 +2372,9 @@ service QuickSwapBrokerService {
     option (polyester.api.error_codes) = "BROKER_NOT_FOUND";
     option (polyester.api.error_codes) = "MEMBER_NOT_FOUND";
     option (polyester.api.error_codes) = "OWNER_IMMUTABLE";
-    option (polyester.api.error_codes) = "STEP_UP_REQUIRED";
+    option (polyester.api.error_codes) = "AUTH_STEP_UP_REQUIRED";
+    option (polyester.api.error_codes) = "AUTH_STEP_UP_PROOF_CONSUMED";
+    option (polyester.api.error_codes) = "AUTH_STEP_UP_ALREADY_CLAIMED";
     option (gnostic.openapi.v3.operation) = {
       summary: "Set member role"
       description: "Change a member's role."
@@ -2264,7 +2389,7 @@ service QuickSwapBrokerService {
   //
   // Errors:
   // - NOT_FOUND: BROKER_NOT_FOUND or MEMBER_NOT_FOUND.
-  // - PERMISSION_DENIED: ACTION_DENIED or STEP_UP_REQUIRED.
+  // - PERMISSION_DENIED: ACTION_DENIED or a step-up refusal.
   // - FAILED_PRECONDITION: OWNER_IMMUTABLE.
   rpc RemoveMember(RemoveMemberRequest) returns (RemoveMemberResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
@@ -2273,7 +2398,9 @@ service QuickSwapBrokerService {
     option (polyester.api.error_codes) = "BROKER_NOT_FOUND";
     option (polyester.api.error_codes) = "MEMBER_NOT_FOUND";
     option (polyester.api.error_codes) = "OWNER_IMMUTABLE";
-    option (polyester.api.error_codes) = "STEP_UP_REQUIRED";
+    option (polyester.api.error_codes) = "AUTH_STEP_UP_REQUIRED";
+    option (polyester.api.error_codes) = "AUTH_STEP_UP_PROOF_CONSUMED";
+    option (polyester.api.error_codes) = "AUTH_STEP_UP_ALREADY_CLAIMED";
     option (gnostic.openapi.v3.operation) = {
       summary: "Remove member"
       description: "Remove a member or cancel a pending invite."
@@ -2289,14 +2416,16 @@ service QuickSwapBrokerService {
   //
   // Errors:
   // - NOT_FOUND: BROKER_NOT_FOUND or MEMBER_NOT_FOUND.
-  // - PERMISSION_DENIED: ACTION_DENIED or STEP_UP_REQUIRED.
+  // - PERMISSION_DENIED: ACTION_DENIED or a step-up refusal.
   rpc TransferOwnership(TransferOwnershipRequest) returns (TransferOwnershipResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.error_codes) = "ACTION_DENIED";
     option (polyester.api.error_codes) = "BROKER_LIMIT";
     option (polyester.api.error_codes) = "BROKER_NOT_FOUND";
     option (polyester.api.error_codes) = "MEMBER_NOT_FOUND";
-    option (polyester.api.error_codes) = "STEP_UP_REQUIRED";
+    option (polyester.api.error_codes) = "AUTH_STEP_UP_REQUIRED";
+    option (polyester.api.error_codes) = "AUTH_STEP_UP_PROOF_CONSUMED";
+    option (polyester.api.error_codes) = "AUTH_STEP_UP_ALREADY_CLAIMED";
     option (gnostic.openapi.v3.operation) = {
       summary: "Transfer ownership"
       description: "Make another member the Owner of the broker."
@@ -2326,7 +2455,7 @@ service QuickSwapBrokerService {
   //
   // Errors:
   // - NOT_FOUND: BROKER_NOT_FOUND.
-  // - PERMISSION_DENIED: ACTION_DENIED or STEP_UP_REQUIRED.
+  // - PERMISSION_DENIED: ACTION_DENIED or a step-up refusal.
   // - FAILED_PRECONDITION: KEY_LIMIT.
   rpc CreateKey(CreateKeyRequest) returns (CreateKeyResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
@@ -2334,7 +2463,9 @@ service QuickSwapBrokerService {
     option (polyester.api.error_codes) = "BROKER_LIMIT";
     option (polyester.api.error_codes) = "BROKER_NOT_FOUND";
     option (polyester.api.error_codes) = "KEY_LIMIT";
-    option (polyester.api.error_codes) = "STEP_UP_REQUIRED";
+    option (polyester.api.error_codes) = "AUTH_STEP_UP_REQUIRED";
+    option (polyester.api.error_codes) = "AUTH_STEP_UP_PROOF_CONSUMED";
+    option (polyester.api.error_codes) = "AUTH_STEP_UP_ALREADY_CLAIMED";
     option (gnostic.openapi.v3.operation) = {
       summary: "Create API key"
       description: "Create a broker API key; its token is shown once."
@@ -2349,7 +2480,7 @@ service QuickSwapBrokerService {
   //
   // Errors:
   // - NOT_FOUND: BROKER_NOT_FOUND or KEY_NOT_FOUND.
-  // - PERMISSION_DENIED: ACTION_DENIED or STEP_UP_REQUIRED.
+  // - PERMISSION_DENIED: ACTION_DENIED or a step-up refusal.
   // - FAILED_PRECONDITION: KEY_LIMIT, when the broker would have more than
   //   two working keys during the overlap.
   rpc RotateKey(RotateKeyRequest) returns (RotateKeyResponse) {
@@ -2360,7 +2491,9 @@ service QuickSwapBrokerService {
     option (polyester.api.error_codes) = "BROKER_NOT_FOUND";
     option (polyester.api.error_codes) = "KEY_LIMIT";
     option (polyester.api.error_codes) = "KEY_NOT_FOUND";
-    option (polyester.api.error_codes) = "STEP_UP_REQUIRED";
+    option (polyester.api.error_codes) = "AUTH_STEP_UP_REQUIRED";
+    option (polyester.api.error_codes) = "AUTH_STEP_UP_PROOF_CONSUMED";
+    option (polyester.api.error_codes) = "AUTH_STEP_UP_ALREADY_CLAIMED";
     option (gnostic.openapi.v3.operation) = {
       summary: "Rotate API key"
       description: "Replace a broker API key, keeping the old one working for an overlap."
@@ -2374,7 +2507,7 @@ service QuickSwapBrokerService {
   //
   // Errors:
   // - NOT_FOUND: BROKER_NOT_FOUND or KEY_NOT_FOUND.
-  // - PERMISSION_DENIED: ACTION_DENIED or STEP_UP_REQUIRED.
+  // - PERMISSION_DENIED: ACTION_DENIED or a step-up refusal.
   // - FAILED_PRECONDITION: LAST_KEY.
   rpc RevokeKey(RevokeKeyRequest) returns (RevokeKeyResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
@@ -2383,7 +2516,9 @@ service QuickSwapBrokerService {
     option (polyester.api.error_codes) = "BROKER_NOT_FOUND";
     option (polyester.api.error_codes) = "KEY_NOT_FOUND";
     option (polyester.api.error_codes) = "LAST_KEY";
-    option (polyester.api.error_codes) = "STEP_UP_REQUIRED";
+    option (polyester.api.error_codes) = "AUTH_STEP_UP_REQUIRED";
+    option (polyester.api.error_codes) = "AUTH_STEP_UP_PROOF_CONSUMED";
+    option (polyester.api.error_codes) = "AUTH_STEP_UP_ALREADY_CLAIMED";
     option (gnostic.openapi.v3.operation) = {
       summary: "Revoke API key"
       description: "Revoke a broker API key immediately."
@@ -2532,8 +2667,9 @@ service QuickSwapBrokerService {
   // GetBrokerStats reads the broker's QuickSwap activity in a window, in
   // columns per UTC hour, day or month.
   //
-  // QuickSwaps created by status, deposits credited, payouts delivered and
-  // fees charged, as exact amounts per asset and USD values, for the broker
+  // QuickSwaps created by status, funded counts, deposits credited, payouts
+  // delivered and fees charged, with exact amounts per asset, USD values and
+  // USD valuation coverage, for the broker
   // as a whole and, with a breakdown, for every route, vault, source asset
   // or destination asset with activity in the window. Per-bucket columns go
   // to the totals, the 10 groups with the most deposited USD, an optional
@@ -2552,7 +2688,34 @@ service QuickSwapBrokerService {
     option (polyester.api.error_codes) = "BROKER_NOT_FOUND";
     option (gnostic.openapi.v3.operation) = {
       summary: "Get broker stats"
-      description: "Read the broker's QuickSwaps by status, deposits, payouts and fees in a window, per hour, day or month, with an optional breakdown by route, vault or asset."
+      description: "Read the broker's QuickSwap counts, deposits, payouts, fees and USD valuation coverage per hour, day or month. Vault fees count when charged."
+      tags: "QuickSwap Broker"
+    };
+  }
+
+  // ListPayoutChecks lists scheduled payout decisions for one vault, newest first.
+  // Read every rule or filter by rule, asset, outcome and UTC slot window.
+  rpc ListPayoutChecks(ListPayoutChecksRequest) returns (ListPayoutChecksResponse) {
+    option (polyester.api.authentication_methods) = BROKER_API_KEY;
+    option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.error_codes) = "AUTO_WITHDRAW_RULE_ID_INVALID";
+    option (polyester.api.error_codes) = "AUTO_WITHDRAW_RULE_NOT_FOUND";
+    option (polyester.api.error_codes) = "BROKER_LIMIT";
+    option (polyester.api.error_codes) = "BROKER_NOT_FOUND";
+    option (polyester.api.error_codes) = "DUPLICATE_OUTCOME_FILTER";
+    option (polyester.api.error_codes) = "INVALID_TIME_FORMAT";
+    option (polyester.api.error_codes) = "INVALID_TIME_WINDOW";
+    option (polyester.api.error_codes) = "LIMIT_INVALID";
+    option (polyester.api.error_codes) = "LIMIT_OUT_OF_RANGE";
+    option (polyester.api.error_codes) = "PAGE_TOKEN_INVALID";
+    option (polyester.api.error_codes) = "PAGE_TOKEN_MISMATCH";
+    option (polyester.api.error_codes) = "UNSUPPORTED_ASSET";
+    option (polyester.api.error_codes) = "UNSUPPORTED_OUTCOME_FILTER";
+    option (polyester.api.error_codes) = "VAULT_ACCOUNT_ID_REQUIRED";
+    option (polyester.api.error_codes) = "VAULT_NOT_FOUND";
+    option (gnostic.openapi.v3.operation) = {
+      summary: "List payout checks"
+      description: "Read a vault's payout decisions by scheduled slot and rule."
       tags: "QuickSwap Broker"
     };
   }
@@ -2743,7 +2906,7 @@ service QuickSwapBrokerService {
   // Errors:
   // - NOT_FOUND: BROKER_NOT_FOUND or VAULT_NOT_FOUND;
   //   ALLOWLIST_DESTINATION_NOT_LISTED for a removal.
-  // - PERMISSION_DENIED: ACTION_DENIED or STEP_UP_REQUIRED.
+  // - PERMISSION_DENIED: ACTION_DENIED or a step-up refusal.
   // - INVALID_ARGUMENT: ALLOWLIST_DESTINATION_INVALID, or a label on a
   //   removal or with leading or trailing whitespace.
   // - ALREADY_EXISTS: ALLOWLIST_DESTINATION_EXISTS.
@@ -2757,12 +2920,17 @@ service QuickSwapBrokerService {
     option (polyester.api.error_codes) = "ALLOWLIST_CHANGE_PENDING";
     option (polyester.api.error_codes) = "ALLOWLIST_DESTINATION_EXISTS";
     option (polyester.api.error_codes) = "ALLOWLIST_DESTINATION_INVALID";
+    option (polyester.api.error_codes) = "ALLOWLIST_LABEL_INVALID";
+    option (polyester.api.error_codes) = "ALLOWLIST_ACTION_INVALID";
+    option (polyester.api.error_codes) = "ALLOWLIST_FIELD_INVALID";
     option (polyester.api.error_codes) = "ALLOWLIST_DESTINATION_IN_USE";
     option (polyester.api.error_codes) = "ALLOWLIST_DESTINATION_NOT_LISTED";
     option (polyester.api.error_codes) = "ALLOWLIST_FULL";
     option (polyester.api.error_codes) = "BROKER_LIMIT";
     option (polyester.api.error_codes) = "BROKER_NOT_FOUND";
-    option (polyester.api.error_codes) = "STEP_UP_REQUIRED";
+    option (polyester.api.error_codes) = "AUTH_STEP_UP_REQUIRED";
+    option (polyester.api.error_codes) = "AUTH_STEP_UP_PROOF_CONSUMED";
+    option (polyester.api.error_codes) = "AUTH_STEP_UP_ALREADY_CLAIMED";
     option (polyester.api.error_codes) = "VAULT_ALLOWLIST_NOT_READY";
     option (polyester.api.error_codes) = "VAULT_NOT_FOUND";
     option (gnostic.openapi.v3.operation) = {

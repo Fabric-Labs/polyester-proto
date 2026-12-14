@@ -136,9 +136,9 @@ enum ErrorCode {
   // The deploy proposal expired before it was deployed. Propose the deploy
   // again.
   PROPOSAL_EXPIRED = 33;
-  // The deploy needs a new subaccount, and the request carries no signed
-  // authorization for it, or one that can no longer be used: a challenge
-  // since replaced or expired. Request a new subaccount challenge, have the
+  // The deploy's request carries no signed authorization for the bot's new
+  // subaccount, or one that can no longer be used: a challenge since
+  // replaced or expired. Request a new subaccount challenge, have the
   // user sign it, and deploy again with it. The deploy keeps its progress.
   SUBACCOUNT_AUTHORIZATION_REQUIRED = 34;
   // The strategy's notes were saved since expected_notes_revision: another
@@ -510,6 +510,50 @@ message StrategyTemplate {
   // manifest and code for the same runtime version, at whatever revision,
   // has the same ID. Code that differs only in line endings keeps the ID.
   string version_id = 8;
+  // The price history the template's bot needs at its default settings,
+  // against the history a live bot would see when the list is read.
+  PriceHistory price_history = 9;
+}
+
+// PriceHistory is how many closed candles a bot's indicators need before
+// they have values, against the history the live bot will see. A bot
+// deploys whatever that history holds: until a series has its candles,
+// the indicators on it read no value, and the bot's code decides what it
+// does without them.
+message PriceHistory {
+  // Each candle series an indicator of the bot reads, once, sorted by market
+  // and then timeframe, shortest first. Empty when the bot reads no
+  // indicator.
+  repeated SeriesHistory series = 1;
+  // When the last series that is short has its candles: from then on every
+  // indicator the bot reads has a value. Until then some indicators are
+  // still warming up; those on a series that is ready earlier have values
+  // from that series' ready_at. The latest of the series' ready_at; unset
+  // when no series is short, so the bot has its history at once.
+  google.protobuf.Timestamp ready_at = 2;
+}
+
+// SeriesHistory is one candle series' history: what the indicators read on
+// it need, against the history the live bot will see.
+message SeriesHistory {
+  // The market, for example BTC-USDT.
+  string market = 1;
+  // The candle timeframe, as manifests write it, for example 1d.
+  string timeframe = 2;
+  // Closed candles needed before every indicator on the series has a value:
+  // the most any of them needs (Indicator.warmup_bars, with the bot's
+  // settings).
+  uint32 bars_needed = 3;
+  // Closed candles of the series in the history the live bot will see,
+  // counted up to bars_needed. On a market whose own candles start at its
+  // listing, an estimate from the listing time, counted from the first whole
+  // minute after it: the actual history can be shorter when the market had
+  // no trades for a while after its listing.
+  uint32 bars_available = 4;
+  // When the series' bars_needed-th closed candle closes. Unset when
+  // bars_available is bars_needed. An estimate, as bars_available is: later
+  // when the market had no trades for a while after its listing.
+  google.protobuf.Timestamp ready_at = 5;
 }
 
 // ListStrategyTemplatesRequest lists the bot templates.
@@ -535,7 +579,9 @@ message ValidationIssue {
   uint32 column = 3;
   // Stable rule identifier, for example UNSUPPORTED_SYNTAX, UNKNOWN_CALL,
   // MISSING_REASON, LIMIT_ABOVE_MAXIMUM or SCENARIO_UNPARSEABLE. A runtime
-  // version may add rules.
+  // version may add rules. The warning HANDLER_ALWAYS_RAISES names a handler
+  // whose every call raises an error before it can return, at the line of
+  // that raise.
   string rule = 4;
   // What is wrong.
   string message = 5;
@@ -861,6 +907,16 @@ message BacktestReport {
   // The spans without market data past the first 1,024, left out of
   // data_gaps. 0 when data_gaps lists every one.
   uint32 data_gaps_left_out = 22;
+  // Calls of the bot's code that failed over the whole window, under the
+  // base cost scenario: the code raised an error, or a rule refused its
+  // result, and the backtest went on to the next event. 0 when every call
+  // ran. A result with failed calls may not show what the bot was meant to
+  // do: a bot whose code fails on every candle ends with no trades.
+  uint64 failed_calls = 23;
+  // The first of those calls: when its event reached the bot, in simulated
+  // time, the handler it woke and what failed. Unset when failed_calls is 0,
+  // or when the backtest kept no detail of its failed calls.
+  BotError first_failed_call = 24;
 }
 
 // Backtest is one backtest of a version.
@@ -1113,6 +1169,12 @@ message BacktestSummary {
   BacktestMetrics held_back_metrics = 4;
   // Backtests run so far for this bot's family of versions.
   uint32 attempts = 5;
+  // Calls of the bot's code that failed in the backtest, as
+  // BacktestReport.failed_calls. A DONE backtest ran without errors only
+  // when it is 0. Always 0 unless status is DONE.
+  uint64 failed_calls = 6;
+  // The first of those calls, as BacktestReport.first_failed_call.
+  BotError first_failed_call = 7;
 }
 
 // ExplainStrategyRequest asks for the review summary of a version with
@@ -1158,7 +1220,8 @@ message ExplainStrategyResponse {
   // on candles. Empty when backtest is set.
   string backtest_absent_reason = 6;
   // What to weigh before deploying, for example "no completed backtest
-  // available" or "trades a thin market".
+  // available", "trades a thin market", or "no behaviour examples: nothing
+  // checked what the bot does before it trades" for a version without any.
   repeated string warnings = 7;
   // What the bot does not do, for example "stopping the bot does not sell its
   // holdings".
@@ -1243,6 +1306,13 @@ message DeployProposalSummary {
   // ExplainStrategy computes it; the proposal's funding covers it. Unset when
   // no setting is a spend.
   Money required_funding = 12;
+  // The price history the bot needs with the proposal's settings, against
+  // the history the live bot would see when the proposal was recorded. The
+  // deploy page warns when ready_at is still ahead: the bot runs from its
+  // deploy while some of its indicators are still warming up. It never
+  // refuses the deploy. Unset when the bot's needs couldn't be determined,
+  // as on a proposal recorded before price history was reported.
+  PriceHistory price_history = 13;
 }
 
 // ProposeDeployRequest records a deploy proposal. It never deploys.
@@ -1444,10 +1514,10 @@ message SubaccountAuthorization {
 message DeployBotRequest {
   // Public proposal ID.
   fixed64 proposal_id = 1 [(polyester.api.id_kind) = ID_KIND_PROPOSAL, (buf.validate.field).fixed64.gt = 0];
-  // The user's signed authorization for the bot's new subaccount. Needed
-  // only when the deploy creates a subaccount: without it, such a deploy
-  // answers SUBACCOUNT_AUTHORIZATION_REQUIRED. A deploy that reuses one of
-  // the caller's closed bot subaccounts ignores it.
+  // The user's signed authorization for the bot's new subaccount: every
+  // deploy creates one, so a deploy without it answers
+  // SUBACCOUNT_AUTHORIZATION_REQUIRED. A retry of a deploy that already
+  // created its subaccount may omit it.
   // Validation: optional; when set, each of its fields is checked.
   SubaccountAuthorization subaccount_authorization = 2;
 }
@@ -1557,7 +1627,10 @@ message Bot {
     // its start-up work ran past its time limit on every try; its runtime
     // version is no longer supported; or the platform couldn't start it,
     // for example for lack of capacity.
-    // ResumeBot tries to start it again; StopBot stops it.
+    // status_reason names what helps. ResumeBot starts the same code and
+    // settings again, so it helps only for the platform's own trouble;
+    // otherwise change the strategy if it needs it, then stop the bot,
+    // return its funds and deploy a new bot.
     START_FAILED = 7;
   }
 
@@ -1637,6 +1710,34 @@ message Bot {
   // deploying, stopping or stopped. It never changes the bot's status. Lags
   // the bot by up to about a minute, as activity does.
   BotAttention attention = 20;
+  // Set while calls of the bot's code keep failing: its code raised an
+  // error, ran out of its time or memory, couldn't finish, or returned a
+  // result a rule refused. Says how many failed since the first of them, the
+  // first and the latest, and which handlers still fail. Omitted once every
+  // handler that failed has run without error again, after an environment
+  // reset, and while the bot is deploying, stopping or stopped. A failed
+  // on_start, which runs once, shows in the bot's errors only. It never
+  // changes the bot's status: the bot keeps running with its last good
+  // state and keeps being called. Lags the bot by up to about a minute, as
+  // activity does.
+  BotCallFailures call_failures = 21;
+}
+
+// BotCallFailures says that calls of a bot's code keep failing.
+message BotCallFailures {
+  // How many calls failed since the first of them: at least 1.
+  uint32 failed_calls = 1;
+  // When the first of them failed: first's time.
+  google.protobuf.Timestamp since = 2;
+  // The first failed call, as GetBotResponse.errors shows a failed call.
+  BotError first = 3;
+  // The latest failed call: the first while it is the only one.
+  BotError latest = 4;
+  // The handlers whose latest call failed, for example on_candle, in the
+  // order they first failed since the first failed call: at least one. A
+  // handler leaves the list once it runs without error, and takes its place
+  // again if it fails again.
+  repeated string failing_handlers = 5;
 }
 
 // BotAttention says that a bot's orders keep being refused or not sent.
@@ -1901,6 +2002,7 @@ message BotError {
   string message = 3;
   // The call's sequence number within the bot, as BotDecision.call_seq: it
   // names this failed call even when another has the same time and event.
+  // Always 0 for a backtest's failed call.
   uint64 call_seq = 4;
 }
 
@@ -2083,8 +2185,8 @@ message BotFundingChange {
     // settles by itself, and a read shows it.
     FUNDING_CHANGE_PROCESSING = 1;
     // The credit to the bot's subaccount was confirmed, in the environment
-    // current then. A later core reset of the environment clears the
-    // credited balance, as it clears every balance; the change itself stays.
+    // current then. A later core reset of the environment may clear or
+    // refund the subaccount's balances; the change itself stays.
     // delivery says whether the bot received a balance update covering it.
     FUNDING_CHANGE_COMPLETED = 2;
     // The change left no funds in the bot's subaccount, and won't; refusal
@@ -2104,7 +2206,7 @@ message BotFundingChange {
     TRANSFER_NOT_READY = 3;
     // The environment had a core reset before the credit was confirmed. Its
     // funds may have reached the bot's subaccount before the reset, which
-    // cleared every balance.
+    // may have cleared or refunded its balances.
     ENVIRONMENT_RESET = 4;
     // The transfer was refused for another reason; nothing moved.
     TRANSFER_REFUSED = 5;
@@ -2317,9 +2419,7 @@ message GetBotResponse {
 // BotUpdate is a bot as GetBot shows it, sent on the bot's private channel
 // each time it changes. Each update is the whole of what it carries, not a
 // change to apply: keep the one with the highest version, GetBot's version
-// included, and ignore one at the same or a lower version. The channel is
-// per subaccount, and a later bot can take the subaccount over: an update
-// for another bot_id is not about the bot shown.
+// included, and ignore one at the same or a lower version.
 message BotUpdate {
   // The bot, as GetBotResponse.bot.
   Bot bot = 1;
@@ -5062,7 +5162,7 @@ service StrategiesService {
   // the exchange to apply the bot's limits, then answers SETTING_ACCESS:
   // call again.
   //
-  // A deploy that creates a subaccount needs the user's signed
+  // Every deploy creates the bot's subaccount, which needs the user's signed
   // authorization: request a challenge with CreateSubaccountChallenge, have
   // the user sign it, and pass it as subaccount_authorization.
   //
