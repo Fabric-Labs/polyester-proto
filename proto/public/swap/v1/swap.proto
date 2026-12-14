@@ -545,7 +545,8 @@ message CreateSwapRequest {
   // Client-chosen key, unique per caller, that makes creation idempotent: the
   // same key and request return the same Swap; another request with the same
   // key is IDEMPOTENCY_CONFLICT. Keys starting "aw:" are reserved for
-  // auto-withdraw's conversions and refused (INVALID_ARGUMENT).
+  // auto-withdraw's conversions: an otherwise valid request with one is
+  // refused with IDEMPOTENCY_KEY_RESERVED (INVALID_ARGUMENT).
   string idempotency_key = 1 [(buf.validate.field).string.pattern = "^[A-Za-z0-9._:-]{1,128}$"];
   // Terms to execute.
   SwapTerms terms = 2 [(buf.validate.field).required = true];
@@ -741,6 +742,12 @@ enum ErrorCode {
   // nothing: no Swap was created, reserved or canceled. Unlike
   // SERVICE_UNAVAILABLE, it is not an outage that retrying resolves.
   INTERNAL_ERROR = 20;
+  // CreateSwap's idempotency_key starts with "aw:", a prefix reserved for
+  // auto-withdraw's conversions, in a request that is otherwise valid: a
+  // request that also breaks a field rule is refused with its field
+  // violations instead. Nothing is read or created: use a key with another
+  // prefix.
+  IDEMPOTENCY_KEY_RESERVED = 21;
 }
 
 // ErrorDetail is attached to Swap errors as an error detail of type
@@ -847,6 +854,19 @@ service SwapService {
   rpc QuoteSwap(QuoteSwapRequest) returns (QuoteSwapResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "ROUTE_UNSUPPORTED";
+    option (polyester.api.error_codes) = "AMOUNT_OUT_OF_RANGE";
+    option (polyester.api.error_codes) = "QUOTE_UNAVAILABLE";
+    option (polyester.api.error_codes) = "PROTECTION_UNACHIEVABLE";
+    option (polyester.api.error_codes) = "INVALID_SUBACCOUNT_ID";
+    option (polyester.api.error_codes) = "SUBACCOUNT_NOT_FOUND";
+    option (polyester.api.error_codes) = "SUBACCOUNT_INACTIVE";
+    option (polyester.api.error_codes) = "SWAP_NOT_PERMITTED";
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
+    option (polyester.api.error_codes) = "DIRECTION_UNSUPPORTED";
+    option (polyester.api.error_codes) = "SUBACCOUNT_SPOT_TRADING_NOT_PERMITTED";
+    option (polyester.api.error_codes) = "API_KEY_SPOT_TRADING_NOT_PERMITTED";
+    option (polyester.api.error_codes) = "INTERNAL_ERROR";
     option (gnostic.openapi.v3.operation) = {
       summary: "Quote Swap"
       description: "Price a Swap of the account's Trading balance without reserving anything."
@@ -863,7 +883,9 @@ service SwapService {
   //
   // Errors:
   // - INVALID_ARGUMENT: malformed request, AMOUNT_OUT_OF_RANGE,
-  //   MIN_AMOUNT_OUT_BELOW_ROUTE_MINIMUM or INVALID_SUBACCOUNT_ID.
+  //   MIN_AMOUNT_OUT_BELOW_ROUTE_MINIMUM, INVALID_SUBACCOUNT_ID or, for an
+  //   otherwise valid request, IDEMPOTENCY_KEY_RESERVED (a key starting
+  //   "aw:").
   // - FAILED_PRECONDITION: ROUTE_UNSUPPORTED, DIRECTION_UNSUPPORTED,
   //   PROTECTION_UNACHIEVABLE, QUOTE_EXPIRED or SUBACCOUNT_INACTIVE; nothing is
   //   created.
@@ -878,13 +900,32 @@ service SwapService {
   //   (the calling API key's policy, named first) or
   //   SUBACCOUNT_SPOT_TRADING_NOT_PERMITTED (the sub-account's policy);
   //   nothing is created.
-  // - UNAVAILABLE, DEADLINE_EXCEEDED: QUOTE_UNAVAILABLE, SERVICE_UNAVAILABLE
-  //   or an unknown outcome; retry the same request.
+  // - UNAVAILABLE: QUOTE_UNAVAILABLE or SERVICE_UNAVAILABLE; retry the same
+  //   request.
+  // - DEADLINE_EXCEEDED: the outcome may be unknown; retry the same request.
   // - INTERNAL: INTERNAL_ERROR; nothing is created.
   // - UNAUTHENTICATED: missing or invalid credentials.
   rpc CreateSwap(CreateSwapRequest) returns (CreateSwapResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "ROUTE_UNSUPPORTED";
+    option (polyester.api.error_codes) = "AMOUNT_OUT_OF_RANGE";
+    option (polyester.api.error_codes) = "QUOTE_UNAVAILABLE";
+    option (polyester.api.error_codes) = "PROTECTION_UNACHIEVABLE";
+    option (polyester.api.error_codes) = "QUOTE_EXPIRED";
+    option (polyester.api.error_codes) = "IDEMPOTENCY_CONFLICT";
+    option (polyester.api.error_codes) = "INVALID_SUBACCOUNT_ID";
+    option (polyester.api.error_codes) = "SUBACCOUNT_NOT_FOUND";
+    option (polyester.api.error_codes) = "SUBACCOUNT_INACTIVE";
+    option (polyester.api.error_codes) = "SWAP_NOT_PERMITTED";
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
+    option (polyester.api.error_codes) = "DIRECTION_UNSUPPORTED";
+    option (polyester.api.error_codes) = "OPEN_SWAP_LIMIT";
+    option (polyester.api.error_codes) = "SUBACCOUNT_SPOT_TRADING_NOT_PERMITTED";
+    option (polyester.api.error_codes) = "API_KEY_SPOT_TRADING_NOT_PERMITTED";
+    option (polyester.api.error_codes) = "MIN_AMOUNT_OUT_BELOW_ROUTE_MINIMUM";
+    option (polyester.api.error_codes) = "INTERNAL_ERROR";
+    option (polyester.api.error_codes) = "IDEMPOTENCY_KEY_RESERVED";
     option (gnostic.openapi.v3.operation) = {
       summary: "Create Swap"
       description: "Create and execute a Swap of the account's Trading balance, or return the Swap of an idempotency key."
@@ -898,7 +939,8 @@ service SwapService {
   //
   // Errors:
   // - INVALID_ARGUMENT: malformed selector.
-  // - NOT_FOUND: SWAP_NOT_FOUND.
+  // - NOT_FOUND: SWAP_NOT_FOUND, or SUBACCOUNT_NOT_FOUND if the funding
+  //   sub-account no longer exists.
   // - PERMISSION_DENIED: SWAP_NOT_PERMITTED.
   // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry later.
   // - INTERNAL: INTERNAL_ERROR.
@@ -906,6 +948,11 @@ service SwapService {
   rpc GetSwap(GetSwapRequest) returns (GetSwapResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "SWAP_NOT_FOUND";
+    option (polyester.api.error_codes) = "SUBACCOUNT_NOT_FOUND";
+    option (polyester.api.error_codes) = "SWAP_NOT_PERMITTED";
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
+    option (polyester.api.error_codes) = "INTERNAL_ERROR";
     option (gnostic.openapi.v3.operation) = {
       summary: "Get Swap"
       description: "Get one Swap by identifier or by idempotency key."
@@ -944,18 +991,26 @@ service SwapService {
   //
   // Errors:
   // - INVALID_ARGUMENT: malformed request.
-  // - NOT_FOUND: SWAP_NOT_FOUND.
+  // - NOT_FOUND: SWAP_NOT_FOUND, or SUBACCOUNT_NOT_FOUND if the funding
+  //   sub-account no longer exists.
   // - FAILED_PRECONDITION: SWAP_ALREADY_FINAL when the Swap ended with no
   //   cancel recorded (also after its deadline); SWAP_NOT_CANCELABLE for a
   //   conversion managed by automatic withdrawal, yield routing or emergency fund disposal.
   // - PERMISSION_DENIED: SWAP_NOT_PERMITTED.
-  // - UNAVAILABLE, DEADLINE_EXCEEDED: SERVICE_UNAVAILABLE or an unknown
-  //   outcome; retry the same request.
+  // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry the same request.
+  // - DEADLINE_EXCEEDED: the outcome may be unknown; retry the same request.
   // - INTERNAL: INTERNAL_ERROR; nothing is canceled.
   // - UNAUTHENTICATED: missing or invalid credentials.
   rpc CancelSwap(CancelSwapRequest) returns (CancelSwapResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "SWAP_NOT_FOUND";
+    option (polyester.api.error_codes) = "SUBACCOUNT_NOT_FOUND";
+    option (polyester.api.error_codes) = "SWAP_NOT_PERMITTED";
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
+    option (polyester.api.error_codes) = "SWAP_ALREADY_FINAL";
+    option (polyester.api.error_codes) = "SWAP_NOT_CANCELABLE";
+    option (polyester.api.error_codes) = "INTERNAL_ERROR";
     option (gnostic.openapi.v3.operation) = {
       summary: "Cancel Swap"
       description: "Cancel a Swap that has not ended: no further slice starts, and what already traded stays traded."
@@ -988,6 +1043,11 @@ service SwapService {
   rpc ListSwaps(ListSwapsRequest) returns (ListSwapsResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "INVALID_SUBACCOUNT_ID";
+    option (polyester.api.error_codes) = "SUBACCOUNT_NOT_FOUND";
+    option (polyester.api.error_codes) = "SWAP_NOT_PERMITTED";
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
+    option (polyester.api.error_codes) = "INTERNAL_ERROR";
     option (gnostic.openapi.v3.operation) = {
       summary: "List Swaps"
       description: "List the Swaps funded by one account, newest first, optionally only those that have not ended."
@@ -1007,7 +1067,8 @@ service SwapService {
   //
   // Errors:
   // - INVALID_ARGUMENT: malformed request or page_token.
-  // - NOT_FOUND: SWAP_NOT_FOUND.
+  // - NOT_FOUND: SWAP_NOT_FOUND, or SUBACCOUNT_NOT_FOUND if the funding
+  //   sub-account no longer exists.
   // - PERMISSION_DENIED: SWAP_NOT_PERMITTED.
   // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry later.
   // - INTERNAL: INTERNAL_ERROR.
@@ -1015,6 +1076,11 @@ service SwapService {
   rpc ListSwapOrders(ListSwapOrdersRequest) returns (ListSwapOrdersResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "SWAP_NOT_FOUND";
+    option (polyester.api.error_codes) = "SUBACCOUNT_NOT_FOUND";
+    option (polyester.api.error_codes) = "SWAP_NOT_PERMITTED";
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
+    option (polyester.api.error_codes) = "INTERNAL_ERROR";
     option (gnostic.openapi.v3.operation) = {
       summary: "List Swap Orders"
       description: "List every spot order of one Swap, newest first, in pages."

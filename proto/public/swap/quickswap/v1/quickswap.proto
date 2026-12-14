@@ -274,6 +274,7 @@ message QuoteFee {
 // stablecoin when every leg trades two stablecoins, normal otherwise.
 message ReferralPricing {
   // Broker fee without the referral: the request's broker_bps.
+  // At least `discount_bps` plus `commission_bps`.
   uint32 base_broker_bps = 1;
   // Discount off the end user's fee.
   uint32 discount_bps = 2;
@@ -651,6 +652,9 @@ enum QuickSwapReason {
   // withdrawal minimum at the end of execution. Its withdrawal is NOT_SENT.
   // Payable refunds and returns continue independently.
   DESTINATION_BELOW_MINIMUM = 31;
+  // The swap was ended by a scheduled environment reset before it settled;
+  // any funds received stay on the account for recovery.
+  ENVIRONMENT_RESET = 32;
 }
 
 // Deposit is one deposit detected on the QuickSwap's deposit address.
@@ -1217,7 +1221,8 @@ enum QuickSwapStatus {
   // the configured withdrawal minimum and no withdrawal was sent. With
   // SOURCE_SCREENING_BLOCKED, Zipper's compliance team transferred the blocked
   // deposit to an address of its choosing on the deposit's network. Its one
-  // withdrawal is that COMPLIANCE_TRANSFER, FINALIZED.
+  // withdrawal is that COMPLIANCE_TRANSFER, FINALIZED. With ENVIRONMENT_RESET,
+  // the swap ended before settlement and any funds received stay on the account for recovery.
   CLOSED = 17;
 }
 
@@ -1229,6 +1234,7 @@ message QuickSwap {
   // The broker's idempotency key that created this QuickSwap.
   string idempotency_key = 2;
   // Current status.
+  // Example value: `AWAITING_DEPOSIT`.
   QuickSwapStatus status = 3;
   // Why the status is notable (held, returning, delayed, terminal without
   // destination output); REASON_UNSPECIFIED otherwise. When a payout
@@ -1239,6 +1245,7 @@ message QuickSwap {
   // A FAILED withdrawal of the consuming deposit's
   // funds takes precedence: the status is HELD and the reason
   // WITHDRAWAL_FAILED (see WithdrawalState).
+  // Example: Omitted when `status` is `AWAITING_DEPOSIT`.
   QuickSwapReason reason = 4;
   // True when status is terminal; authoritative, including for status values
   // added later. Polling can stop at a terminal status. A terminal status
@@ -1251,6 +1258,7 @@ message QuickSwap {
   // An EXPIRED QuickSwap whose dropped or replaced deposit confirms after all
   // becomes HELD (see QuickSwapStatus.EXPIRED). Read again if the end user
   // reports such a deposit or needs the final retirement time.
+  // True when `status` is terminal.
   bool is_terminal = 5;
   // Accepted economic terms.
   QuickSwapTerms terms = 6;
@@ -1284,15 +1292,18 @@ message QuickSwap {
   Screening screening = 16;
   // Detected deposits, oldest first, at most 50. A deposit detected earlier
   // can appear later and shift the others' index (see Deposit.index).
+  // Example: Empty when `status` is `AWAITING_DEPOSIT`.
   repeated Deposit deposits = 17;
   // True when more than 50 deposits were detected; only the first 50 are
   // listed.
   bool deposits_truncated = 18;
   // Execution progress; absent before execution starts.
+  // Example: Omitted when `status` is `AWAITING_DEPOSIT`.
   ExecutionProgress execution = 20;
   // Withdrawals, at most 50, oldest first by when each was created.
   // Withdrawals created at the same time are ordered by role (WithdrawalRole
   // value), then by deposit_index.
+  // Example: Empty when `status` is `AWAITING_DEPOSIT`.
   repeated Withdrawal withdrawals = 21;
   // True when more than 50 withdrawals exist; only the 50 oldest, in that
   // order, are listed.
@@ -1315,6 +1326,7 @@ message QuickSwap {
   // of a deposit other than the one that funded the QuickSwap
   // (deposit_index) does not end it and can become final after terminal_at.
   // With FUNDING_WINDOW_ENDED it is funding_expires_at (see EXPIRED).
+  // Set only when `is_terminal` is true.
   google.protobuf.Timestamp terminal_at = 25;
   // Monotonic state version: a snapshot with a lower version is older. Zero
   // while ALLOCATING; 1 once the deposit address is issued (AWAITING_DEPOSIT),
@@ -1357,11 +1369,12 @@ message QuickSwap {
   // another amount after the value was recorded keeps the value of the
   // earlier amount: it is never repriced. For a completed QuickSwap,
   // ExplorerQuickSwap.destination_valued_amount states the amount. At the
-  // destination asset's USD price when that payout was requested, in base
-  // units of 18 decimals, rounded down. Set only once that withdrawal is
+  // live destination asset's USD price once the withdrawal is requested,
+  // in base units of 18 decimals, rounded down. Shown once that withdrawal is
   // FINALIZED; unset for good when no current price valued the payout
-  // within minutes of its request or the QuickSwap predates USD values;
+  // within minutes of its request or the payout predates USD values;
   // never zero for unknown.
+  // Omitted when `status` is `AWAITING_DEPOSIT`.
   TokenAmount delivered_value_usd = 32;
 }
 
@@ -1390,11 +1403,11 @@ message ChargedFee {
   // Amount charged, in base units of 18 decimals.
   TokenAmount amount = 4;
   // USD value of amount, each fee summed in it valued at its asset's USD
-  // price when it was charged, in base units of 18 decimals, rounded down.
-  // Each fee is valued once, within minutes of being charged, and never
-  // repriced. Unset while any fee summed in amount has no USD value: one
-  // charged in the last few minutes, one no current price valued in time,
-  // or one charged before USD values existed; never zero for unknown.
+  // price when the charge is recorded, in base units of 18 decimals,
+  // rounded down. Each fee is valued once, within minutes of recording the
+  // charge, and never repriced. Unset while any fee summed in amount has no
+  // USD value: a newly recorded fee, one no current price valued in time,
+  // or one recorded before USD values existed. Never zero for unknown.
   TokenAmount value_usd = 5;
 }
 
@@ -1686,11 +1699,6 @@ enum ErrorCode {
   BROKER_NOT_FOUND = 21;
   // The caller's role, or a broker API key, may not perform the action.
   ACTION_DENIED = 22;
-  // The action needs a fresh step-up proof of the acting member in the
-  // X-Auth-Step-Up header, and none was sent or it was already used or
-  // expired. Complete an MFA challenge for fresh step-up and repeat the
-  // request with the new proof.
-  STEP_UP_REQUIRED = 23;
   // The ID names no vault of the broker: neither its default vault nor one
   // of its affiliate vaults. GetVault and SetVaultStatus take affiliate
   // vaults only, so they also return it for the default vault.
@@ -1826,6 +1834,34 @@ enum ErrorCode {
   // min_amount_out, its refusal answers instead: AMOUNT_OUT_OF_RANGE with
   // deposit limits, or PROTECTION_UNACHIEVABLE.
   MIN_AMOUNT_OUT_BELOW_ROUTE_MINIMUM = 60;
+  // A vault account ID is required.
+  VAULT_ACCOUNT_ID_REQUIRED = 61;
+  // Invalid payout rule ID.
+  AUTO_WITHDRAW_RULE_ID_INVALID = 62;
+  // Payout rule not found.
+  AUTO_WITHDRAW_RULE_NOT_FOUND = 63;
+  // Unsupported asset.
+  UNSUPPORTED_ASSET = 64;
+  // Unsupported check outcome.
+  UNSUPPORTED_OUTCOME_FILTER = 65;
+  // Duplicate check outcome.
+  DUPLICATE_OUTCOME_FILTER = 66;
+  // Invalid timestamp.
+  INVALID_TIME_FORMAT = 67;
+  // Invalid time window.
+  INVALID_TIME_WINDOW = 68;
+  // Invalid page size.
+  LIMIT_INVALID = 69;
+  // Page size exceeds the maximum.
+  LIMIT_OUT_OF_RANGE = 70;
+  // Page token does not match the request.
+  PAGE_TOKEN_MISMATCH = 71;
+  // The vault allowlist label contains invalid text or was supplied on a removal.
+  ALLOWLIST_LABEL_INVALID = 72;
+  // A vault allowlist change must specify add or remove.
+  ALLOWLIST_ACTION_INVALID = 73;
+  // A vault allowlist request field is malformed. See field_path.
+  ALLOWLIST_FIELD_INVALID = 74;
 }
 
 // ErrorDetail is attached to QuickSwap errors. ConnectRPC clients receive it
@@ -1871,6 +1907,10 @@ message ErrorDetail {
   // network of route_minimum_amount_out, the request's
   // destination_zipped_asset_id. Unset when route_minimum_amount_out is.
   uint32 destination_zipped_asset_id = 7;
+  // Request field refused, in protobuf field notation.
+  string field_path = 8;
+  // Maximum permitted page size for LIMIT_OUT_OF_RANGE.
+  uint32 max_limit = 9;
 }
 
 // QuickSwapService is the broker-only QuickSwap API, served over ConnectRPC

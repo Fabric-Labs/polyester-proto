@@ -20,10 +20,11 @@
             "name": "request_id",
             "jsonName": "requestId",
             "number": 2,
-            "doc": "Idempotency key (required). Retrying with the same request_id and the same\n trigger_ids within 2 minutes returns the original results and cancels\n nothing again. The same request_id with other trigger_ids rejects every\n item with ERROR_CODE_CONFLICT_IDEMPOTENCY_KEY_REUSE.\n A batch in which no item counted against the rate limit (every item was\n rate limited, or rejected before reaching admission) keeps no result: a\n repeat of it is evaluated as a new request.\n 1 to 64 ASCII characters using letters, digits, period, underscore, colon,\n slash, or hyphen.",
+            "doc": "Idempotency key (required). Retrying with the same request_id and the same\n trigger_ids within 90 seconds of the first attempt returns the original\n results and cancels nothing again. After 90 seconds the ID is free: a\n repeat is a new request, evaluated again against the triggers as they\n are then. The same request_id with other trigger_ids rejects every\n item with ERROR_CODE_CONFLICT_IDEMPOTENCY_KEY_REUSE.\n A batch in which no item counted against the rate limit (every item was\n rate limited, or rejected before reaching admission) keeps no result: a\n repeat of it is evaluated as a new request.\n 1 to 64 ASCII characters using letters, digits, period, underscore, colon,\n slash, or hyphen.",
             "protoScalar": "string",
             "jsonType": "string",
             "validate": {
+              "required": true,
               "string": {
                 "minLen": 1,
                 "maxLen": 64,
@@ -154,7 +155,7 @@
     {
       "name": "triggers.v1.CancelAllTriggersRequest",
       "kind": "message",
-      "doc": "CancelAllTriggersRequest cancels every matching trigger of an account in one\n request and cancels no order: see CancelAllTriggers.",
+      "doc": "CancelAllTriggersRequest cancels matching triggers and the orders they\n still manage in one request. See CancelAllTriggers.",
       "message": {
         "fields": [
           {
@@ -210,6 +211,7 @@
             "protoScalar": "string",
             "jsonType": "string",
             "validate": {
+              "required": true,
               "string": {
                 "minLen": 1,
                 "maxLen": 64,
@@ -221,7 +223,7 @@
             "name": "trigger_types",
             "jsonName": "triggerTypes",
             "number": 6,
-            "doc": "Trigger types to cancel, as ListTriggers' trigger_type reports them.\n Empty matches every type. At most 5 distinct types. An order's attached\n take-profit, stop-loss and trailing legs end together, and so do an\n OCO's two legs: when any of them matches, all of them are canceled and\n counted. For example, canceling STOP_LOSS also cancels the take-profit or\n trailing leg attached to the same order as a matching stop-loss, and the\n take-profit of an OCO whose stop-loss matches.",
+            "doc": "Trigger types to cancel, as ListTriggers' trigger_type reports them.\n Empty matches every type. At most 5 distinct types. Only the attached\n legs of a matching type are canceled: the order's other attached legs\n keep running, as when CancelTrigger cancels one leg. For example,\n canceling STOP_LOSS leaves the take-profit or trailing leg attached to\n the same order active. An OCO's two legs end together: when either\n matches, both are canceled and counted, so canceling STOP_LOSS also\n cancels the take-profit of an OCO whose stop-loss matches.",
             "repeated": true,
             "protoRef": "triggers.v1.TriggerType",
             "validate": {
@@ -1403,14 +1405,13 @@
             "name": "max_slippage_bps",
             "jsonName": "maxSlippageBps",
             "number": 16,
-            "doc": "Updated maximum allowed slippage in basis points (1 bp = 0.01%). Set to\n zero to clear the cap. A buy stop-loss or take-profit with a market\n child accepts 1 to 10000, as at creation. A trailing stop on either\n side, and a sell stop-loss or take-profit, accept 1 to 9999: 10000 is\n rejected with ERROR_CODE_MAX_SLIPPAGE_INVALID, because a 100% cap would\n leave a sell no positive price, and a trailing stop takes none on\n either side.",
+            "doc": "Updated maximum allowed slippage in basis points (1 bp = 0.01%). Set to\n zero to clear the cap. A buy stop-loss or take-profit with a market\n child accepts 1 to 10000, as at creation. A trailing stop on either\n side, and a sell stop-loss or take-profit, accept 1 to 9999: 10000 is\n rejected with ERROR_CODE_MAX_SLIPPAGE_INVALID, because a 100% cap would\n leave a sell no positive price, and a trailing stop takes none on\n either side. Above 10000, a trailing stop is rejected with\n ERROR_CODE_MAX_SLIPPAGE_INVALID and a stop-loss or take-profit with\n ERROR_CODE_SLIPPAGE_BPS_INVALID.",
             "protoScalar": "int32",
             "jsonType": "integer",
             "format": "int32",
             "validate": {
               "number": {
-                "gte": "0",
-                "lte": "10000"
+                "gte": "0"
               }
             },
             "oneof": "max_slippage"
@@ -1477,6 +1478,7 @@
             "jsonType": "integer",
             "format": "uint32",
             "validate": {
+              "required": true,
               "number": {
                 "gt": "0"
               }
@@ -1504,6 +1506,7 @@
             "jsonType": "string",
             "format": "int64",
             "validate": {
+              "required": true,
               "number": {
                 "gt": "0"
               }
@@ -1529,6 +1532,7 @@
             "protoScalar": "string",
             "jsonType": "string",
             "validate": {
+              "required": true,
               "string": {
                 "minLen": 1,
                 "maxLen": 36,
@@ -1574,6 +1578,7 @@
             "jsonType": "string",
             "format": "int64",
             "validate": {
+              "required": true,
               "number": {
                 "gt": "0"
               }
@@ -1736,7 +1741,7 @@
     {
       "name": "triggers.v1.PovTrigger",
       "kind": "message",
-      "doc": "PovTrigger configures a percent-of-volume (POV) order. It buys or sells\n up to the trigger's total quantity (qty_scaled) by trading a target share\n of the market's eligible volume, never at a price worse than its limit.\n\n Eligible volume is the base quantity the market trades in continuous\n trading from the POV's creation, at prices the POV could trade at: at or\n below the limit for a BUY, at or above it for a SELL. Trades whose taker\n is a slice of any POV order, this one's included, and auction volume do\n not count. Volume traded beyond the limit does not count later either, so\n a POV does not catch up when the price comes back, and its duration is not\n extended.\n\n The POV sends slices as immediate-or-cancel limit orders at the limit\n price, one at a time and at most one per second. Each brings its filled\n quantity toward the share participation_rate_bps of the volume it trades\n in: filled / (filled + eligible volume). A slice is at least the market's\n smallest order at the limit price (its step size, min_qty_base and\n min_notional_quote from GetSpotConfig) and at most its largest limit order.\n Once a slice is due, its target size is rounded down to the quantity step.\n If that size would leave less than the smallest order and the whole\n remainder fits in one limit order, the slice requests the whole remainder.\n The filled quantity can then exceed the quantity its target share calls\n for by less than the size of the smallest order.\n If a slice ends with less than the smallest order left on the POV, the\n POV completes with that remainder unfilled. This can happen after a\n partial fill or after the largest limit order fills in full.\n Its slices are ordinary orders. An order's origin.trigger_id identifies\n the parent POV and origin.child_seq identifies the slice within that POV.\n\n Funds are reserved for the full quantity at the limit price on creation.\n If a slice needs additional reserve and the available balance cannot cover\n it, the POV fails with insufficient funds. Each slice's unfilled part\n returns to the reservation, and what is left is released when the POV ends.\n A POV is RUNNING from its creation. It supports only cancel; modify,\n pause and resume answer TRIGGER_NOT_MODIFIABLE. A cancel-all or the\n dead-man switch ends it only with include_triggers, with reason\n TRIGGER_CANCEL_REASON_CANCEL_ALL. While the market is halted, in an\n auction call, post-only or cancel-only, it sends no slice, and its\n duration keeps running. When its duration ends before its quantity fills,\n it ends canceled with TRIGGER_CANCEL_REASON_EXPIRED.",
+      "doc": "PovTrigger configures a percent-of-volume (POV) order. It buys or sells\n up to the trigger's total quantity (qty_scaled) by trading a target share\n of the market's eligible volume, never at a price worse than its limit.\n\n Eligible volume is the base quantity the market trades in continuous\n trading from the POV's creation, at prices the POV could trade at: at or\n below the limit for a BUY, at or above it for a SELL. Trades whose taker\n is a slice of any POV order, this one's included, and auction volume do\n not count. Volume traded beyond the limit does not count later either, so\n a POV does not catch up when the price comes back, and its duration is not\n extended.\n\n The POV sends slices as immediate-or-cancel limit orders at the limit\n price, one at a time and at most one per second. Each brings its filled\n quantity toward the share participation_rate_bps of the volume it trades\n in: filled / (filled + eligible volume). A slice is at least the market's\n smallest order at the limit price (its step size, min_qty_base and\n min_notional_quote from GetSpotConfig) and at most its largest limit order.\n Once a slice is due, its target size is rounded down to the quantity step.\n If that size would leave less than the smallest order and the whole\n remainder fits in one limit order, the slice requests the whole remainder.\n The filled quantity can then exceed the quantity its target share calls\n for by less than the size of the smallest order.\n If a slice ends with less than the smallest order left on the POV, the\n POV completes with that remainder unfilled. This can happen after a\n partial fill or after the largest limit order fills in full.\n Its slices are ordinary orders. An order's origin.trigger_id identifies\n the parent POV and origin.child_seq identifies the slice within that POV.\n\n Funds are reserved for the full quantity at the limit price on creation.\n If a slice needs additional reserve and the available balance cannot cover\n it, the POV fails with insufficient funds. Each slice's unfilled part\n returns to the reservation, and what is left is released when the POV ends.\n A POV is RUNNING from its creation. It supports only cancel; modify,\n pause and resume answer TRIGGER_NOT_MODIFIABLE. CancelAllTriggers ends a\n matching POV with reason TRIGGER_CANCEL_REASON_CANCEL_ALL. CancelAllOrders\n and the dead-man switch do the same when include_triggers is set.\n\n While the pair is halted, cancel-only, reduce-only or post-only, or in an\n auction call, the POV sends no slices and its duration keeps running. It\n resumes when the pair returns to continuous trading before its duration\n ends. If its duration ends before its quantity fills, the POV is canceled\n with TRIGGER_CANCEL_REASON_EXPIRED and its remaining reserve is released.\n Disabling the pair ends the POV with TRIGGER_CANCEL_REASON_PAIR_DRAIN_POV.\n If the exchange stops the market to protect its integrity, the POV ends\n with TRIGGER_CANCEL_REASON_MARKET_HALTED. Both cancellations release its\n remaining reserve.",
       "message": {
         "fields": [
           {
@@ -2451,7 +2456,7 @@
           {
             "name": "TRIGGER_CANCEL_REASON_USER_REQUEST",
             "number": 1,
-            "doc": "The user explicitly canceled the trigger, or canceled an order that\n ended it, alone, with a cancel-all or by the dead-man switch: an\n attached leg's working exit (with oco set, the parent's other legs end\n with it), or a level of a ladder that ended with nothing filled."
+            "doc": "The user explicitly canceled the trigger, or an order cancellation ended\n it. This includes a single cancel, cancel-all, the dead-man switch and\n cancel-on-disconnect. Canceling a working exit ends its attached leg\n and the other legs when oco is set. Canceling a ladder level can end a\n ladder with nothing filled."
           },
           {
             "name": "TRIGGER_CANCEL_REASON_OCO",
@@ -2506,7 +2511,7 @@
           {
             "name": "TRIGGER_CANCEL_REASON_MARKET_HALTED",
             "number": 13,
-            "doc": "The market was halted: the exchange ended every open trigger of the\n market, attached take-profit and stop-loss included, and released its\n reserved funds. The market's open orders were canceled at the same time.\n The market refuses new triggers until it trades again."
+            "doc": "The exchange stopped the market to protect its integrity. It ended every\n open trigger, including attached legs and POV orders, and released their\n remaining reserved funds. It also canceled the market's open orders and\n refuses new triggers until the market trades again. A pair status of\n halted, cancel-only or reduce-only does not itself cancel triggers. A\n TWAP whose slice comes due in one of those states ends failed with\n TRIGGER_FAILURE_REASON_MARKET_HALTED, and a POV stops sending slices."
           },
           {
             "name": "TRIGGER_CANCEL_REASON_CANCEL_ALL",
@@ -2762,7 +2767,7 @@
           {
             "name": "TRIGGER_FAILURE_REASON_MARKET_HALTED",
             "number": 8,
-            "doc": "Trading was halted for the requested market."
+            "doc": "The market refused a child order in halted, cancel-only or reduce-only\n trading. This refusal ends a TWAP as failed. A POV that receives it\n stays running and can resume sending slices before its deadline."
           },
           {
             "name": "TRIGGER_FAILURE_REASON_ENGINE_BUSY",
@@ -3215,6 +3220,11 @@
             "doc": "One leg of an OCO placed its fourth order and quantity was still left, so\n that leg ended instead of placing another. The other leg keeps protecting\n the rest."
           },
           {
+            "name": "TRIGGER_FAILURE_REASON_CELL_BOOK_FULL",
+            "number": 322,
+            "doc": "The market's order book held its maximum number of resting orders, so\n the child order could not rest."
+          },
+          {
             "name": "TRIGGER_FAILURE_REASON_MISSING_REASON_CODE",
             "number": 998,
             "doc": "The terminal state did not contain a failure reason."
@@ -3256,6 +3266,7 @@
             "jsonType": "integer",
             "format": "uint32",
             "validate": {
+              "required": true,
               "number": {
                 "gt": "0"
               }
@@ -3270,6 +3281,7 @@
             "jsonType": "string",
             "format": "int64",
             "validate": {
+              "required": true,
               "number": {
                 "gt": "0"
               }
@@ -3307,6 +3319,7 @@
             "protoScalar": "string",
             "jsonType": "string",
             "validate": {
+              "required": true,
               "string": {
                 "minLen": 1
               }
@@ -3518,7 +3531,7 @@
           {
             "name": "STATUS_CANCELED",
             "number": 5,
-            "doc": "Trigger was canceled. The cancel reason states why, for example a user\n request or another attached leg's exit closing its parent's position. A\n ladder is canceled when the ladder itself is canceled. A ladder whose\n child orders the user canceled with none filled, one by one, with a\n cancel-all or by the dead man's switch, is canceled too, with a user\n request reason, once none of them remains open. A ladder whose child\n orders were canceled only by self-trade prevention, or by the exchange\n while it recovered the account, with none filled, completes instead."
+            "doc": "Trigger was canceled. The cancel reason states why, for example a user\n request or another attached leg's exit closing its parent's position. A\n ladder is canceled when the ladder itself is canceled. A ladder whose\n child orders the user canceled with none filled, one by one, with a\n cancel-all, by the dead man's switch or by cancel-on-disconnect, is\n canceled too, with a user request reason, once none of them remains open.\n With no fills, a ladder whose child orders were canceled only by\n self-trade prevention or during account recovery completes instead."
           },
           {
             "name": "STATUS_FAILED",
@@ -3701,7 +3714,7 @@
     {
       "name": "triggers.v1.TwapTrigger",
       "kind": "message",
-      "doc": "TwapTrigger configures a proven TWAP execution mode.",
+      "doc": "TwapTrigger configures TWAP slice timing and execution.\n If a slice comes due while the pair is halted, cancel-only or reduce-only,\n the TWAP ends failed with TRIGGER_FAILURE_REASON_MARKET_HALTED. In post-only\n trading, a slice that is not post-only ends the TWAP failed with\n TRIGGER_FAILURE_REASON_PAIR_POST_ONLY.",
       "message": {
         "cel": [
           {
