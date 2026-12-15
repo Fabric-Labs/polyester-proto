@@ -3,6 +3,23 @@
 Public contract publications to `develop`, newest first. Each entry lists
 the change notes it published; read them under `changes/`.
 
+## 2026-12-15 — develop-20261215T101959Z
+
+0.94.8: trade WebSocket schema 53 with modify outcome and attached trigger IDs on order acks, SDK version check, XLSX and landscape PDF statement exports, lender APR on lending rate points, TWAP slice depth refusal.
+
+- [2026-12-13T0902Z-lending-v1](changes/2026-12-13T0902Z-lending-v1.md): added `lending.v1.LendingService`.
+- [2026-12-13T2254Z-triggers-v1](changes/2026-12-13T2254Z-triggers-v1.md): changed `triggers.v1.TriggersService`, `orders.v1.OrdersService`, `orders.v1.OrdersReadService`.
+- [2026-12-14T1241Z-orders-v1](changes/2026-12-14T1241Z-orders-v1.md): changed `orders.v1.OrdersReadService`.
+- [2026-12-14T1242Z-strategies-v1](changes/2026-12-14T1242Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-12-14T1630Z-chain-lifecycle-v1](changes/2026-12-14T1630Z-chain-lifecycle-v1.md): changed `chain.lifecycle.v1.LifecycleReadService`.
+- [2026-12-14T1712Z-lending-v1](changes/2026-12-14T1712Z-lending-v1.md): changed `lending.v1.LendingReadService`.
+- [2026-12-14T1916Z-swap-v1](changes/2026-12-14T1916Z-swap-v1.md): changed `swap.v1.SwapService`. **Breaking.**
+- [2026-12-14T2006Z-orders-v1](changes/2026-12-14T2006Z-orders-v1.md): changed `orders.v1.OrdersService`.
+- [2026-12-14T2111Z-orders-v1](changes/2026-12-14T2111Z-orders-v1.md): changed `orders.v1.OrdersService`. **Breaking.**
+- [2026-12-14T2155Z-triggers-v1](changes/2026-12-14T2155Z-triggers-v1.md): changed `triggers.v1.TriggersService`.
+- [2026-12-14T2306Z-system-v1](changes/2026-12-14T2306Z-system-v1.md): added `system.v1.SystemService`.
+- [2026-12-15T0317Z-ledger-read-v1](changes/2026-12-15T0317Z-ledger-read-v1.md): added `ledger.read.v1.StatementExportService`.
+
 ## 2026-12-14 — develop-20261214T115028Z
 
 expand bot diagnostics, auto-withdraw history, and transfer history.
