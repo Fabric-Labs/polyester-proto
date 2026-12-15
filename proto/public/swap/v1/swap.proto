@@ -669,9 +669,11 @@ enum ErrorCode {
   // directly or through USDT or USDC.
   ROUTE_UNSUPPORTED = 1;
   // The amount is outside the market's current limits. The error carries the
-  // limits (min_amount_e18, max_amount_e18) when known. A min_amount_out_e18
-  // below the route's minimum output fails with
-  // MIN_AMOUNT_OUT_BELOW_ROUTE_MINIMUM instead.
+  // limits (min_amount_e18, max_amount_e18) when known; min_amount_e18 never
+  // exceeds max_amount_e18. A min_amount_out_e18 below the route's minimum
+  // output fails with MIN_AMOUNT_OUT_BELOW_ROUTE_MINIMUM instead, and a TWAP
+  // with more slices than current depth takes fails with
+  // SLICE_COUNT_EXCEEDS_DEPTH.
   AMOUNT_OUT_OF_RANGE = 2;
   // No price is currently available for the route; retry later.
   QUOTE_UNAVAILABLE = 3;
@@ -748,6 +750,16 @@ enum ErrorCode {
   // violations instead. Nothing is read or created: use a key with another
   // prefix.
   IDEMPOTENCY_KEY_RESERVED = 21;
+  // The TWAP has more slices than current order-book depth takes. Every slice
+  // must be a valid order of at least min_slice_amount_e18, so the schedule
+  // needs its slice count times that amount, more than the largest amount
+  // current depth absorbs (max_amount_e18): no amount quotes on this
+  // schedule. The error carries max_slices, a slice count to try for the
+  // amount, capped at max_amount_e18: quote again with at most that many
+  // slices, and with at most max_amount_e18. Below two, quote a market Swap
+  // instead, which is priced against the market's own minimum and answers
+  // AMOUNT_OUT_OF_RANGE with limits when the amount is outside them.
+  SLICE_COUNT_EXCEEDS_DEPTH = 22;
 }
 
 // ErrorDetail is attached to Swap errors as an error detail of type
@@ -761,21 +773,25 @@ message ErrorDetail {
   // AMOUNT_OUT_OF_RANGE only: the smallest amount that currently quotes, in
   // 18-decimal units of the source asset. Guidance, not a guarantee.
   polyester.type.v1.U128 min_amount_e18 = 3;
-  // AMOUNT_OUT_OF_RANGE only: the largest amount current depth absorbs in one
-  // order within the market's maximum order quantity, in 18-decimal units of
-  // the source asset. A buy above it would buy more than the maximum order
-  // quantity, so it is refused rather than partly executed.
+  // AMOUNT_OUT_OF_RANGE and SLICE_COUNT_EXCEEDS_DEPTH only: the largest
+  // amount current depth absorbs in one order within the market's maximum
+  // order quantity, in 18-decimal units of the source asset. A buy above it
+  // would buy more than the maximum order quantity, so it is refused rather
+  // than partly executed.
   polyester.type.v1.U128 max_amount_e18 = 4;
   // OPEN_SWAP_LIMIT only: maximum number of concurrent open Swaps.
   uint32 max_open_swaps = 5;
-  // AMOUNT_OUT_OF_RANGE for a TWAP of two or more slices only: the smallest
-  // amount each slice takes on the route that set min_amount_e18, under this
-  // request's terms, in 18-decimal units of the source asset. Set only when
-  // the amount is below min_amount_e18 and that route's slices set that
-  // minimum: min_amount_e18 is then the slice count times this amount, more
-  // than a Swap of the whole amount at market needs on that route. Unset for
-  // every other AMOUNT_OUT_OF_RANGE: when min_amount_e18 is what the whole
-  // amount needs at market, or the amount is above max_amount_e18.
+  // AMOUNT_OUT_OF_RANGE for a TWAP of two or more slices, and
+  // SLICE_COUNT_EXCEEDS_DEPTH, only: the smallest amount each slice takes on
+  // the route that set min_amount_e18 (SLICE_COUNT_EXCEEDS_DEPTH: on the
+  // route that set max_slices), under this request's terms, in 18-decimal
+  // units of the source asset. Always set with SLICE_COUNT_EXCEEDS_DEPTH. With
+  // AMOUNT_OUT_OF_RANGE, set only when the amount is below min_amount_e18 and
+  // that route's slices set that minimum: min_amount_e18 is then the slice
+  // count times this amount, more than a Swap of the whole amount at market
+  // needs on that route. Unset for every other AMOUNT_OUT_OF_RANGE: when
+  // min_amount_e18 is what the whole amount needs at market, or the amount
+  // is above max_amount_e18.
   //
   // The amount divided by this amount, rounded down, is a slice count to try
   // in a new quote, not a ceiling. It describes the route that set
@@ -802,6 +818,19 @@ message ErrorDetail {
   // value (AMOUNT_OUT_OF_RANGE). Unset for other codes and for a TWAP of
   // more than one slice.
   polyester.type.v1.U128 route_minimum_amount_out_e18 = 7;
+  // SLICE_COUNT_EXCEEDS_DEPTH only: a slice count to try in a new quote, not
+  // a guarantee. It depends on the amount: the requested amount, capped at
+  // max_amount_e18, divided by min_slice_amount_e18, rounded down, so another
+  // amount gives another count. It is fewer than the requested schedule's
+  // slices. A new quote in that many slices can still be refused, for example
+  // PROTECTION_UNACHIEVABLE, since every slice is held to the whole amount's
+  // rate. 0 means the amount is below one slice's minimum, and 1 that it
+  // fills one slice only: quote a market Swap instead, which answers
+  // AMOUNT_OUT_OF_RANGE with limits when the amount is below the market's
+  // minimum. Like min_slice_amount_e18, it describes one route and this
+  // request's terms only: quote again after changing the amount, the
+  // schedule or the protection.
+  uint32 max_slices = 8;
 }
 
 // SwapService converts one asset of an account's Trading balance into another
@@ -839,8 +868,8 @@ service SwapService {
   // taker fee. Nothing is reserved.
   //
   // Errors:
-  // - INVALID_ARGUMENT: malformed request, AMOUNT_OUT_OF_RANGE or
-  //   INVALID_SUBACCOUNT_ID.
+  // - INVALID_ARGUMENT: malformed request, AMOUNT_OUT_OF_RANGE,
+  //   SLICE_COUNT_EXCEEDS_DEPTH or INVALID_SUBACCOUNT_ID.
   // - FAILED_PRECONDITION: ROUTE_UNSUPPORTED, DIRECTION_UNSUPPORTED,
   //   PROTECTION_UNACHIEVABLE or SUBACCOUNT_INACTIVE.
   // - NOT_FOUND: SUBACCOUNT_NOT_FOUND.
@@ -867,6 +896,7 @@ service SwapService {
     option (polyester.api.error_codes) = "SUBACCOUNT_SPOT_TRADING_NOT_PERMITTED";
     option (polyester.api.error_codes) = "API_KEY_SPOT_TRADING_NOT_PERMITTED";
     option (polyester.api.error_codes) = "INTERNAL_ERROR";
+    option (polyester.api.error_codes) = "SLICE_COUNT_EXCEEDS_DEPTH";
     option (gnostic.openapi.v3.operation) = {
       summary: "Quote Swap"
       description: "Price a Swap of the account's Trading balance without reserving anything."
@@ -883,7 +913,8 @@ service SwapService {
   //
   // Errors:
   // - INVALID_ARGUMENT: malformed request, AMOUNT_OUT_OF_RANGE,
-  //   MIN_AMOUNT_OUT_BELOW_ROUTE_MINIMUM, INVALID_SUBACCOUNT_ID or, for an
+  //   SLICE_COUNT_EXCEEDS_DEPTH, MIN_AMOUNT_OUT_BELOW_ROUTE_MINIMUM,
+  //   INVALID_SUBACCOUNT_ID or, for an
   //   otherwise valid request, IDEMPOTENCY_KEY_RESERVED (a key starting
   //   "aw:").
   // - FAILED_PRECONDITION: ROUTE_UNSUPPORTED, DIRECTION_UNSUPPORTED,
@@ -926,6 +957,7 @@ service SwapService {
     option (polyester.api.error_codes) = "MIN_AMOUNT_OUT_BELOW_ROUTE_MINIMUM";
     option (polyester.api.error_codes) = "INTERNAL_ERROR";
     option (polyester.api.error_codes) = "IDEMPOTENCY_KEY_RESERVED";
+    option (polyester.api.error_codes) = "SLICE_COUNT_EXCEEDS_DEPTH";
     option (gnostic.openapi.v3.operation) = {
       summary: "Create Swap"
       description: "Create and execute a Swap of the account's Trading balance, or return the Swap of an idempotency key."
