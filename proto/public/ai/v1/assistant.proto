@@ -6,6 +6,7 @@ import "alerts/v1/price_alerts.proto";
 import "buf/validate/validate.proto";
 import "chain/deposit/v1/deposit.proto";
 import "gnostic/openapi/v3/annotations.proto";
+import "google/protobuf/field_mask.proto";
 import "google/protobuf/struct.proto";
 import "google/protobuf/timestamp.proto";
 import "ledger/read/v1/ledger_read.proto";
@@ -111,6 +112,9 @@ enum ErrorCode {
   // caller: malformed, changed, or from another caller, conversation or
   // subject. Start again from the first page, without page_token.
   PAGE_TOKEN_INVALID = 27;
+  // The caller's Telegram approval limits changed since the last read.
+  // Read them again and review the change before submitting it.
+  TELEGRAM_APPROVAL_LIMITS_REVISION_CONFLICT = 28;
 }
 
 // ErrorDetail is attached to Assistant API errors as an error detail of type
@@ -2649,19 +2653,38 @@ message GetTelegramApprovalLimitsResponse {
   // Notional value approved from Telegram in the last 24 hours while a limit
   // was set, in US dollars: a decimal string with 2 decimal places.
   string approved_last_24h_usd = 2;
+  // Settings revision. Zero until the first change. Approval activity does
+  // not change it. Send it as expected_revision when editing these limits.
+  uint64 revision = 3;
 }
 
-// SetTelegramApprovalLimitsRequest replaces the caller's Telegram approval
-// limits.
+// SetTelegramApprovalLimitsRequest changes only the selected limits.
 message SetTelegramApprovalLimitsRequest {
-  // The limits as they are from now on: an unset limit is turned off.
+  option (buf.validate.message).cel = {
+    id: "telegram_approval_limits.update_mask"
+    message: "update_mask must name per_approval_usd, daily_usd or both"
+    expression: "!has(this.update_mask) || (this.update_mask.paths.size() in [1, 2] && this.update_mask.paths.all(p, p in ['per_approval_usd', 'daily_usd']))"
+  };
+
+  // New values for the selected limits. Use an empty object to turn off
+  // all selected limits. The amount "0" allows no positive value.
   TelegramApprovalLimits limits = 1 [(buf.validate.field).required = true];
+  // Required paths relative to limits: per_approval_usd, daily_usd or both.
+  // Select a path and omit its value to turn that limit off. Unselected
+  // limits stay unchanged. At most two paths, counting duplicates.
+  google.protobuf.FieldMask update_mask = 2 [(buf.validate.field).required = true];
+  // Required revision from the last read or save, including an explicit
+  // zero for settings that have never changed. A mismatch changes nothing.
+  optional uint64 expected_revision = 3 [(buf.validate.field).required = true];
 }
 
 // SetTelegramApprovalLimitsResponse returns the limits as recorded.
 message SetTelegramApprovalLimitsResponse {
   // The limits now.
   TelegramApprovalLimits limits = 1;
+  // Revision after this save. It increases once when either limit changes
+  // and stays the same when both keep their values.
+  uint64 revision = 2;
 }
 
 // SetModelKeyRequest saves the caller's own OpenAI API key.
@@ -3037,8 +3060,8 @@ service AssistantService {
     };
   }
 
-  // SetTelegramApprovalLimits replaces the caller's optional limits on what
-  // they may approve from Telegram. A limit left unset is turned off. Only a
+  // SetTelegramApprovalLimits changes only the limits named in update_mask.
+  // Select a limit and omit its value to turn it off. Only a
   // signed-in session sets them, never Telegram; they apply to the next
   // approval from Telegram. Raising a limit, or turning one off, allows more
   // from Telegram, so it needs an MFA-elevated session: one that completed an
@@ -3049,15 +3072,17 @@ service AssistantService {
   // - INVALID_ARGUMENT: malformed request.
   // - PERMISSION_DENIED: auth.v1 AuthErrorDetail AUTH_MFA_ELEVATION_REQUIRED;
   //   complete an MFA challenge and retry with the elevated session it returns.
-  // - ABORTED: the limits changed at the same time; read them and retry.
-  // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry the same request.
+  // - ABORTED: TELEGRAM_APPROVAL_LIMITS_REVISION_CONFLICT. Read the current
+  //   limits and review the change again, even if the values look the same.
+  // - UNAVAILABLE: SERVICE_UNAVAILABLE. Read the limits to check the outcome.
   // - UNAUTHENTICATED: missing or invalid credentials.
   rpc SetTelegramApprovalLimits(SetTelegramApprovalLimitsRequest) returns (SetTelegramApprovalLimitsResponse) {
     option idempotency_level = IDEMPOTENT;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.mfa_requirement) = MFA_CONDITIONAL;
     option (gnostic.openapi.v3.operation) = {
       summary: "Set Telegram Approval Limits"
-      description: "Replace the caller's limits on what they may approve from Telegram."
+      description: "Change selected Telegram approval limits at the revision the caller read."
       tags: "Assistant Service"
     };
   }
