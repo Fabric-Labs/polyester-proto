@@ -1582,7 +1582,8 @@ message Bot {
     // created couldn't be confirmed, because an order of its was changed
     // outside it and the replacement couldn't be followed, because the
     // exchange reported an update of one of its orders that it couldn't read
-    // reliably, or because it couldn't start: status_reason says why. Its orders stay. ResumeBot runs it
+    // reliably, because an exit order couldn't be found, or because it
+    // couldn't start. status_reason says why. Its orders stay. ResumeBot runs it
     // again, StopBot stops it.
     // Read only once the bot's pause has been reported to the service;
     // until then a paused bot reads RUNNING. A paused bot that is being
@@ -1632,6 +1633,13 @@ message Bot {
     // otherwise change the strategy if it needs it, then stop the bot,
     // return its funds and deploy a new bot.
     START_FAILED = 7;
+    // The exchange marked a take-profit, stop-loss or trailing stop as
+    // completed, but the bot couldn't find its exit order. This includes
+    // either leg of a bracket. Any remaining position is unprotected.
+    // Check the bot subaccount's balances, recent fills and open orders now.
+    // Protect or close any remaining position before resuming. ResumeBot
+    // keeps the bot's state and does not recreate protection.
+    MISSING_EXIT_ORDER = 8;
   }
 
   // Public bot ID.
@@ -2222,7 +2230,7 @@ message BotFundingChange {
     // The bot received a balance update covering the credit. It can act on
     // it from its next event. Final: a later reset leaves it. It confirms
     // the balance update only, not a total budget raise the change asked
-    // for: GetBot's settings show the budget the bot runs.
+    // for. See total_budget_applied for the budget decision.
     DELIVERED = 2;
     // No balance update confirmed to cover the credit will come for this
     // change: for example, the bot stopped or its environment had a core
@@ -2265,6 +2273,20 @@ message BotFundingChange {
   // refused, leaves the budget as it was. GetBot's settings show the
   // budget the bot runs.
   Money total_budget_requested = 10;
+  // Effective quote budget immediately after a delivered raise with a
+  // recorded decision. Equals total_budget_requested on acceptance or
+  // total_budget_before on decline. Absent for balance-only changes,
+  // pending or refused changes, NOT_DELIVERED and historical changes
+  // without a recorded decision. Absence on delivery means unknown.
+  Money total_budget_applied = 11;
+  // Revision of the settings at that decision, when known. Absent without
+  // total_budget_applied or when earlier changes left the count unknown.
+  // Compare only within the same bot.
+  optional uint64 settings_revision = 12;
+  // Reason the bot kept its previous budget on a delivered raise. Currently
+  // SETTINGS_INVALID. Any nonzero reason indicates a decline. The credit
+  // was delivered, so do not add funds again. Absent otherwise.
+  optional ErrorCode budget_decline_reason = 13;
 }
 
 // AddBotFundsRequest moves funds from the caller's main account into one of
@@ -2310,9 +2332,8 @@ message AddBotFundsRequest {
   // must be above the current value, within the setting's minimum and
   // maximum, and a plain decimal of at most 28 digits in all, and the
   // quote asset added must cover the raise, fees included. The bot takes
-  // it with the balance update covering the credit; GetBot's settings show
-  // the budget it runs. The change's DELIVERED confirms that balance
-  // update, not the budget.
+  // it or keeps its previous budget with the balance update covering the
+  // credit. See the change's total_budget_applied and budget_decline_reason.
   // Validation: the setting's minimum and maximum and the current budget are
   // the bot's, checked by the server.
   Money total_budget = 4 [(buf.validate.field).cel = {
@@ -2414,6 +2435,11 @@ message GetBotResponse {
   // a BotUpdate on the bot's private channel at a higher version is newer
   // than this response, one at the same or a lower version is not.
   uint64 version = 8;
+  // Revision of these settings for this bot, starting at 1 and advancing
+  // only when the effective settings change. Absent when unknown, including
+  // older budget overrides without a revision. Compare with a funding
+  // change's settings_revision on the same bot.
+  optional uint64 settings_revision = 9;
 }
 
 // BotUpdate is a bot as GetBot shows it, sent on the bot's private channel
@@ -5426,8 +5452,8 @@ service StrategiesService {
   // update covering the credit, or keeps the one it had if it can no
   // longer take it. Delivery describes the balance update only: DELIVERED
   // doesn't confirm the budget, and NOT_DELIVERED leaves it as it was.
-  // GetBot's settings show the budget the bot runs; the change's
-  // total_budget_before and total_budget_requested record the request. Its
+  // Read total_budget_applied and budget_decline_reason on the change for
+  // the recorded decision. GetBot shows only the current settings. Its
   // other settings don't change. validate_only runs every check, recording
   // and moving nothing: it answers required_funding when the funding covers
   // the raise, and fails with FUNDING_BELOW_SPEND, whose ErrorDetail

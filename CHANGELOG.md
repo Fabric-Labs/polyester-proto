@@ -3,6 +3,30 @@
 Public contract publications to `develop`, newest first. Each entry lists
 the change notes it published; read them under `changes/`.
 
+## 2026-12-16 — develop-20261216T124109Z
+
+Devnet 0.94.9.
+
+- [2026-12-15T0709Z-orders-v1](changes/2026-12-15T0709Z-orders-v1.md): changed `orders.v1.OrdersService`.
+- [2026-12-15T1333Z-swap-quickswap-v1](changes/2026-12-15T1333Z-swap-quickswap-v1.md): added `swap.quickswap.v1.QuickSwapExplorerService`.
+- [2026-12-15T1414Z-ledger-read-v1](changes/2026-12-15T1414Z-ledger-read-v1.md): changed `ledger.read.v1.StatementExportService`. **Breaking.**
+- [2026-12-15T1741Z-orders-v1](changes/2026-12-15T1741Z-orders-v1.md): changed `orders.v1.OrdersService`.
+- [2026-12-15T2311Z-vip-v1](changes/2026-12-15T2311Z-vip-v1.md): changed `vip.v1.VIPService`.
+- [2026-12-16T0115Z-swap-quickswap-v1](changes/2026-12-16T0115Z-swap-quickswap-v1.md): changed `swap.quickswap.v1.QuickSwapService`, `swap.quickswap.v1.QuickSwapBrokerService`, `swap.quickswap.v1.QuickSwapExplorerService`, `swap.quickswap.v1.QuickSwapReferralService`.
+- [2026-12-16T0153Z-ai-v1](changes/2026-12-16T0153Z-ai-v1.md): changed `ai.v1.AssistantService`. **Breaking.**
+- [2026-12-16T0202Z-strategies-v1](changes/2026-12-16T0202Z-strategies-v1.md): added `strategies.v1.StrategiesService`, `notifications.v1.NotificationService`.
+- [2026-12-16T0211Z-swap-quickswap-v1](changes/2026-12-16T0211Z-swap-quickswap-v1.md): changed `swap.quickswap.v1.QuickSwapBrokerService`.
+- [2026-12-16T0216Z-swap-quickswap-v1](changes/2026-12-16T0216Z-swap-quickswap-v1.md): changed `swap.quickswap.v1.QuickSwapService`, `swap.quickswap.v1.QuickSwapBrokerService`, `swap.quickswap.v1.QuickSwapExplorerService`, `swap.quickswap.v1.QuickSwapReferralService`.
+- [2026-12-16T0217Z-swap-quickswap-v1](changes/2026-12-16T0217Z-swap-quickswap-v1.md): added `swap.quickswap.v1.QuickSwapBrokerService`.
+- [2026-12-16T0221Z-swap-quickswap-v1](changes/2026-12-16T0221Z-swap-quickswap-v1.md): changed `swap.quickswap.v1.QuickSwapBrokerService`.
+- [2026-12-16T0252Z-ledger-read-v1](changes/2026-12-16T0252Z-ledger-read-v1.md): changed `ledger.read.v1.StatementExportService`, `auth.v1.PolicyService`, `auth.v1.SubaccountRoleService`.
+- [2026-12-16T0339Z-marketdata-v1](changes/2026-12-16T0339Z-marketdata-v1.md): changed `marketdata.v1.MarketDataService`. **Breaking.**
+- [2026-12-16T0344Z-ai-v1](changes/2026-12-16T0344Z-ai-v1.md): changed `ai.v1.AssistantService`, `alerts.v1.PriceAlertService`, `notifications.v1.NotificationService`.
+- [2026-12-16T0358Z-strategies-v1](changes/2026-12-16T0358Z-strategies-v1.md): added `strategies.v1.StrategiesService`.
+- [2026-12-16T0406Z-auth-v1](changes/2026-12-16T0406Z-auth-v1.md): changed `auth.v1.PolicyService`, `auth.v1.SubaccountRoleService`, `lending.v1.LendingReadService`, `lending.v1.LendingSettingsService`. **Breaking.**
+- [2026-12-16T0436Z-auth-v1](changes/2026-12-16T0436Z-auth-v1.md): changed `auth.v1.ConnectedAppService`.
+- [2026-12-16T0437Z-swap-quickswap-v1](changes/2026-12-16T0437Z-swap-quickswap-v1.md): changed `swap.quickswap.v1.QuickSwapBrokerService`.
+
 ## 2026-12-15 — develop-20261215T101959Z
 
 0.94.8: trade WebSocket schema 53 with modify outcome and attached trigger IDs on order acks, SDK version check, XLSX and landscape PDF statement exports, lender APR on lending rate points, TWAP slice depth refusal.
