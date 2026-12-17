@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<messageSchema package="tradews" id="7" version="53" semanticVersion="4.0.0" byteOrder="littleEndian" description="Public SBE WebSocket contract for low-latency trading commands, acknowledgements, and authenticated private events">
+<messageSchema package="tradews" id="7" version="53" semanticVersion="4.1.0" byteOrder="littleEndian" description="Public SBE WebSocket contract for low-latency trading commands, acknowledgements, and authenticated private events">
   <types>
     <enum name="CancelAllListingStatus" encodingType="uint8" description="Availability of the cancel-all order listing, independent of its submission outcome">
       <validValue name="UNSPECIFIED" description="Listing status was not provided; used for other commands">0</validValue>
@@ -41,6 +41,9 @@
       <validValue name="CANCEL_ALL_AFTER" description="Arms, refreshes or disarms the account's cancel-all-after timer">10</validValue>
       <validValue name="CREATE_OCO" description="Creates an OCO: a take-profit and a stop-loss over a quantity the account already holds, which cancel each other">11</validValue>
       <validValue name="CANCEL_OCO" description="Cancels both legs of an OCO">12</validValue>
+
+      <validValue name="CREATE_ORDER_LIST" description="Places a working limit with an independent pending limit">13</validValue>
+      <validValue name="CANCEL_ORDER_LIST" description="Stops an independent order list">14</validValue>
     </enum>
 
     <enum name="Side" encodingType="ZeroNullUint8" description="Direction of an order or account execution">
@@ -307,6 +310,8 @@
       <validValue name="SHARD_BACKLOGGED" description="The exchange is busy with earlier requests from accounts served with yours, so this request was not admitted and nothing was reserved. Retry shortly">333</validValue>
       <validValue name="CELL_BOOK_FULL" description="The order book of the market holds its maximum number of resting orders, so this order cannot rest. Nothing changed. Retry once orders have left the book">338</validValue>
       <validValue name="PAIR_NOT_IN_SERVICE" description="The market is listed but not open for trading right now. The command was not processed: nothing was placed and nothing changed. Retry once the market's public configuration shows it open; retrying sooner returns the same answer">335</validValue>
+      <validValue name="ORDER_LIST_NOT_SUPPORTED" description="Independent order lists are unavailable">341</validValue>
+      <validValue name="ORDER_LIST_MEMBER_NOT_MODIFIABLE" description="Cancel the independent list and create another to change its terms">340</validValue>
       <validValue name="OCO_EXIT_WORKING" description="An exit order placed by one of the OCO's legs is still working, so neither leg, the one that placed it included, can be edited, paused or resumed now; canceling the OCO is still accepted. Nothing changed; retry once that order completes, or cancel the OCO">337</validValue>
     </enum>
 
@@ -593,6 +598,47 @@
     <field name="recvWindowMs" id="5" type="ZeroNullUint32" presence="optional" description="Optional receive window in milliseconds, from 1 to 60000, applied to timestampMs; zero uses 5000. A nonzero value without timestampMs, or one above 60000, is rejected with BAD_REQUEST without taking the seq"/>
   </message>
 
+  <message name="CreateOrderList" id="13" description="Creates two GTC limits on one symbol. Only the working order is funded now. Full execution and settlement attempt the pending order once, which can fail for insufficient funds.">
+    <field name="seq" id="1" type="uint64" description="Required per-connection client sequence number; the first admitted message is 1 and each subsequently admitted message increments by exactly 1. The connection's commands are admitted in seq order, whatever trading pairs they name; commands sent on different connections have no defined order between them"/>
+    <field name="correlationId" id="2" type="uint64" description="Client-chosen correlation token copied unchanged into the corresponding OrderListAck or rejection"/>
+    <field name="symbolId" id="3" type="uint32" description="Stable numeric trading-pair identifier returned by GetSpotConfig; must be greater than zero"/>
+    <field name="workingSide" id="4" type="Side" description="Required direction for the working order"/>
+    <field name="workingQtyScaled" id="5" type="int64" description="Positive base quantity at the symbol's base quantity scale for the working order"/>
+    <field name="workingPriceTicks" id="6" type="int64" description="Positive limit in quote units scaled by 1e9 for the working order"/>
+    <field name="workingFlags" id="7" type="OrderFlags" description="Only post-only may be set, zero for a regular limit for the working order"/>
+    <field name="workingFeeAsset" id="8" type="FeeAsset" description="Required fee asset, QUOTE for a sell for the working order"/>
+    <field name="pendingSide" id="9" type="Side" description="Required direction for the pending order"/>
+    <field name="pendingQtyScaled" id="10" type="int64" description="Positive base quantity at the symbol's base quantity scale for the pending order"/>
+    <field name="pendingPriceTicks" id="11" type="int64" description="Positive limit in quote units scaled by 1e9 for the pending order"/>
+    <field name="pendingFlags" id="12" type="OrderFlags" description="Only post-only may be set, zero for a regular limit for the pending order"/>
+    <field name="pendingFeeAsset" id="13" type="FeeAsset" description="Required fee asset, QUOTE for a sell for the pending order"/>
+    <field name="stpMode" id="14" type="STPMode" presence="optional" description="Self-trade prevention for both members, default EXPIRE_MAKER, DECREMENT excluded"/>
+    <field name="timestampMs" id="15" type="ZeroNullUint64" presence="optional" description="Optional client time the command was sent, in milliseconds since the Unix epoch, UTC; zero names none, and the command then gets the deadline of one stamped at its arrival, to the millisecond, with a window of 5000 ms, which bounds how long it can wait and gives no retry guarantee. When set, the command's deadline is timestampMs plus recvWindowMs plus 1, and it is processed only while the clock that judges it reads before that: through the millisecond timestampMs plus recvWindowMs. One that arrives, or waits to be sent on or recorded, past then is rejected with REQUEST_DEADLINE_EXCEEDED and changes nothing, but it has taken its seq. A timestamp more than 1000 ms ahead of the server clock at arrival, or a deadline more than 61001 ms ahead of the exchange clock when the command is recorded, is rejected with REQUEST_TIMESTAMP_AHEAD, executes nothing and has taken its seq too; RejectCode REQUEST_TIMESTAMP_AHEAD states both rules and the retry"/>
+    <field name="recvWindowMs" id="16" type="ZeroNullUint32" presence="optional" description="Optional receive window in milliseconds, from 1 to 60000, applied to timestampMs; zero uses 5000. A nonzero value without timestampMs, or one above 60000, is rejected with BAD_REQUEST without taking the seq"/>
+    <data name="clientListId" id="17" type="varDataEncoding" description="Required account-scoped key of 1 to 36 ASCII letters, digits or . _ : / - . Retry identical terms while active and for 90 seconds after obligations close to recover the same identifiers"/>
+  </message>
+
+  <message name="CancelOrderList" id="14" description="Fences a pending activation and requests cancellation of the live member. Fills stand.">
+    <field name="seq" id="1" type="uint64" description="Required per-connection client sequence number; the first admitted message is 1 and each subsequently admitted message increments by exactly 1. The connection's commands are admitted in seq order, whatever trading pairs they name; commands sent on different connections have no defined order between them"/>
+    <field name="correlationId" id="2" type="uint64" description="Client-chosen correlation token copied unchanged into the corresponding OrderListAck or rejection"/>
+    <field name="orderListId" id="3" type="uint64" description="Positive independent list identifier returned by OrderListAck"/>
+    <field name="timestampMs" id="4" type="ZeroNullUint64" presence="optional" description="Optional client time the command was sent, in milliseconds since the Unix epoch, UTC; zero names none, and the command then gets the deadline of one stamped at its arrival, to the millisecond, with a window of 5000 ms, which bounds how long it can wait and gives no retry guarantee. When set, the command's deadline is timestampMs plus recvWindowMs plus 1, and it is processed only while the clock that judges it reads before that: through the millisecond timestampMs plus recvWindowMs. One that arrives, or waits to be sent on or recorded, past then is rejected with REQUEST_DEADLINE_EXCEEDED and changes nothing, but it has taken its seq. A timestamp more than 1000 ms ahead of the server clock at arrival, or a deadline more than 61001 ms ahead of the exchange clock when the command is recorded, is rejected with REQUEST_TIMESTAMP_AHEAD, executes nothing and has taken its seq too; RejectCode REQUEST_TIMESTAMP_AHEAD states both rules and the retry"/>
+    <field name="recvWindowMs" id="5" type="ZeroNullUint32" presence="optional" description="Optional receive window in milliseconds, from 1 to 60000, applied to timestampMs; zero uses 5000. A nonzero value without timestampMs, or one above 60000, is rejected with BAD_REQUEST without taking the seq"/>
+  </message>
+
+  <message name="OrderListAck" id="33" description="List admission or cancellation receipt. Check member status separately for fills and finality.">
+    <field name="seq" id="1" type="uint64" description="Client sequence number copied from the command"/>
+    <field name="correlationId" id="2" type="uint64" description="Client correlation token copied from the command"/>
+    <field name="commandType" id="3" type="CommandType" description="CREATE_ORDER_LIST or CANCEL_ORDER_LIST"/>
+    <field name="orderListId" id="4" type="uint64" description="Permanent order list identifier"/>
+    <field name="workingOrderId" id="5" type="uint64" description="Original working order identifier"/>
+    <field name="symbolId" id="6" type="uint32" description="Stable trading pair identifier"/>
+    <field name="tsNs" id="7" type="uint64" epoch="unix" timeUnit="nanosecond" description="Original admission time on create, or last committed revision time on cancel, in Unix nanoseconds. Repeating a cancel without a revision change returns the same time."/>
+    <field name="revision" id="8" type="uint32" description="Current list revision on cancellation, zero on create"/>
+    <field name="phase" id="9" type="uint8" description="Zero on create. On cancel 1 waiting working, 2 waiting settlement, 3 pending submitted, 4 failed, 5 canceled, 6 ended"/>
+    <field name="drained" id="10" type="uint8" description="On cancellation 1 when all obligations closed, otherwise zero"/>
+    <data name="clientListId" id="11" type="varDataEncoding" description="Original client list identifier"/>
+  </message>
   <message name="CommandAck" id="20" description="Confirms that a trading command was accepted; later order and execution events report lifecycle outcomes">
     <field name="seq" id="1" type="uint64" description="Client sequence number copied from the accepted command"/>
     <field name="correlationId" id="2" type="uint64" description="Client correlation token copied from the accepted command"/>

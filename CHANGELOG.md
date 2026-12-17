@@ -3,6 +3,24 @@
 Public contract publications to `develop`, newest first. Each entry lists
 the change notes it published; read them under `changes/`.
 
+## 2026-12-17 — develop-20261217T122444Z
+
+add linked orders, custom ladders, lending account snapshots and session controls.
+
+- [2026-12-15T0419Z-orders-v1](changes/2026-12-15T0419Z-orders-v1.md): changed `orders.v1.OrdersService`.
+- [2026-12-16T0258Z-triggers-v1](changes/2026-12-16T0258Z-triggers-v1.md): removed `triggers.v1.TriggersService`. **Breaking.**
+- [2026-12-16T0320Z-orders-v1](changes/2026-12-16T0320Z-orders-v1.md): added `orders.v1.OrdersService`, `orders.v1.OrdersReadService`.
+- [2026-12-16T0419Z-lending-v1](changes/2026-12-16T0419Z-lending-v1.md): removed `lending.v1.LendingReadService`, `lending.v1.LendingExplorerService`. **Breaking.**
+- [2026-12-16T0840Z-lending-v1](changes/2026-12-16T0840Z-lending-v1.md): changed `lending.v1.LendingService`.
+- [2026-12-16T1236Z-ledger-read-v1](changes/2026-12-16T1236Z-ledger-read-v1.md): changed `ledger.read.v1.StatementExportService`, `auth.v1.PolicyService`.
+- [2026-12-16T2051Z-orders-v1](changes/2026-12-16T2051Z-orders-v1.md): changed `orders.v1.OrdersReadService`.
+- [2026-12-16T2121Z-ledger-read-v1](changes/2026-12-16T2121Z-ledger-read-v1.md): changed `ledger.read.v1.LedgerReadService`.
+- [2026-12-17T0105Z-auth-v1](changes/2026-12-17T0105Z-auth-v1.md): added `auth.v1.AuthService`, `auth.v1.AccountActivityService`.
+- [2026-12-17T0224Z-lending-v1](changes/2026-12-17T0224Z-lending-v1.md): changed `lending.v1.LendingService`, `lending.v1.LendingReadService`. **Breaking.**
+- [2026-12-17T0421Z-orders-v1](changes/2026-12-17T0421Z-orders-v1.md): changed `orders.v1.OrdersReadService`.
+- [2026-12-17T0529Z-strategies-v1](changes/2026-12-17T0529Z-strategies-v1.md): changed `strategies.v1.StrategiesService`, `notifications.v1.NotificationService`. **Breaking.**
+- [2026-12-17T0531Z-notifications-v1](changes/2026-12-17T0531Z-notifications-v1.md): added `notifications.v1.NotificationService`.
+
 ## 2026-12-16 — develop-20261216T124109Z
 
 Devnet 0.94.9.

@@ -349,8 +349,8 @@ message OrderIntent {
   // same payload. This identifier enables GetOrder reconciliation after a
   // timeout; it does not provide exact replay. At most 36 ASCII characters
   // using letters, digits, period, underscore, colon, slash, or hyphen. The
-  // prefix trg: is reserved for orders that triggers place: an identifier
-  // starting with it is refused with ERROR_CODE_INVALID_CLIENT_ORDER_ID.
+  // prefix trg: is reserved for trigger children and order list members.
+  // Names starting with it are refused with ERROR_CODE_INVALID_CLIENT_ORDER_ID.
   string client_order_id = 20 [
     (buf.validate.field).string.max_len = 36,
     (buf.validate.field).string.pattern = "^[A-Za-z0-9._:/-]*$"
@@ -847,8 +847,8 @@ enum ErrorCode {
   // The replacement order identifier equals the identifier of the order it
   // replaces.
   ERROR_CODE_REPLACE_ONTO_OWN_ID = 216;
-  // The client order ID is longer than 36 bytes, starts with the prefix
-  // trg: reserved for orders that triggers place, or is otherwise not valid.
+  // The client order ID is longer than 36 bytes, starts with the reserved
+  // prefix trg: or is otherwise invalid.
   ERROR_CODE_INVALID_CLIENT_ORDER_ID = 217;
   // The account used every order identifier available to it in this market.
   // Retrying does not help; contact support.
@@ -1335,6 +1335,10 @@ enum ErrorCode {
   // so this order cannot rest. Nothing changed. Retry once orders have left
   // the book.
   ERROR_CODE_CELL_BOOK_FULL = 338;
+  // Independent order lists are unavailable for this request.
+  ERROR_CODE_ORDER_LIST_NOT_SUPPORTED = 341;
+  // List members cannot be amended. Cancel the list and place a new one.
+  ERROR_CODE_ORDER_LIST_MEMBER_NOT_MODIFIABLE = 340;
   // The market is listed but not open for trading right now. The order or
   // trigger was not placed and nothing changed.
   // Answered for a new order, an order preview, a batch create item and a new
@@ -2543,6 +2547,20 @@ message BatchCancelOrdersResponse {
 service OrdersService {
   option (polyester.api.docs_group) = "trading";
 
+  // Place two GTC limits. Full execution and settlement of the working order
+  // submit the second order, subject to available funds and current trading rules.
+  rpc CreateOrderList(CreateOrderListRequest) returns (CreateOrderListResponse) {
+    option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.authentication_methods) = API_KEY;
+  }
+
+  // Stop a pending activation and request cancellation of the live member.
+  // Already committed executions can still settle.
+  rpc CancelOrderList(CancelOrderListRequest) returns (CancelOrderListResponse) {
+    option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.authentication_methods) = API_KEY;
+  }
+
   // Check whether an order is currently admissible without creating an order,
   // claiming its client order ID, or reserving funds. A post-only limit is
   // checked against a recent best opposite price, at its limit price or, for
@@ -2860,4 +2878,95 @@ service OrdersService {
       tags: "Orders Service"
     };
   }
+}
+
+// OrderListLimit is one independent good-till-canceled limit order.
+message OrderListLimit {
+  // Buy or sell, independently of the other member.
+  Side side = 1 [(buf.validate.field).required = true, (buf.validate.field).enum.defined_only = true];
+  // Base quantity at the symbol's base quantity scale.
+  int64 base_qty_scaled = 2 [(buf.validate.field).int64.gt = 0];
+  // Limit price in billionths of one quote unit per base unit.
+  int64 price_ticks = 3 [(buf.validate.field).int64.gt = 0];
+  // Refuse the order if it would immediately take liquidity.
+  bool post_only = 4;
+  // Defaults to QUOTE. BASE is available only for eligible buys.
+  FeeAsset fee_asset = 5 [(buf.validate.field).enum.defined_only = true];
+}
+
+// OrderListPhase is independent of each order's execution status.
+enum OrderListPhase {
+  // No phase selected.
+  LIST_PHASE_UNSPECIFIED = 0;
+  // Waiting for full execution of the working order.
+  WAITING_WORKING = 1;
+  // Waiting for all working fills to settle.
+  WAITING_SETTLEMENT = 2;
+  // The pending order was submitted. Check its order status separately.
+  PENDING_SUBMITTED = 3;
+  // A member or its activation was refused. Completed trades stand.
+  LIST_FAILED = 4;
+  // Cancellation has fenced activation. Member holds can still be open.
+  LIST_CANCELED = 5;
+  // No further list action is due.
+  LIST_ENDED = 6;
+}
+
+// CreateOrderListRequest places two limits on the same pair.
+message CreateOrderListRequest {
+  // Defaults to the caller's trading account.
+  optional fixed64 subaccount_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
+  // Stable numeric pair ID from GetSpotConfig.
+  uint32 symbol_id = 2 [(buf.validate.field).uint32.gt = 0];
+  // Unique for this account until 90 seconds after all obligations close.
+  // Reuse with identical terms to recover the original receipt during that window.
+  string client_list_id = 3 [(buf.validate.field).string.pattern = "^[A-Za-z0-9._:/-]{1,36}$"];
+  // Funded immediately.
+  OrderListLimit working = 4 [(buf.validate.field).required = true];
+  // Funded only at activation. A partial fill alone never activates it.
+  OrderListLimit pending_order = 5 [(buf.validate.field).required = true];
+  // Shared by both members. Defaults to EXPIRE_MAKER. DECREMENT is unavailable.
+  SelfTradePreventionMode stp_mode = 6 [(buf.validate.field).enum = {defined_only: true, not_in: [4]}];
+}
+
+// CreateOrderListResponse confirms admission of the list.
+message CreateOrderListResponse {
+  // Stable list identifier.
+  fixed64 order_list_id = 1 [(polyester.api.id_kind) = ID_KIND_ORDER_LIST];
+  // Original caller-supplied key.
+  string client_list_id = 2;
+  // Stable pair identifier.
+  uint32 symbol_id = 3;
+  // Use with GetOrder for execution status.
+  fixed64 working_order_id = 4 [(polyester.api.id_kind) = ID_KIND_ORDER];
+  // Original admission time in Unix nanoseconds.
+  uint64 accepted_at_ts_ns = 5;
+}
+
+// CancelOrderListRequest targets a single immutable list.
+message CancelOrderListRequest {
+  // Defaults to the caller's trading account.
+  optional fixed64 subaccount_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
+  // ID from the creation receipt.
+  fixed64 order_list_id = 2 [(polyester.api.id_kind) = ID_KIND_ORDER_LIST, (buf.validate.field).fixed64.gt = 0];
+}
+
+// CancelOrderListResponse reports the current state, including on repeat.
+message CancelOrderListResponse {
+  // Stable list identifier.
+  fixed64 order_list_id = 1 [(polyester.api.id_kind) = ID_KIND_ORDER_LIST];
+  // Latest committed list revision.
+  uint32 revision = 2;
+  // Phase after processing the cancellation.
+  OrderListPhase phase = 3;
+  // True once all obligations have closed.
+  bool drained = 4;
+  // Working member.
+  fixed64 working_order_id = 5 [(polyester.api.id_kind) = ID_KIND_ORDER];
+  // Stable pair identifier.
+  uint32 symbol_id = 6;
+  // Last update time in Unix nanoseconds.
+  uint64 updated_at_ts_ns = 7;
+  // Original caller-supplied key.
+  string client_list_id = 8;
 }

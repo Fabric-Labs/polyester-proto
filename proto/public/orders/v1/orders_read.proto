@@ -344,8 +344,28 @@ message OrderFeeTotal {
   int64 qty_scaled = 3;
 }
 
+// OrderListRole tells which order the list placed.
+enum OrderListRole {
+  // No member role.
+  LIST_ROLE_UNSPECIFIED = 0;
+  // The working limit.
+  LIST_WORKING = 1;
+  // The second limit, admitted after settlement.
+  LIST_PENDING = 2;
+}
+
+// OrderListMembership links a member to the list that admitted it.
+message OrderListMembership {
+  // Stable public list identifier.
+  fixed64 order_list_id = 1 [(polyester.api.id_kind) = ID_KIND_ORDER_LIST];
+  // This order's role.
+  OrderListRole role = 2;
+}
+
 // Order is the Connect-facing order view with compact binary fields.
 message Order {
+  // Present only on independent list members, including terminal history.
+  OrderListMembership order_list = 43;
   // Public order ID.
   fixed64 order_id = 1 [(polyester.api.id_kind) = ID_KIND_ORDER];
   // Trading symbol numeric identifier.
@@ -354,11 +374,10 @@ message Order {
   // order terms: the client knows them from the batch it sent.
   uint32 symbol_id = 3;
   // Client-provided, account-scoped identifier for correlation, lookup, and
-  // cancellation. Empty when none was supplied. An order a trigger placed
-  // carries a server-assigned name starting with trg:, unique within the
-  // account, which also works for lookup and cancellation. It is opaque:
-  // join the order to its trigger by origin.trigger_id and origin.child_seq,
-  // never by parsing this name.
+  // cancellation. Empty when none was supplied. Trigger children and
+  // independent list members carry opaque server-assigned names beginning
+  // with trg: that also work for lookup and cancellation. Use origin for a
+  // trigger's identity and order_list for a list member's identity.
   // Unset for the replacement order of a batch item refused when it applied
   // (REJECTED with batch_request_id set) when read by its order ID. Read by
   // the new client order ID its batch item named, it carries that ID.
@@ -512,7 +531,12 @@ message Order {
   // trigger price. 0 as a placeholder for the replacement order of a batch
   // item refused when it applied, which carries no order terms.
   int64 price_ticks = 15;
-  // Creation timestamp in nanoseconds since epoch (UTC).
+  // Creation time of the order's replace lineage, in nanoseconds since epoch
+  // (UTC): when the lineage's first order was placed. Every successor of a
+  // replace keeps it, so a replaced order keeps its place in order lists,
+  // which sort by it. The time of a replace is the terminal_ts_ns of the
+  // order it replaced: GetOrderHistory with lineage_id = lineage.id returns
+  // the lineage's ended generations.
   uint64 created_ts_ns = 16;
   // Terminal timestamp in nanoseconds since epoch (UTC).
   // Zero when `status` is `PENDING` or `PENDING_CANCEL` or `WORKING`.
@@ -718,7 +742,8 @@ message GetOpenOrdersRequest {
 
 // GetOpenOrdersResponse returns open orders and an optional next-page cursor.
 message GetOpenOrdersResponse {
-  // Open orders ordered newest-first.
+  // Open orders, newest created_ts_ns first: a replace successor keeps its
+  // lineage's creation time and so its place.
   repeated Order orders = 1;
   // Opaque cursor for the next page. Empty when no more results exist.
   string next_page_token = 2 [(buf.validate.field).string.max_len = 512];
@@ -797,8 +822,8 @@ message GetOrderHistoryRequest {
 
 // GetOrderHistoryResponse returns historical orders and an optional next-page cursor.
 message GetOrderHistoryResponse {
-  // Historical orders, newest creation time first; the time range filters
-  // terminal time.
+  // Historical orders, newest created_ts_ns first, which a replace successor
+  // keeps from its lineage; the time range filters terminal time.
   repeated Order orders = 1;
   // Opaque cursor for the next page. A page may hold fewer orders than
   // requested, or none; continue while this token is non-empty. Empty when no
@@ -1100,6 +1125,20 @@ message GetBatchReplaceStatusResponse {
 service OrdersReadService {
   option (polyester.api.docs_group) = "trading";
 
+  // Look up a list by permanent ID or the latest binding of a client key.
+  // A permanent ID stays readable after the list ends. Retry UNAVAILABLE with
+  // the same request while history catches up.
+  rpc GetOrderList(GetOrderListRequest) returns (GetOrderListResponse) {
+    option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.authentication_methods) = API_KEY;
+  }
+
+  // List this account's independent order lists, newest creation first.
+  rpc ListOrderLists(ListOrderListsRequest) returns (ListOrderListsResponse) {
+    option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.authentication_methods) = API_KEY;
+  }
+
   // Retrieve non-terminal orders for an account.
   // Supports optional subaccount, trigger, logical-order, symbol, and side filters with cursor pagination.
   // While the current state of an order in scope is temporarily unavailable, the call
@@ -1181,4 +1220,116 @@ service OrdersReadService {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
   }
+}
+
+// OrderListFundingPolicy describes when the pending member locks funds.
+enum OrderListFundingPolicy {
+  // No policy selected.
+  LIST_FUNDING_UNSPECIFIED = 0;
+  // No pending funds are locked at creation.
+  ON_ACTIVATION = 1;
+}
+
+// OrderListFailureStage locates a refusal without changing earlier fills.
+enum OrderListFailureStage {
+  // No failure.
+  LIST_FAILURE_UNSPECIFIED = 0;
+  // The working limit was refused after admission.
+  LIST_WORKING_REFUSED = 1;
+  // Admission of the second limit failed before submission.
+  LIST_ACTIVATION_REFUSED = 2;
+  // The submitted second limit was refused.
+  LIST_PENDING_REFUSED = 3;
+}
+
+// OrderList is the most recent committed list revision. Member executions
+// have their own revisions. Use GetOrder with each assigned ID for fills.
+message OrderList {
+  // Permanent list ID.
+  fixed64 order_list_id = 1 [(polyester.api.id_kind) = ID_KIND_ORDER_LIST];
+  // Original caller-supplied key.
+  string client_list_id = 2;
+  // Stable numeric pair ID.
+  uint32 symbol_id = 3;
+  // Admission time in Unix nanoseconds.
+  uint64 created_at_ts_ns = 4;
+  // Last list revision time in Unix nanoseconds.
+  uint64 updated_at_ts_ns = 5;
+  // Increases on each state change, starting at one.
+  uint32 revision = 6;
+  // Overall state of this list.
+  OrderListPhase phase = 7;
+  // True once all obligations have closed.
+  bool drained = 8;
+  // Working limit terms.
+  OrderListLimit working = 9;
+  // Independent limit terms. Funds are reserved at activation only.
+  OrderListLimit pending_order = 10;
+  // Working order assigned at admission.
+  fixed64 working_order_id = 11 [(polyester.api.id_kind) = ID_KIND_ORDER];
+  // Assigned only when the pending member is submitted.
+  optional fixed64 pending_order_id = 12 [(polyester.api.id_kind) = ID_KIND_ORDER];
+  // Shared self-trade prevention mode.
+  SelfTradePreventionMode stp_mode = 13;
+  // Refusal of the working member, activation, or submitted child.
+  optional ErrorCode failure = 14;
+  // True when a bulk cancellation ended this list.
+  bool canceled_by_cancel_all = 15;
+  // When funds are checked and locked for the second member.
+  OrderListFundingPolicy funding_policy = 16;
+  // Which step failed. Absent without a refusal.
+  optional OrderListFailureStage failure_stage = 17;
+}
+
+// GetOrderListRequest selects one list in the account.
+message GetOrderListRequest {
+  // Defaults to the caller's trading account.
+  optional fixed64 subaccount_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
+  // Use exactly one selector.
+  oneof selector {
+    option (buf.validate.oneof).required = true;
+    // Permanent list ID from the receipt.
+    fixed64 order_list_id = 2 [(polyester.api.id_kind) = ID_KIND_ORDER_LIST, (buf.validate.field).fixed64.gt = 0];
+    // Most recent list for this account and key.
+    string client_list_id = 3 [(buf.validate.field).string.pattern = "^[A-Za-z0-9._:/-]{1,36}$"];
+  }
+}
+
+// GetOrderListResponse returns the latest observed revision.
+message GetOrderListResponse {
+  // Selected list.
+  OrderList order_list = 1;
+}
+
+// ListOrderListsRequest selects lists in one trading account.
+message ListOrderListsRequest {
+  // Defaults to the caller's trading account.
+  optional fixed64 subaccount_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
+  // Zero includes every pair.
+  uint32 symbol_id = 2;
+  // Unspecified includes every phase.
+  OrderListPhase phase = 3 [(buf.validate.field).enum.defined_only = true];
+  // Optional inclusive creation lower bound. Without it the pages cover every
+  // list up to the end, newest first, and page tokens lead through all of them.
+  // With it the range up to the end is at most 31 days; a longer one fails with
+  // ERROR_CODE_TIME_RANGE_TOO_LONG.
+  google.protobuf.Timestamp start_time = 4;
+  // Optional exclusive creation upper bound. Omit for the server's current time;
+  // the first page fixes it for its page tokens.
+  google.protobuf.Timestamp end_time = 5;
+  // Page size. Zero selects 100. Maximum 500.
+  uint32 limit = 6 [(buf.validate.field).uint32.lte = 500];
+  // Opaque exclusive keyset cursor. Reuse with the same account, filters and time bounds.
+  // A token that cannot continue this request fails with PAGE_TOKEN_INVALID.
+  string page_token = 7 [(buf.validate.field).string.max_len = 512];
+  // Limit results to lists whose obligations have not closed.
+  bool open_only = 8;
+}
+
+// ListOrderListsResponse orders by descending creation time then descending list ID.
+message ListOrderListsResponse {
+  // Latest revision of each matching list, newest first.
+  repeated OrderList order_lists = 1;
+  // Opaque exclusive keyset cursor. Empty when no more results exist.
+  string next_page_token = 2;
 }

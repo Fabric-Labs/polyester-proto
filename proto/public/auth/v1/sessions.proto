@@ -1,0 +1,180 @@
+syntax = "proto3";
+
+package auth.v1;
+
+import "buf/validate/validate.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/Fabric-Labs/polyester-sdk-go/gen/auth/v1;authv1";
+
+// Request to list the caller's active signed-in sessions.
+message ListSessionsRequest {
+  // Maximum number of sessions to return. Default 50 when zero, max 100.
+  uint32 limit = 1 [(buf.validate.field).uint32.lte = 100];
+  // Opaque, keyset-backed and exclusive cursor from a previous
+  // `next_page_token`. It is bound to the account and to the session that
+  // listed the previous page: a token from another account or another
+  // session is refused. Empty for the first page.
+  string page_token = 2 [(buf.validate.field).string.max_len = 512];
+}
+
+// One page of the caller's active sessions, grouped by device.
+message ListSessionsResponse {
+  // Devices that have sessions on this page. The first page starts with the
+  // calling session, then sessions follow newest sign-in first. A device can
+  // appear on several pages: merge its sessions by `device_id`. Sessions with
+  // an empty `device_id` are never merged: each is its own entry.
+  repeated SessionDevice devices = 1;
+  // Opaque cursor for the next page. Empty when no more results exist.
+  string next_page_token = 2 [(buf.validate.field).string.max_len = 512];
+}
+
+// A device the account is signed in on, with its active sessions on this
+// page. A device groups the sessions of one browser profile or app install
+// that sent the same installation_id at sign-in. The grouping is a display
+// aid only: it is reported by the device and never proves anything about it.
+message SessionDevice {
+  // Opaque device identifier, specific to this account. Empty when the
+  // sessions signed in without an installation_id: such a device cannot be
+  // ended as a whole, only session by session.
+  string device_id = 1 [(buf.validate.field).string.max_len = 64];
+  // True when `sessions` includes the calling session.
+  bool current = 2;
+  // Active sessions of this device on this page, in the page's order.
+  repeated Session sessions = 3;
+}
+
+// An active signed-in session. It is one sign-in: completing MFA later keeps
+// the same session.
+message Session {
+  // Opaque session identifier. Equal to the `session_id` that sign-in and
+  // MFA responses return for this session.
+  string session_id = 1 [(buf.validate.field).string.max_len = 64];
+  // True when this is the calling session.
+  bool current = 2;
+  // Browser family reported at sign-in, such as "Chrome". Empty when unknown.
+  string browser = 3 [(buf.validate.field).string.max_len = 64];
+  // Operating system family reported at sign-in, such as "macOS". Empty when
+  // unknown.
+  string os = 4 [(buf.validate.field).string.max_len = 64];
+  // IP address seen at sign-in, masked: an IPv4 address keeps only its first
+  // and last parts (for example "203.***.***.7"), an IPv6 address only its
+  // /48 network (for example "2001:db8:1::/48"). Empty when unknown.
+  string masked_ip = 5 [(buf.validate.field).string.max_len = 64];
+  // Approximate location of the sign-in IP address. Omitted when unknown.
+  ApproximateLocation location = 6;
+  // Authentication methods used by the session, such as wallet, TOTP,
+  // passkey or recovery code. At most 8 unique values.
+  repeated string authentication_methods = 7 [
+    (buf.validate.field).repeated = {
+      max_items: 8
+      unique: true
+    },
+    (buf.validate.field).repeated.items.string = {
+      min_len: 1
+      max_len: 32
+    }
+  ];
+  // Time when the session signed in.
+  google.protobuf.Timestamp signed_in_at = 8;
+  // Last account-security activity observed for the session: its sign-in, an
+  // MFA check, or a session-management request, recorded at most once every
+  // 5 minutes. Requests to other APIs are not counted.
+  google.protobuf.Timestamp last_active_at = 9;
+  // Time when the last credential issued to the session expires. The session
+  // ends by itself at this time.
+  google.protobuf.Timestamp expires_at = 10;
+  // Time of the session's latest completed MFA check. Omitted when the session
+  // has not completed MFA.
+  google.protobuf.Timestamp mfa_at = 11;
+}
+
+// Approximate location of an IP address, at country and city level only.
+message ApproximateLocation {
+  // ISO 3166-1 alpha-2 country code, such as "CH".
+  string country_code = 1 [(buf.validate.field).string.pattern = "^[A-Z]{2}$"];
+  // City name. Empty when only the country is known.
+  string city = 2 [(buf.validate.field).string.max_len = 128];
+}
+
+// Which sessions an EndSessions request ends.
+enum SessionEndScope {
+  // No scope specified.
+  END_SCOPE_UNSPECIFIED = 0;
+  // One session, named by `target_id`.
+  SESSION = 1;
+  // Every session of one device, named by `target_id`.
+  DEVICE = 2;
+  // Every session of the account except the calling one.
+  OTHER_SESSIONS = 3;
+  // Every session of the account, the calling one included.
+  ALL_SESSIONS = 4;
+  // The calling session, ended by SignOut. Reported in account activity
+  // only: EndSessions refuses it.
+  SIGN_OUT = 5;
+}
+
+// Request to end one or more of the caller's sessions.
+message EndSessionsRequest {
+  // Caller-chosen key that makes the request safe to retry: 1 to 128
+  // characters from A-Z, a-z, 0-9, ".", "_", ":" and "-". Use a new key for
+  // each user action and the same key when retrying it. The key is bound to
+  // the account, the calling session, `scope` and `target_id`.
+  string idempotency_key = 1 [(buf.validate.field).string.pattern = "^[A-Za-z0-9._:-]{1,128}$"];
+  // Which sessions to end. `SIGN_OUT` is refused: use SignOut.
+  SessionEndScope scope = 2 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [5]
+    }
+  ];
+  // The `session_id` to end for `SESSION`, or the `device_id` to end for
+  // `DEVICE`. Empty for `OTHER_SESSIONS` and `ALL_SESSIONS`.
+  string target_id = 3 [(buf.validate.field).string.max_len = 64];
+
+  option (buf.validate.message).cel = {
+    id: "end_sessions.target_id"
+    message: "target_id is required for SESSION and DEVICE and must be empty otherwise"
+    expression: "(this.scope == 1 || this.scope == 2) ? this.target_id != '' : this.target_id == ''"
+  };
+}
+
+// Request to sign out the calling session.
+message SignOutRequest {}
+
+// Result of signing out.
+message SignOutResponse {
+  // The recorded end of the calling session.
+  SessionEndAcknowledgement acknowledgement = 1;
+}
+
+// Result of ending sessions.
+message EndSessionsResponse {
+  // The recorded end of the targeted sessions.
+  SessionEndAcknowledgement acknowledgement = 1;
+}
+
+// Confirmation that the sessions are ended. It is returned only once the end
+// is durably recorded, and an end is final: an ended session never becomes
+// active again. Its credentials are then refused with `AUTH_SESSION_ENDED`;
+// an API that cannot yet confirm a session's state answers
+// `AUTH_TEMPORARILY_UNAVAILABLE` and does nothing.
+message SessionEndAcknowledgement {
+  // Time when the end was recorded. A replay returns the time of the
+  // original request. A new `SESSION` or `DEVICE` request whose target an
+  // earlier request had already ended returns the time of the latest such
+  // earlier end.
+  google.protobuf.Timestamp ended_at = 1;
+  // Number of sessions this request ended that were still active at
+  // `ended_at`, across the whole scope. Zero when no targeted session was
+  // still active, for example when each had already ended or expired. A zero
+  // count never means the target was not found: that answers
+  // `AUTH_RESOURCE_NOT_FOUND`.
+  uint32 ended_session_count = 2;
+  // True when the calling session is now ended: discard its credentials.
+  bool current_session_ended = 3;
+  // True when this answer repeats the result of an earlier request with the
+  // same `idempotency_key`, which ended nothing more.
+  bool replayed = 4;
+}
