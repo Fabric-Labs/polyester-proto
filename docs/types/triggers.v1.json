@@ -869,6 +869,29 @@
             "number": 11,
             "doc": "How the ended ladder's child orders were placed; unspecified while it\n runs, and for a ladder rejected at its creation, before any child order\n (its failure reason states why). A completed ladder with MIXED_REJECTIONS\n completed with some levels rejected: placed_levels of requested_levels\n were placed.",
             "protoRef": "triggers.v1.LadderOutcome"
+          },
+          {
+            "name": "custom_prices",
+            "jsonName": "customPrices",
+            "number": 12,
+            "doc": "True for individually specified prices. Read child orders for each level.",
+            "protoScalar": "bool",
+            "jsonType": "boolean"
+          },
+          {
+            "name": "post_only",
+            "jsonName": "postOnly",
+            "number": 13,
+            "doc": "Whether the ladder requires maker-only orders.",
+            "protoScalar": "bool",
+            "jsonType": "boolean"
+          },
+          {
+            "name": "side",
+            "jsonName": "side",
+            "number": 14,
+            "doc": "Side shared by all levels.",
+            "protoRef": "orders.v1.Side"
           }
         ]
       }
@@ -880,19 +903,29 @@
       "enum": {
         "values": [
           {
-            "name": "LINEAR",
-            "number": 1,
-            "doc": "Equal quantity at each level."
+            "name": "EVEN",
+            "number": 4,
+            "doc": "Equal weights."
           },
           {
-            "name": "GEOMETRIC",
-            "number": 2,
-            "doc": "More quantity toward the edges (U-shape)."
+            "name": "LINEAR_INCREASING",
+            "number": 5,
+            "doc": "Weights from 1 to N in ascending price order."
           },
           {
-            "name": "WEIGHTED_FAVORABLE",
-            "number": 3,
-            "doc": "More quantity at favorable prices."
+            "name": "LINEAR_DECREASING",
+            "number": 6,
+            "doc": "Weights from N to 1 in ascending price order."
+          },
+          {
+            "name": "EXPONENTIAL",
+            "number": 7,
+            "doc": "Each weight is the previous weight times ratio_bps / 10000."
+          },
+          {
+            "name": "CUSTOM",
+            "number": 8,
+            "doc": "User-specified percentages in ascending price order."
           }
         ]
       }
@@ -922,36 +955,48 @@
       }
     },
     {
-      "name": "triggers.v1.LadderTrigger",
+      "name": "triggers.v1.LadderPrices",
       "kind": "message",
-      "doc": "LadderTrigger configures the supported LINEAR limit-GTC ladder. All levels\n are admitted immediately as limit GTC orders and may rest concurrently.\n\n Quantity: with N levels and the total quantity Q (qty_scaled), every level\n but the last gets Q / N rounded down to a multiple of the pair's step_size\n from GetSpotConfig, and the last level gets the rest, Q minus N - 1 times\n that share. All quantities are scaled by the pair's base_quantity_scale.\n For example, Q = 1000 over 3 levels with a step of 10 places 330, 330 and\n 340. Each level must be a valid order on its own: on the step size, at\n least min_qty_base, and at least min_notional_quote at its price; so Q\n must itself be a multiple of the step size. A share that rounds down to\n zero, or a level that is not a valid order, rejects the create with\n ERROR_CODE_LADDER_LEVEL_REJECTED, naming that level in level_index (0 for\n a share of zero) and why in cause_code. Nothing is created.\n\n Prices: with S the number of tick_size steps from price_min_ticks to\n price_max_ticks, level i, counted from 0, is priced floor(i * S / (N - 1))\n steps above price_min_ticks. The first level is at price_min_ticks and the\n last at price_max_ticks, for either side. A range of fewer than N - 1 steps\n rejects the create with ERROR_CODE_LADDER_RANGE_TOO_NARROW.\n\n To size a ladder from a quote amount, convert it to Q at these level\n prices and quantities before creating it.",
+      "doc": "LadderPrices specifies each price independently.",
+      "message": {
+        "fields": [
+          {
+            "name": "price_ticks",
+            "jsonName": "priceTicks",
+            "number": 1,
+            "doc": "Strictly increasing, tick-aligned prices in quote units scaled by 1e9.",
+            "repeated": true,
+            "protoScalar": "int64",
+            "jsonType": "string",
+            "format": "int64",
+            "validate": {
+              "repeated": {
+                "minItems": 2,
+                "maxItems": 100
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "triggers.v1.LadderRange",
+      "kind": "message",
+      "doc": "LadderRange generates level i at floor(i * span_in_ticks / (levels - 1))\n ticks above the minimum, starting at i = 0. Both endpoints must be on\n tick and the span must contain at least levels - 1 ticks.",
       "message": {
         "cel": [
           {
-            "id": "ladder_trigger.range",
-            "message": "price_max_ticks must be greater than price_min_ticks",
+            "id": "ladder_range.bounds",
+            "message": "price_max_ticks must exceed price_min_ticks",
             "expression": "this.price_max_ticks \u003e this.price_min_ticks"
           }
         ],
         "fields": [
           {
-            "name": "side",
-            "jsonName": "side",
-            "number": 1,
-            "doc": "Child side. Required.",
-            "protoRef": "orders.v1.Side",
-            "validate": {
-              "required": true,
-              "enum": {
-                "definedOnly": true
-              }
-            }
-          },
-          {
             "name": "price_min_ticks",
             "jsonName": "priceMinTicks",
-            "number": 2,
-            "doc": "Positive minimum generated level price in quote units scaled by 1e9.",
+            "number": 1,
+            "doc": "Lowest price in quote units scaled by 1e9.",
             "protoScalar": "int64",
             "jsonType": "string",
             "format": "int64",
@@ -964,8 +1009,8 @@
           {
             "name": "price_max_ticks",
             "jsonName": "priceMaxTicks",
-            "number": 3,
-            "doc": "Maximum generated level price in quote units scaled by 1e9; must be\n greater than price_min_ticks.",
+            "number": 2,
+            "doc": "Highest price in quote units scaled by 1e9.",
             "protoScalar": "int64",
             "jsonType": "string",
             "format": "int64",
@@ -978,8 +1023,8 @@
           {
             "name": "levels",
             "jsonName": "levels",
-            "number": 4,
-            "doc": "Number of linearly distributed levels, from 2 to 100.",
+            "number": 3,
+            "doc": "Number of orders, including both endpoints.",
             "protoScalar": "int32",
             "jsonType": "integer",
             "format": "int32",
@@ -987,6 +1032,38 @@
               "number": {
                 "gte": "2",
                 "lte": "100"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "triggers.v1.LadderTrigger",
+      "kind": "message",
+      "doc": "LadderTrigger creates 2 to 100 limit GTC orders together. Levels run\n from low to high price on both sides. Split qty_scaled in whole step_size\n lots by weight, floor each share, then assign the remaining lots by\n largest fractional remainder, higher price first on ties. The total must\n be on step. If a level misses min_qty_base or min_notional_quote or fails\n admission, the entire create fails with ERROR_CODE_LADDER_LEVEL_REJECTED,\n a zero-based level_index and cause_code. Read individual child orders\n for actual prices and quantities.",
+      "message": {
+        "oneofs": [
+          {
+            "name": "prices",
+            "required": true,
+            "fields": [
+              "range",
+              "custom_prices"
+            ]
+          }
+        ],
+        "fields": [
+          {
+            "name": "side",
+            "jsonName": "side",
+            "number": 1,
+            "doc": "Child side.",
+            "protoRef": "orders.v1.Side",
+            "validate": {
+              "required": true,
+              "enum": {
+                "definedOnly": true
               }
             }
           },
@@ -997,6 +1074,65 @@
             "doc": "Reject each level instead of taking liquidity.",
             "protoScalar": "bool",
             "jsonType": "boolean"
+          },
+          {
+            "name": "range",
+            "jsonName": "range",
+            "number": 6,
+            "doc": "Generate a range including both endpoints.",
+            "protoRef": "triggers.v1.LadderRange",
+            "oneof": "prices"
+          },
+          {
+            "name": "custom_prices",
+            "jsonName": "customPrices",
+            "number": 7,
+            "doc": "Set every level price.",
+            "protoRef": "triggers.v1.LadderPrices",
+            "oneof": "prices"
+          },
+          {
+            "name": "size_distribution",
+            "jsonName": "sizeDistribution",
+            "number": 8,
+            "doc": "Required size distribution.",
+            "protoRef": "triggers.v1.LadderDistribution",
+            "validate": {
+              "required": true,
+              "enum": {
+                "definedOnly": true
+              }
+            }
+          },
+          {
+            "name": "ratio_bps",
+            "jsonName": "ratioBps",
+            "number": 9,
+            "doc": "Required only for EXPONENTIAL. Adjacent weight ratio in basis points,\n from 1000 to 100000 excluding 10000. Use EVEN for equal weights.",
+            "protoScalar": "uint32",
+            "jsonType": "integer",
+            "format": "uint32",
+            "validate": {
+              "number": {
+                "gte": "1000",
+                "lte": "100000"
+              }
+            }
+          },
+          {
+            "name": "weights_bps",
+            "jsonName": "weightsBps",
+            "number": 10,
+            "doc": "Required only for CUSTOM. One positive weight per price, totaling\n 10000 basis points (100 percent).",
+            "repeated": true,
+            "protoScalar": "uint32",
+            "jsonType": "integer",
+            "format": "uint32",
+            "validate": {
+              "repeated": {
+                "maxItems": 100
+              }
+            }
           }
         ]
       }
@@ -2184,7 +2320,6 @@
               "take_profit",
               "trailing_stop",
               "twap",
-              "ladder",
               "pov"
             ]
           },
@@ -2325,14 +2460,6 @@
             "number": 33,
             "doc": "TWAP configuration.",
             "protoRef": "triggers.v1.TwapTrigger",
-            "oneof": "configuration"
-          },
-          {
-            "name": "ladder",
-            "jsonName": "ladder",
-            "number": 34,
-            "doc": "Ladder configuration.",
-            "protoRef": "triggers.v1.LadderTrigger",
             "oneof": "configuration"
           },
           {
@@ -3371,7 +3498,7 @@
             "name": "ladder",
             "jsonName": "ladder",
             "number": 14,
-            "doc": "LINEAR limit-GTC ladder.",
+            "doc": "Scaled limit GTC orders.",
             "protoRef": "triggers.v1.LadderTrigger",
             "oneof": "strategy"
           },
