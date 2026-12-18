@@ -802,7 +802,7 @@
             "name": "new_qty_scaled",
             "jsonName": "newQtyScaled",
             "number": 4,
-            "doc": "Positive target total quantity after modify/replace, scaled by the\n pair's base_quantity_scale from GetSpotConfig.",
+            "doc": "Positive target total quantity after modify/replace, scaled by the\n pair's base_quantity_scale from GetSpotConfig. Reducing an iceberg's\n quantity in place to its display quantity or below makes all remaining\n quantity visible. A replacement keeps the display only if the new total\n exceeds it. Otherwise the replacement is a plain limit order with no display.",
             "protoScalar": "int64",
             "jsonType": "string",
             "format": "int64",
@@ -1807,8 +1807,18 @@
     {
       "name": "orders.v1.CreateOrderListRequest",
       "kind": "message",
-      "doc": "CreateOrderListRequest places two limits on the same pair.",
+      "doc": "CreateOrderListRequest places a working limit and a pending limit or OCO\n on the same pair.",
       "message": {
+        "oneofs": [
+          {
+            "name": "pending",
+            "required": true,
+            "fields": [
+              "pending_order",
+              "pending_oco"
+            ]
+          }
+        ],
         "fields": [
           {
             "idKind": "acc",
@@ -1851,7 +1861,7 @@
             "name": "working",
             "jsonName": "working",
             "number": 4,
-            "doc": "Funded immediately.",
+            "doc": "Funded immediately. Pays its fee in the quote asset when the pending\n member is an OCO.",
             "protoRef": "orders.v1.OrderListLimit",
             "validate": {
               "required": true
@@ -1861,11 +1871,17 @@
             "name": "pending_order",
             "jsonName": "pendingOrder",
             "number": 5,
-            "doc": "Funded only at activation. A partial fill alone never activates it.",
+            "doc": "A second GTC limit.",
             "protoRef": "orders.v1.OrderListLimit",
-            "validate": {
-              "required": true
-            }
+            "oneof": "pending"
+          },
+          {
+            "name": "pending_oco",
+            "jsonName": "pendingOco",
+            "number": 7,
+            "doc": "A take-profit and stop-loss OCO.",
+            "protoRef": "orders.v1.OrderListOco",
+            "oneof": "pending"
           },
           {
             "name": "stp_mode",
@@ -4697,7 +4713,7 @@
             "name": "limit",
             "jsonName": "limit",
             "number": 6,
-            "doc": "Page size. Zero selects 100. Maximum 500.",
+            "doc": "Page size from 0 to 500 inclusive. Zero selects the default of 100.",
             "protoScalar": "uint32",
             "jsonType": "integer",
             "format": "uint32",
@@ -4961,7 +4977,7 @@
             "name": "new_qty_scaled",
             "jsonName": "newQtyScaled",
             "number": 6,
-            "doc": "Positive target total quantity after modify/replace, scaled by the\n pair's base_quantity_scale from GetSpotConfig.",
+            "doc": "Positive target total quantity after modify/replace, scaled by the\n pair's base_quantity_scale from GetSpotConfig. Reducing an iceberg's\n quantity in place to its display quantity or below makes all remaining\n quantity visible. A replacement keeps the display only if the new total\n exceeds it. Otherwise the replacement is a plain limit order with no display.",
             "protoScalar": "int64",
             "jsonType": "string",
             "format": "int64",
@@ -5761,6 +5777,15 @@
       "kind": "message",
       "doc": "OrderList is the most recent committed list revision. Member executions\n have their own revisions. Use GetOrder with each assigned ID for fills.",
       "message": {
+        "oneofs": [
+          {
+            "name": "pending",
+            "fields": [
+              "pending_order",
+              "pending_oco"
+            ]
+          }
+        ],
         "fields": [
           {
             "idKind": "ol",
@@ -5842,8 +5867,17 @@
             "name": "pending_order",
             "jsonName": "pendingOrder",
             "number": 10,
-            "doc": "Independent limit terms. Funds are reserved at activation only.",
-            "protoRef": "orders.v1.OrderListLimit"
+            "doc": "Independent limit terms.",
+            "protoRef": "orders.v1.OrderListLimit",
+            "oneof": "pending"
+          },
+          {
+            "name": "pending_oco",
+            "jsonName": "pendingOco",
+            "number": 18,
+            "doc": "Take-profit and stop-loss terms.",
+            "protoRef": "orders.v1.OrderListOco",
+            "oneof": "pending"
           },
           {
             "idKind": "ord",
@@ -5860,7 +5894,27 @@
             "name": "pending_order_id",
             "jsonName": "pendingOrderId",
             "number": 12,
-            "doc": "Assigned only when the pending member is submitted.\n\nPublic ID. ConnectRPC carries it as fixed64 (a decimal string in JSON).",
+            "doc": "Assigned only when the pending limit is submitted.\n\nPublic ID. ConnectRPC carries it as fixed64 (a decimal string in JSON).",
+            "protoScalar": "fixed64",
+            "jsonType": "string",
+            "format": "uint64"
+          },
+          {
+            "idKind": "trg",
+            "name": "take_profit_trigger_id",
+            "jsonName": "takeProfitTriggerId",
+            "number": 19,
+            "doc": "Assigned only when the pending OCO is submitted. Use GetTrigger for its\n status.\n\nPublic ID. ConnectRPC carries it as fixed64 (a decimal string in JSON).",
+            "protoScalar": "fixed64",
+            "jsonType": "string",
+            "format": "uint64"
+          },
+          {
+            "idKind": "trg",
+            "name": "stop_loss_trigger_id",
+            "jsonName": "stopLossTriggerId",
+            "number": 20,
+            "doc": "Assigned with take_profit_trigger_id.\n\nPublic ID. ConnectRPC carries it as fixed64 (a decimal string in JSON).",
             "protoScalar": "fixed64",
             "jsonType": "string",
             "format": "uint64"
@@ -5918,12 +5972,12 @@
           {
             "name": "LIST_ACTIVATION_REFUSED",
             "number": 2,
-            "doc": "Admission of the second limit failed before submission."
+            "doc": "Admission of the pending limit or OCO failed before submission."
           },
           {
             "name": "LIST_PENDING_REFUSED",
             "number": 3,
-            "doc": "The submitted second limit was refused."
+            "doc": "The submitted pending limit or OCO was refused, for example an OCO\n whose trigger price the market had already reached."
           }
         ]
       }
@@ -6039,6 +6093,62 @@
       }
     },
     {
+      "name": "orders.v1.OrderListOco",
+      "kind": "message",
+      "doc": "OrderListOco is a take-profit and a stop-loss over one quantity, placed\n together once the working order fully executes and settles. They then\n behave as an OCO created with CreateOco: the first leg to reach its trigger\n price places its order for the remaining quantity; if that order fills only\n partly, the other leg keeps protecting the rest. When the whole quantity\n has traded, the leg whose order traded last ends COMPLETED and the other\n ends CANCELED. Cancelling either leg, the OCO with CancelOco, or the list\n cancels both. Both pay their fee in the quote asset.",
+      "message": {
+        "fields": [
+          {
+            "name": "side",
+            "jsonName": "side",
+            "number": 1,
+            "doc": "The side both exits trade: SELL sells base, BUY buys it back.",
+            "protoRef": "orders.v1.Side",
+            "validate": {
+              "required": true,
+              "enum": {
+                "definedOnly": true
+              }
+            }
+          },
+          {
+            "name": "base_qty_scaled",
+            "jsonName": "baseQtyScaled",
+            "number": 2,
+            "doc": "Base quantity at the symbol's base quantity scale. At most the working\n order's quantity.",
+            "protoScalar": "int64",
+            "jsonType": "string",
+            "format": "int64",
+            "validate": {
+              "number": {
+                "gt": "0"
+              }
+            }
+          },
+          {
+            "name": "take_profit",
+            "jsonName": "takeProfit",
+            "number": 3,
+            "doc": "Required. For a SELL its trigger price is above the stop-loss's, for a\n BUY below it.",
+            "protoRef": "orders.v1.TakeProfitPolicy",
+            "validate": {
+              "required": true
+            }
+          },
+          {
+            "name": "stop_loss",
+            "jsonName": "stopLoss",
+            "number": 4,
+            "doc": "Required.",
+            "protoRef": "orders.v1.StopLossPolicy",
+            "validate": {
+              "required": true
+            }
+          }
+        ]
+      }
+    },
+    {
       "name": "orders.v1.OrderListPhase",
       "kind": "enum",
       "doc": "OrderListPhase is independent of each order's execution status.",
@@ -6057,7 +6167,7 @@
           {
             "name": "PENDING_SUBMITTED",
             "number": 3,
-            "doc": "The pending order was submitted. Check its order status separately."
+            "doc": "The pending order or OCO was submitted. Check its order or trigger\n status separately."
           },
           {
             "name": "LIST_FAILED",

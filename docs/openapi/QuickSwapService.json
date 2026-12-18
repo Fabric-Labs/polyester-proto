@@ -267,7 +267,7 @@
                         "type": "string"
                       },
                       "sliceIntervalMs": {
-                        "description": "Interval between slices in milliseconds, from 10000 (10 seconds) up to duration_ms. The slice count is duration_ms / slice_interval_ms, rounded up.",
+                        "description": "Interval between slices in milliseconds, from 10000 (10 seconds) up to duration_ms. The slice count is duration_ms / slice_interval_ms, rounded down. The last slice also covers any remaining time.",
                         "pattern": "^[0-9]+$",
                         "type": "string"
                       }
@@ -991,7 +991,7 @@
                     "type": "string"
                   },
                   "totalSlices": {
-                    "description": "Planned slices: a market execution has one once it is planned; a TWAP has its slice count, duration_ms over slice_interval_ms rounded up. Zero until then, and for a bridge, which trades nothing.",
+                    "description": "Planned slices: a market execution has one once it is planned; a TWAP has its slice count, duration_ms over slice_interval_ms rounded down. Zero until then, and for a bridge, which trades nothing.",
                     "format": "int64",
                     "maximum": 4294967295,
                     "minimum": 0,
@@ -1401,7 +1401,7 @@
                 "x-poly-id-kind": "qs"
               },
               "terminalAt": {
-                "description": "When the QuickSwap ended; unset while not terminal. It is when the last decision that made status terminal was taken, never when that decision was observed. For a QuickSwap that ends on its withdrawals (COMPLETED, REFUNDED, RETURNED, or CLOSED with DESTINATION_BELOW_MINIMUM) it is the latest of: when its execution finished (execution.finished_at, when execution is present), when each of those withdrawals became final (finalized_at), and when a queued withdrawal was decided without being sent: left unsent (NOT_SENT), or removed from withdrawals because nothing remained to send. That decision can come after the others were paid. So a QuickSwap that ends with nothing sent ends when its execution finished, or at that later decision. The RETURN of a deposit other than the one that funded the QuickSwap (deposit_index) does not end it and can become final after terminal_at. With FUNDING_WINDOW_ENDED it is funding_expires_at (see EXPIRED). Set only when `is_terminal` is true.",
+                "description": "When the QuickSwap ended; unset while not terminal. It is when the last decision that made status terminal was taken, never when that decision was observed. For a QuickSwap that ends on its withdrawals (COMPLETED, REFUNDED, RETURNED, or CLOSED with DESTINATION_BELOW_MINIMUM) it is the latest of: when its execution finished (execution.finished_at, when execution is present), when each of those withdrawals became final (finalized_at), and when a queued withdrawal was decided without being sent: left unsent (NOT_SENT), or removed from withdrawals because nothing remained to send. That decision can come after the others were paid. So a QuickSwap that ends with nothing sent ends when its execution finished, or at that later decision. The RETURN of a deposit other than the one that funded the QuickSwap does not end it and can become final after terminal_at. With FUNDING_WINDOW_ENDED it is funding_expires_at (see EXPIRED). Set only when `is_terminal` is true.",
                 "format": "date-time",
                 "type": "string"
               },
@@ -1466,7 +1466,7 @@
                             "type": "string"
                           },
                           "sliceIntervalMs": {
-                            "description": "Interval between slices in milliseconds, from 10000 (10 seconds) up to duration_ms. The slice count is duration_ms / slice_interval_ms, rounded up.",
+                            "description": "Interval between slices in milliseconds, from 10000 (10 seconds) up to duration_ms. The slice count is duration_ms / slice_interval_ms, rounded down. The last slice also covers any remaining time.",
                             "pattern": "^[0-9]+$",
                             "type": "string"
                           }
@@ -1546,7 +1546,7 @@
                 "type": "string"
               },
               "withdrawals": {
-                "description": "Withdrawals, at most 50, oldest first by when each was created. Withdrawals created at the same time are ordered by role (WithdrawalRole value), then by deposit_index. Example: Empty when `status` is `AWAITING_DEPOSIT`.",
+                "description": "Withdrawals, at most 50, oldest first by when each was created. Withdrawals created at the same time are ordered by role (WithdrawalRole value), then by the order of their source deposits, oldest first. Example: Empty when `status` is `AWAITING_DEPOSIT`.",
                 "items": {
                   "additionalProperties": false,
                   "properties": {
@@ -1575,12 +1575,14 @@
                       ],
                       "type": "object"
                     },
-                    "depositIndex": {
-                      "description": "Index (Deposit.index) of the deposit whose funds this withdrawal moves. When deposits_truncated is true it can be 50 or more, a deposit not listed. Not stable across reads, like Deposit.index.",
-                      "format": "int64",
-                      "maximum": 4294967295,
-                      "minimum": 0,
-                      "type": "integer"
+                    "depositTxHash": {
+                      "description": "Source deposit's tx_hash in the source network's native text form. Together with deposit_tx_occurrence_index this identifies the deposit even when it falls outside the first 50 deposits. A payout names the deposit that funded the QuickSwap. A separate return names the deposit it returns. Both fields are unset when the withdrawal cannot be attributed to a single deposit or its source transaction is unknown.",
+                      "type": "string"
+                    },
+                    "depositTxOccurrenceIndex": {
+                      "description": "Source deposit's tx_occurrence_index, the output or log index within deposit_tx_hash. When the hash is present, an omitted index means zero.",
+                      "pattern": "^[0-9]+$",
+                      "type": "string"
                     },
                     "finalizedAt": {
                       "description": "When the withdrawal became final; unset until FINALIZED.",
@@ -1593,13 +1595,6 @@
                       "pattern": "^flow_[1-9A-HJ-NP-Za-km-z]+$",
                       "type": "string",
                       "x-poly-id-kind": "flow"
-                    },
-                    "index": {
-                      "description": "Zero-based position in the withdrawals list. Not stable: a withdrawal's position can change between reads, so do not use it as an identifier.",
-                      "format": "int64",
-                      "maximum": 4294967295,
-                      "minimum": 0,
-                      "type": "integer"
                     },
                     "memo": {
                       "description": "Recipient destination tag or memo; empty when the network uses none, and on a COMPLIANCE_TRANSFER.",
@@ -1648,7 +1643,7 @@
                       "type": "string"
                     },
                     "txHash": {
-                      "description": "Recipient-network transaction recorded for this withdrawal; empty until the transaction is committed on the recipient network. It can be corrected for 24 hours after the completion of the QuickSwap was recorded, never less than 24 hours after terminal_at, and is not updated after that. The RETURN of a deposit other than the one that funded the QuickSwap (deposit_index) can become final after the QuickSwap ended: its tx_hash, amount and network_fee are not tied to terminal_at and can be corrected only until that return is settled, shortly after it becomes final. For the authoritative, latest state of the transfer, read flow_id.",
+                      "description": "Recipient-network transaction recorded for this withdrawal; empty until the transaction is committed on the recipient network. It can be corrected for 24 hours after the completion of the QuickSwap was recorded, never less than 24 hours after terminal_at, and is not updated after that. The RETURN of a deposit other than the one that funded the QuickSwap can become final after the QuickSwap ended: its tx_hash, amount and network_fee are not tied to terminal_at and can be corrected only until that return is settled, shortly after it becomes final. For the authoritative, latest state of the transfer, read flow_id.",
                       "type": "string"
                     },
                     "unsentAmount": {
@@ -2342,7 +2337,7 @@
                     "type": "string"
                   },
                   "totalSlices": {
-                    "description": "Planned slices: a market execution has one once it is planned; a TWAP has its slice count, duration_ms over slice_interval_ms rounded up. Zero until then, and for a bridge, which trades nothing.",
+                    "description": "Planned slices: a market execution has one once it is planned; a TWAP has its slice count, duration_ms over slice_interval_ms rounded down. Zero until then, and for a bridge, which trades nothing.",
                     "format": "int64",
                     "maximum": 4294967295,
                     "minimum": 0,
@@ -2752,7 +2747,7 @@
                 "x-poly-id-kind": "qs"
               },
               "terminalAt": {
-                "description": "When the QuickSwap ended; unset while not terminal. It is when the last decision that made status terminal was taken, never when that decision was observed. For a QuickSwap that ends on its withdrawals (COMPLETED, REFUNDED, RETURNED, or CLOSED with DESTINATION_BELOW_MINIMUM) it is the latest of: when its execution finished (execution.finished_at, when execution is present), when each of those withdrawals became final (finalized_at), and when a queued withdrawal was decided without being sent: left unsent (NOT_SENT), or removed from withdrawals because nothing remained to send. That decision can come after the others were paid. So a QuickSwap that ends with nothing sent ends when its execution finished, or at that later decision. The RETURN of a deposit other than the one that funded the QuickSwap (deposit_index) does not end it and can become final after terminal_at. With FUNDING_WINDOW_ENDED it is funding_expires_at (see EXPIRED). Set only when `is_terminal` is true.",
+                "description": "When the QuickSwap ended; unset while not terminal. It is when the last decision that made status terminal was taken, never when that decision was observed. For a QuickSwap that ends on its withdrawals (COMPLETED, REFUNDED, RETURNED, or CLOSED with DESTINATION_BELOW_MINIMUM) it is the latest of: when its execution finished (execution.finished_at, when execution is present), when each of those withdrawals became final (finalized_at), and when a queued withdrawal was decided without being sent: left unsent (NOT_SENT), or removed from withdrawals because nothing remained to send. That decision can come after the others were paid. So a QuickSwap that ends with nothing sent ends when its execution finished, or at that later decision. The RETURN of a deposit other than the one that funded the QuickSwap does not end it and can become final after terminal_at. With FUNDING_WINDOW_ENDED it is funding_expires_at (see EXPIRED). Set only when `is_terminal` is true.",
                 "format": "date-time",
                 "type": "string"
               },
@@ -2817,7 +2812,7 @@
                             "type": "string"
                           },
                           "sliceIntervalMs": {
-                            "description": "Interval between slices in milliseconds, from 10000 (10 seconds) up to duration_ms. The slice count is duration_ms / slice_interval_ms, rounded up.",
+                            "description": "Interval between slices in milliseconds, from 10000 (10 seconds) up to duration_ms. The slice count is duration_ms / slice_interval_ms, rounded down. The last slice also covers any remaining time.",
                             "pattern": "^[0-9]+$",
                             "type": "string"
                           }
@@ -2897,7 +2892,7 @@
                 "type": "string"
               },
               "withdrawals": {
-                "description": "Withdrawals, at most 50, oldest first by when each was created. Withdrawals created at the same time are ordered by role (WithdrawalRole value), then by deposit_index. Example: Empty when `status` is `AWAITING_DEPOSIT`.",
+                "description": "Withdrawals, at most 50, oldest first by when each was created. Withdrawals created at the same time are ordered by role (WithdrawalRole value), then by the order of their source deposits, oldest first. Example: Empty when `status` is `AWAITING_DEPOSIT`.",
                 "items": {
                   "additionalProperties": false,
                   "properties": {
@@ -2926,12 +2921,14 @@
                       ],
                       "type": "object"
                     },
-                    "depositIndex": {
-                      "description": "Index (Deposit.index) of the deposit whose funds this withdrawal moves. When deposits_truncated is true it can be 50 or more, a deposit not listed. Not stable across reads, like Deposit.index.",
-                      "format": "int64",
-                      "maximum": 4294967295,
-                      "minimum": 0,
-                      "type": "integer"
+                    "depositTxHash": {
+                      "description": "Source deposit's tx_hash in the source network's native text form. Together with deposit_tx_occurrence_index this identifies the deposit even when it falls outside the first 50 deposits. A payout names the deposit that funded the QuickSwap. A separate return names the deposit it returns. Both fields are unset when the withdrawal cannot be attributed to a single deposit or its source transaction is unknown.",
+                      "type": "string"
+                    },
+                    "depositTxOccurrenceIndex": {
+                      "description": "Source deposit's tx_occurrence_index, the output or log index within deposit_tx_hash. When the hash is present, an omitted index means zero.",
+                      "pattern": "^[0-9]+$",
+                      "type": "string"
                     },
                     "finalizedAt": {
                       "description": "When the withdrawal became final; unset until FINALIZED.",
@@ -2944,13 +2941,6 @@
                       "pattern": "^flow_[1-9A-HJ-NP-Za-km-z]+$",
                       "type": "string",
                       "x-poly-id-kind": "flow"
-                    },
-                    "index": {
-                      "description": "Zero-based position in the withdrawals list. Not stable: a withdrawal's position can change between reads, so do not use it as an identifier.",
-                      "format": "int64",
-                      "maximum": 4294967295,
-                      "minimum": 0,
-                      "type": "integer"
                     },
                     "memo": {
                       "description": "Recipient destination tag or memo; empty when the network uses none, and on a COMPLIANCE_TRANSFER.",
@@ -2999,7 +2989,7 @@
                       "type": "string"
                     },
                     "txHash": {
-                      "description": "Recipient-network transaction recorded for this withdrawal; empty until the transaction is committed on the recipient network. It can be corrected for 24 hours after the completion of the QuickSwap was recorded, never less than 24 hours after terminal_at, and is not updated after that. The RETURN of a deposit other than the one that funded the QuickSwap (deposit_index) can become final after the QuickSwap ended: its tx_hash, amount and network_fee are not tied to terminal_at and can be corrected only until that return is settled, shortly after it becomes final. For the authoritative, latest state of the transfer, read flow_id.",
+                      "description": "Recipient-network transaction recorded for this withdrawal; empty until the transaction is committed on the recipient network. It can be corrected for 24 hours after the completion of the QuickSwap was recorded, never less than 24 hours after terminal_at, and is not updated after that. The RETURN of a deposit other than the one that funded the QuickSwap can become final after the QuickSwap ended: its tx_hash, amount and network_fee are not tied to terminal_at and can be corrected only until that return is settled, shortly after it becomes final. For the authoritative, latest state of the transfer, read flow_id.",
                       "type": "string"
                     },
                     "unsentAmount": {
@@ -3693,7 +3683,7 @@
                     "type": "string"
                   },
                   "totalSlices": {
-                    "description": "Planned slices: a market execution has one once it is planned; a TWAP has its slice count, duration_ms over slice_interval_ms rounded up. Zero until then, and for a bridge, which trades nothing.",
+                    "description": "Planned slices: a market execution has one once it is planned; a TWAP has its slice count, duration_ms over slice_interval_ms rounded down. Zero until then, and for a bridge, which trades nothing.",
                     "format": "int64",
                     "maximum": 4294967295,
                     "minimum": 0,
@@ -4103,7 +4093,7 @@
                 "x-poly-id-kind": "qs"
               },
               "terminalAt": {
-                "description": "When the QuickSwap ended; unset while not terminal. It is when the last decision that made status terminal was taken, never when that decision was observed. For a QuickSwap that ends on its withdrawals (COMPLETED, REFUNDED, RETURNED, or CLOSED with DESTINATION_BELOW_MINIMUM) it is the latest of: when its execution finished (execution.finished_at, when execution is present), when each of those withdrawals became final (finalized_at), and when a queued withdrawal was decided without being sent: left unsent (NOT_SENT), or removed from withdrawals because nothing remained to send. That decision can come after the others were paid. So a QuickSwap that ends with nothing sent ends when its execution finished, or at that later decision. The RETURN of a deposit other than the one that funded the QuickSwap (deposit_index) does not end it and can become final after terminal_at. With FUNDING_WINDOW_ENDED it is funding_expires_at (see EXPIRED). Set only when `is_terminal` is true.",
+                "description": "When the QuickSwap ended; unset while not terminal. It is when the last decision that made status terminal was taken, never when that decision was observed. For a QuickSwap that ends on its withdrawals (COMPLETED, REFUNDED, RETURNED, or CLOSED with DESTINATION_BELOW_MINIMUM) it is the latest of: when its execution finished (execution.finished_at, when execution is present), when each of those withdrawals became final (finalized_at), and when a queued withdrawal was decided without being sent: left unsent (NOT_SENT), or removed from withdrawals because nothing remained to send. That decision can come after the others were paid. So a QuickSwap that ends with nothing sent ends when its execution finished, or at that later decision. The RETURN of a deposit other than the one that funded the QuickSwap does not end it and can become final after terminal_at. With FUNDING_WINDOW_ENDED it is funding_expires_at (see EXPIRED). Set only when `is_terminal` is true.",
                 "format": "date-time",
                 "type": "string"
               },
@@ -4168,7 +4158,7 @@
                             "type": "string"
                           },
                           "sliceIntervalMs": {
-                            "description": "Interval between slices in milliseconds, from 10000 (10 seconds) up to duration_ms. The slice count is duration_ms / slice_interval_ms, rounded up.",
+                            "description": "Interval between slices in milliseconds, from 10000 (10 seconds) up to duration_ms. The slice count is duration_ms / slice_interval_ms, rounded down. The last slice also covers any remaining time.",
                             "pattern": "^[0-9]+$",
                             "type": "string"
                           }
@@ -4248,7 +4238,7 @@
                 "type": "string"
               },
               "withdrawals": {
-                "description": "Withdrawals, at most 50, oldest first by when each was created. Withdrawals created at the same time are ordered by role (WithdrawalRole value), then by deposit_index. Example: Empty when `status` is `AWAITING_DEPOSIT`.",
+                "description": "Withdrawals, at most 50, oldest first by when each was created. Withdrawals created at the same time are ordered by role (WithdrawalRole value), then by the order of their source deposits, oldest first. Example: Empty when `status` is `AWAITING_DEPOSIT`.",
                 "items": {
                   "additionalProperties": false,
                   "properties": {
@@ -4277,12 +4267,14 @@
                       ],
                       "type": "object"
                     },
-                    "depositIndex": {
-                      "description": "Index (Deposit.index) of the deposit whose funds this withdrawal moves. When deposits_truncated is true it can be 50 or more, a deposit not listed. Not stable across reads, like Deposit.index.",
-                      "format": "int64",
-                      "maximum": 4294967295,
-                      "minimum": 0,
-                      "type": "integer"
+                    "depositTxHash": {
+                      "description": "Source deposit's tx_hash in the source network's native text form. Together with deposit_tx_occurrence_index this identifies the deposit even when it falls outside the first 50 deposits. A payout names the deposit that funded the QuickSwap. A separate return names the deposit it returns. Both fields are unset when the withdrawal cannot be attributed to a single deposit or its source transaction is unknown.",
+                      "type": "string"
+                    },
+                    "depositTxOccurrenceIndex": {
+                      "description": "Source deposit's tx_occurrence_index, the output or log index within deposit_tx_hash. When the hash is present, an omitted index means zero.",
+                      "pattern": "^[0-9]+$",
+                      "type": "string"
                     },
                     "finalizedAt": {
                       "description": "When the withdrawal became final; unset until FINALIZED.",
@@ -4295,13 +4287,6 @@
                       "pattern": "^flow_[1-9A-HJ-NP-Za-km-z]+$",
                       "type": "string",
                       "x-poly-id-kind": "flow"
-                    },
-                    "index": {
-                      "description": "Zero-based position in the withdrawals list. Not stable: a withdrawal's position can change between reads, so do not use it as an identifier.",
-                      "format": "int64",
-                      "maximum": 4294967295,
-                      "minimum": 0,
-                      "type": "integer"
                     },
                     "memo": {
                       "description": "Recipient destination tag or memo; empty when the network uses none, and on a COMPLIANCE_TRANSFER.",
@@ -4350,7 +4335,7 @@
                       "type": "string"
                     },
                     "txHash": {
-                      "description": "Recipient-network transaction recorded for this withdrawal; empty until the transaction is committed on the recipient network. It can be corrected for 24 hours after the completion of the QuickSwap was recorded, never less than 24 hours after terminal_at, and is not updated after that. The RETURN of a deposit other than the one that funded the QuickSwap (deposit_index) can become final after the QuickSwap ended: its tx_hash, amount and network_fee are not tied to terminal_at and can be corrected only until that return is settled, shortly after it becomes final. For the authoritative, latest state of the transfer, read flow_id.",
+                      "description": "Recipient-network transaction recorded for this withdrawal; empty until the transaction is committed on the recipient network. It can be corrected for 24 hours after the completion of the QuickSwap was recorded, never less than 24 hours after terminal_at, and is not updated after that. The RETURN of a deposit other than the one that funded the QuickSwap can become final after the QuickSwap ended: its tx_hash, amount and network_fee are not tied to terminal_at and can be corrected only until that return is settled, shortly after it becomes final. For the authoritative, latest state of the transfer, read flow_id.",
                       "type": "string"
                     },
                     "unsentAmount": {
@@ -4514,7 +4499,7 @@
                         "type": "string"
                       },
                       "sliceIntervalMs": {
-                        "description": "Interval between slices in milliseconds, from 10000 (10 seconds) up to duration_ms. The slice count is duration_ms / slice_interval_ms, rounded up.",
+                        "description": "Interval between slices in milliseconds, from 10000 (10 seconds) up to duration_ms. The slice count is duration_ms / slice_interval_ms, rounded down. The last slice also covers any remaining time.",
                         "pattern": "^[0-9]+$",
                         "type": "string"
                       }
