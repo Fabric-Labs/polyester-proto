@@ -2202,7 +2202,10 @@ message ModifyOrderRequest {
   // changes.
   optional int64 new_price_ticks = 5 [(buf.validate.field).int64.gt = 0];
   // Positive target total quantity after modify/replace, scaled by the
-  // pair's base_quantity_scale from GetSpotConfig.
+  // pair's base_quantity_scale from GetSpotConfig. Reducing an iceberg's
+  // quantity in place to its display quantity or below makes all remaining
+  // quantity visible. A replacement keeps the display only if the new total
+  // exceeds it. Otherwise the replacement is a plain limit order with no display.
   optional int64 new_qty_scaled = 6 [(buf.validate.field).int64.gt = 0];
   // Replacement attached-risk policy for the order. The order's change and its
   // take-profit, stop-loss and trailing legs apply together: either all of
@@ -2301,7 +2304,10 @@ message BatchReplaceOrderItem {
   // Positive new limit price in quote units scaled by 1e9.
   optional int64 new_price_ticks = 3 [(buf.validate.field).int64.gt = 0];
   // Positive target total quantity after modify/replace, scaled by the
-  // pair's base_quantity_scale from GetSpotConfig.
+  // pair's base_quantity_scale from GetSpotConfig. Reducing an iceberg's
+  // quantity in place to its display quantity or below makes all remaining
+  // quantity visible. A replacement keeps the display only if the new total
+  // exceeds it. Otherwise the replacement is a plain limit order with no display.
   optional int64 new_qty_scaled = 4 [(buf.validate.field).int64.gt = 0];
   // Replacement attached-risk policy for the order.
   RiskPolicy new_attached_risk = 5;
@@ -2547,8 +2553,8 @@ message BatchCancelOrdersResponse {
 service OrdersService {
   option (polyester.api.docs_group) = "trading";
 
-  // Place two GTC limits. Full execution and settlement of the working order
-  // submit the second order, subject to available funds and current trading rules.
+  // Place a GTC limit, then, once it fully executes and settles, a second GTC
+  // limit or an OCO, subject to available funds and current trading rules.
   rpc CreateOrderList(CreateOrderListRequest) returns (CreateOrderListResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
@@ -2894,6 +2900,27 @@ message OrderListLimit {
   FeeAsset fee_asset = 5 [(buf.validate.field).enum.defined_only = true];
 }
 
+// OrderListOco is a take-profit and a stop-loss over one quantity, placed
+// together once the working order fully executes and settles. They then
+// behave as an OCO created with CreateOco: the first leg to reach its trigger
+// price places its order for the remaining quantity; if that order fills only
+// partly, the other leg keeps protecting the rest. When the whole quantity
+// has traded, the leg whose order traded last ends COMPLETED and the other
+// ends CANCELED. Cancelling either leg, the OCO with CancelOco, or the list
+// cancels both. Both pay their fee in the quote asset.
+message OrderListOco {
+  // The side both exits trade: SELL sells base, BUY buys it back.
+  Side side = 1 [(buf.validate.field).required = true, (buf.validate.field).enum.defined_only = true];
+  // Base quantity at the symbol's base quantity scale. At most the working
+  // order's quantity.
+  int64 base_qty_scaled = 2 [(buf.validate.field).int64.gt = 0];
+  // Required. For a SELL its trigger price is above the stop-loss's, for a
+  // BUY below it.
+  TakeProfitPolicy take_profit = 3 [(buf.validate.field).required = true];
+  // Required.
+  StopLossPolicy stop_loss = 4 [(buf.validate.field).required = true];
+}
+
 // OrderListPhase is independent of each order's execution status.
 enum OrderListPhase {
   // No phase selected.
@@ -2902,7 +2929,8 @@ enum OrderListPhase {
   WAITING_WORKING = 1;
   // Waiting for all working fills to settle.
   WAITING_SETTLEMENT = 2;
-  // The pending order was submitted. Check its order status separately.
+  // The pending order or OCO was submitted. Check its order or trigger
+  // status separately.
   PENDING_SUBMITTED = 3;
   // A member or its activation was refused. Completed trades stand.
   LIST_FAILED = 4;
@@ -2912,7 +2940,8 @@ enum OrderListPhase {
   LIST_ENDED = 6;
 }
 
-// CreateOrderListRequest places two limits on the same pair.
+// CreateOrderListRequest places a working limit and a pending limit or OCO
+// on the same pair.
 message CreateOrderListRequest {
   // Defaults to the caller's trading account.
   optional fixed64 subaccount_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
@@ -2921,10 +2950,18 @@ message CreateOrderListRequest {
   // Unique for this account until 90 seconds after all obligations close.
   // Reuse with identical terms to recover the original receipt during that window.
   string client_list_id = 3 [(buf.validate.field).string.pattern = "^[A-Za-z0-9._:/-]{1,36}$"];
-  // Funded immediately.
+  // Funded immediately. Pays its fee in the quote asset when the pending
+  // member is an OCO.
   OrderListLimit working = 4 [(buf.validate.field).required = true];
-  // Funded only at activation. A partial fill alone never activates it.
-  OrderListLimit pending_order = 5 [(buf.validate.field).required = true];
+  // What full execution and settlement of the working order place, funded
+  // only then. A partial fill alone never places it.
+  oneof pending {
+    option (buf.validate.oneof).required = true;
+    // A second GTC limit.
+    OrderListLimit pending_order = 5;
+    // A take-profit and stop-loss OCO.
+    OrderListOco pending_oco = 7;
+  }
   // Shared by both members. Defaults to EXPIRE_MAKER. DECREMENT is unavailable.
   SelfTradePreventionMode stp_mode = 6 [(buf.validate.field).enum = {defined_only: true, not_in: [4]}];
 }

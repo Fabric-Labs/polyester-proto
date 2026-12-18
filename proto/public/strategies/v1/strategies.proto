@@ -208,9 +208,11 @@ enum ErrorCode {
   // resumed. Read the bot again, check why
   // it is paused now, and resume it with its current pause_id.
   BOT_PAUSE_ID_MISMATCH = 50;
-  // The backtest window, once clipped to the market data the bot's markets
-  // and timeframes have, is longer than 3,660 days (ten years). field_path
-  // names start_time: give a later one.
+  // A requested window is longer than its method allows. field_path names
+  // start_time: give a later one. A backtest's window, once clipped to the
+  // market data the bot's markets and timeframes have, may be at most 3,660
+  // days (ten years); ListBotActivityHours' at most 744 whole hours, its
+  // start floored and its end rounded up to the hour.
   WINDOW_TOO_LONG = 51;
 }
 
@@ -472,9 +474,11 @@ message GetStrategyReferenceResponse {
   // name, content or position does.
   string skill_pack_version = 8;
   // The markets open to bots on this deployment, as exchange symbols such as
-  // BTC-USDT, sorted, each once. It is the set ProposeDeploy checks: a bot
-  // that trades any other market is refused with MARKET_NOT_ALLOWED, which
-  // lists the markets it refused. Empty when no market is open to bots.
+  // BTC-USDT, sorted, each once. It is the set ProposeDeploy and
+  // AddBotFunds check: a bot that trades any other market is refused with
+  // MARKET_NOT_ALLOWED, which lists the markets it refused, and a running
+  // bot on a market that left the set takes no added funds. Empty when no
+  // market is open to bots.
   repeated string bot_markets = 9;
 }
 
@@ -590,7 +594,9 @@ message ValidationIssue {
 }
 
 // MoneyCard is what a bot may do with money, in the quote asset of its
-// markets.
+// markets. Markets and events use the defaults for a version or template,
+// the effective settings for an explanation, and the approved settings for
+// a proposal or deployed bot.
 message MoneyCard {
   // Most the bot may spend in total. Unset until a total spending limit is
   // enforced; the funding a deploy moves bounds what the bot can spend.
@@ -628,8 +634,8 @@ message SettingField {
   string name = 1;
   // What the setting controls.
   string description = 2;
-  // Kind of value, as the manifest declares it, for example quote for an
-  // amount of the quote asset.
+  // Kind of value: quote (an amount of the quote asset), number, market
+  // (a market symbol) or timeframe (a candle interval).
   string kind = 3;
   // Asset of an amount setting. Empty for other kinds.
   string asset = 4;
@@ -643,6 +649,11 @@ message SettingField {
   // quote settings, which then have a minimum above 0, and a per-order one
   // a maximum. SPEND_UNSPECIFIED for a setting the bot doesn't spend.
   Spend spend = 8;
+  // Choices for a market or timeframe, in declared order (finest first for
+  // timeframes). When a market setting lists no choices, the markets open to
+  // bots with the same quote asset, excluding fixed markets, sorted by symbol.
+  // Empty for number and quote.
+  repeated string options = 9;
 }
 
 // VersionValidation is a version's check result: whether the bot is valid,
@@ -1240,18 +1251,21 @@ message ExplainStrategyResponse {
   // ProposeDeploy refuses less as FUNDING_BELOW_SPEND. Unset when no
   // setting is a spend, or when a setting has neither a value nor a default.
   Money required_funding = 10;
+  // Price history available for the effective settings and when the bot
+  // can act. Omitted when the history could not be determined.
+  PriceHistory price_history = 11;
 }
 
 // SettingValue is one setting and its value, as a response states it.
 message SettingValue {
   // Setting name, from the settings form.
   string name = 1;
-  // Its value, as a string: an amount or number as an exact decimal.
+  // An exact decimal for quote or number, a market symbol such as ETH-USDT
+  // for market, or a candle interval such as 4h for timeframe.
   string value = 2;
   // What the setting controls, from the settings form. Set by GetBot.
   string description = 3;
-  // Kind of value, from the settings form, for example quote for an amount
-  // of the quote asset. Set by GetBot.
+  // Kind from the settings form: quote, number, market or timeframe. Set by GetBot.
   string kind = 4;
   // Asset of an amount setting, from the settings form. Empty for other
   // kinds. Set by GetBot.
@@ -1265,12 +1279,12 @@ message SettingInput {
     min_len: 1
     max_len: 64
   }];
-  // Its value, as a string: an amount or number as an exact, unsigned
-  // decimal, for example "50" or "0.25", at most 256 characters. No sign,
-  // exponent or thousands separator.
+  // An unsigned plain decimal such as "0.25" (up to 29 bytes), a market
+  // symbol such as "ETH-USDT" (up to 32 bytes) or a candle interval such
+  // as "4h" (up to 3 bytes). Use the setting's kind and options.
   string value = 2 [(buf.validate.field).string = {
     max_len: 256
-    pattern: "^[0-9]+(\\.[0-9]+)?$"
+    pattern: "^([0-9]+(\\.[0-9]+)?|[A-Z0-9]+-[A-Z0-9]+|[0-9]{1,2}[mhdwM])$"
   }];
 }
 
@@ -1914,6 +1928,15 @@ message BotActivityHour {
   // Events it skipped because they were already too old when it could run,
   // for example while it was behind: never decisions.
   uint32 expired = 4;
+  // Its decisions that did something: a call that ended without error and
+  // placed, cancelled or refused orders or triggers, or paused the bot.
+  uint32 acted = 5;
+  // Its decisions that failed: the bot's code raised, broke a rule, or ran
+  // out of its time or memory, or the call could not finish.
+  uint32 failed = 6;
+  // Its decisions that did nothing. acted, failed and idle add up to
+  // decisions.
+  uint32 idle = 7;
 }
 
 // BotFunding is where a bot's initial funding came from, as its deploy
@@ -1998,6 +2021,14 @@ message BotDecision {
   // again keys each call on it. The BotError of a failed call has the same
   // number.
   uint64 call_seq = 6;
+  // What failed, as the BotError of the same call_seq says it: set when the
+  // call failed, empty otherwise.
+  string error = 7;
+  // The message the bot's code paused itself with, when this call paused
+  // it; empty otherwise. Only ListBotDecisions and GetBotOrderDecision set
+  // it: GetBot's and BotUpdate's last decisions leave it empty, so merging
+  // them with the history by call_seq, keep the history's.
+  string pause_message = 8;
 }
 
 // BotError is one failed handler call of a bot.
@@ -2250,26 +2281,26 @@ message BotFundingChange {
   Status status = 3;
   // What the change adds, one entry per asset, as requested.
   repeated Money funding = 4;
-  // Why a FUNDING_CHANGE_REFUSED change left no funds; unset otherwise.
+  // Why the change left no funds.
+  // Set only when `status` is `FUNDING_CHANGE_REFUSED`.
   Refusal refusal = 5;
   // When the change was requested.
   google.protobuf.Timestamp requested_at = 6;
-  // When Strategies recorded the change's outcome, completed or refused;
-  // unset while processing. A credit confirmed before a core reset can be
-  // recorded after it.
+  // When Strategies recorded the change's outcome, completed or refused.
+  // A credit confirmed before a reset can be recorded after it.
+  // Omitted when `status` is `FUNDING_CHANGE_PROCESSING`.
   google.protobuf.Timestamp completed_at = 7;
-  // Whether the bot received a balance update covering a
-  // FUNDING_CHANGE_COMPLETED change's credit; DELIVERY_UNSPECIFIED
-  // otherwise. A bot's next AddBotFunds waits until this is DELIVERED or
-  // NOT_DELIVERED.
+  // Whether the bot received a balance update covering the credit.
+  // Set only when `status` is `FUNDING_CHANGE_COMPLETED`.
+  // A bot's next AddBotFunds waits until this is DELIVERED or NOT_DELIVERED.
   Delivery delivery = 8;
-  // The bot's total budget when the change was recorded, which the raise
-  // was checked against. Set whenever the request asked for a raise,
-  // whatever the change's status and delivery: it records the request, not
-  // the budget the bot runs, and stays as it is after later changes.
-  // GetBot's settings show the budget the bot runs.
+  // The bot's total budget when the change was recorded. A request for a
+  // raise is checked against this amount. It stays set through processing
+  // and delivery, even after later budget changes. GetBot shows the current
+  // budget. Omitted when the request asked for no raise.
   Money total_budget_before = 9;
-  // The total budget the request asked for. Set with total_budget_before.
+  // The total budget the request asked for. Set with total_budget_before
+  // even while processing. Omitted when the request asked for no raise.
   // The bot takes it with the balance update covering the credit, unless it
   // can no longer take it, in which case it keeps the budget it had and the
   // change is still DELIVERED. A change that ends NOT_DELIVERED, or is
@@ -2281,14 +2312,17 @@ message BotFundingChange {
   // total_budget_before on decline. Absent for balance-only changes,
   // pending or refused changes, NOT_DELIVERED and historical changes
   // without a recorded decision. Absence on delivery means unknown.
+  // Set only when `delivery` is `DELIVERED`.
   Money total_budget_applied = 11;
   // Revision of the settings at that decision, when known. Absent without
   // total_budget_applied or when earlier changes left the count unknown.
   // Compare only within the same bot.
+  // Set only when `delivery` is `DELIVERED`.
   optional uint64 settings_revision = 12;
   // Reason the bot kept its previous budget on a delivered raise. Currently
   // SETTINGS_INVALID. Any nonzero reason indicates a decline. The credit
   // was delivered, so do not add funds again. Absent otherwise.
+  // Set only when `delivery` is `DELIVERED`.
   optional ErrorCode budget_decline_reason = 13;
 }
 
@@ -3192,6 +3226,149 @@ message ListBotLogsResponse {
   string follow_token = 3;
 }
 
+// ListBotDecisionsRequest pages a bot's decisions that did something.
+message ListBotDecisionsRequest {
+  // Public bot ID.
+  fixed64 bot_id = 1 [(polyester.api.id_kind) = ID_KIND_BOT, (buf.validate.field).fixed64.gt = 0];
+  // Earliest decision time, inclusive: when the event behind it reached the
+  // bot (BotDecision.decided_at). Unset reads back to the bot's first
+  // decision. When set, at most 2262-04-11T23:47:16.854775807Z.
+  google.protobuf.Timestamp start_time = 2 [(buf.validate.field).timestamp.lte = {
+    seconds: 9223372036
+    nanos: 854775807
+  }];
+  // Latest decision time, exclusive. Unset reads from the newest decision;
+  // one at or before 1970-01-01T00:00:00Z reads none. When both are set,
+  // start_time is before end_time. When set, at most
+  // 2262-04-11T23:47:16.854775807Z.
+  google.protobuf.Timestamp end_time = 3 [(buf.validate.field).timestamp.lte = {
+    seconds: 9223372036
+    nanos: 854775807
+  }];
+  // Only failed calls.
+  // Validation: none; either value is meaningful.
+  bool errors_only = 4 [(buf.validate.field).ignore = IGNORE_ALWAYS];
+  // Maximum number of decisions to return: default 50, max 100.
+  uint32 limit = 5 [(buf.validate.field).uint32.lte = 100];
+  // Opaque, keyset-backed and exclusive cursor from a previous response's
+  // next_page_token, by call_seq. It is bound to the caller, bot_id,
+  // start_time, end_time and errors_only; reuse it only with the same
+  // values.
+  string page_token = 6 [(buf.validate.field).string.max_len = 256];
+}
+
+// ListBotDecisionsResponse returns one page of a bot's decisions.
+message ListBotDecisionsResponse {
+  // Decisions, newest first: in decreasing call_seq. Each carries its
+  // orders, log lines, and error or pause message, as GetBot shows them.
+  // None at or below archived.through_call_seq is listed.
+  repeated BotDecision decisions = 1;
+  // Cursor for the next page. Empty when no more results exist.
+  string next_page_token = 2;
+  // The bot's archived decisions: its oldest, which are no longer listed.
+  // Unset when none was archived.
+  BotHistoryArchive archived = 3;
+}
+
+// BotHistoryArchive is a bot's decisions that were archived: kept, but no
+// longer listed. A bot's history keeps about its last 32 MiB of decisions,
+// and none older than 365 days. The bot's hourly counts and its orders and
+// trades are unaffected.
+message BotHistoryArchive {
+  // Every decision at or below this call_seq is archived.
+  uint64 through_call_seq = 1;
+  // When the event behind the newest decision archived reached the bot.
+  google.protobuf.Timestamp newest_time = 2;
+  // When those decisions were archived.
+  google.protobuf.Timestamp archived_at = 3;
+}
+
+// GetBotOrderDecisionRequest finds the decision behind one of a bot's
+// orders.
+message GetBotOrderDecisionRequest {
+  // Public bot ID.
+  fixed64 bot_id = 1 [(polyester.api.id_kind) = ID_KIND_BOT, (buf.validate.field).fixed64.gt = 0];
+  // The order's client order ID, as the bot's code placed it and the
+  // exchange's order shows it.
+  string client_order_id = 2 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 36
+  }];
+}
+
+// BotOrderDecisionState is whether the decision behind a bot's order can be
+// read.
+enum BotOrderDecisionState {
+  // Not set. Never returned.
+  DECISION_STATE_UNSPECIFIED = 0;
+  // The decision is read: created_by, and cancelled_by when the bot's code
+  // cancelled the order.
+  DECISION_FOUND = 1;
+  // The decision is not readable yet, as with an order placed moments ago:
+  // retry shortly.
+  DECISION_PENDING = 2;
+  // The bot's record of this decision was lost in a recovery: the order is
+  // the bot's, which took it over when it found it on the exchange. Read
+  // the order from the exchange.
+  DECISION_UNAVAILABLE = 3;
+  // The decision is among the bot's archived decisions (archive): kept, but
+  // no longer read.
+  DECISION_ARCHIVED = 4;
+}
+
+// GetBotOrderDecisionResponse is the decision behind a bot's order.
+message GetBotOrderDecisionResponse {
+  // Whether the decision is read.
+  BotOrderDecisionState state = 1;
+  // DECISION_FOUND: the call that placed the order.
+  BotDecision created_by = 2;
+  // DECISION_FOUND: the bot's calls that cancelled the order, oldest first,
+  // at most 20. Cancels made by a stop or by a recovery are not decisions
+  // and are not listed: the order's status shows them.
+  repeated BotDecision cancelled_by = 3;
+  // DECISION_ARCHIVED: the archived decisions that hold the decision behind
+  // the order.
+  BotHistoryArchive archive = 4;
+}
+
+// ListBotActivityHoursRequest reads a bot's activity per hour.
+message ListBotActivityHoursRequest {
+  // Public bot ID.
+  fixed64 bot_id = 1 [(polyester.api.id_kind) = ID_KIND_BOT, (buf.validate.field).fixed64.gt = 0];
+  // Start of the window, floored to the UTC hour. Required, and at most
+  // 2262-04-11T23:47:16.854775807Z.
+  google.protobuf.Timestamp start_time = 2 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).timestamp.lte = {
+      seconds: 9223372036
+      nanos: 854775807
+    }
+  ];
+  // End of the window, exclusive: the hours that start before it, so it is
+  // rounded up to the hour. Required and after start_time; from start_time
+  // floored to end_time rounded up, at most 744 hours (31 days), or
+  // WINDOW_TOO_LONG. At most 2262-04-11T23:47:16.854775807Z.
+  google.protobuf.Timestamp end_time = 3 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).timestamp.lte = {
+      seconds: 9223372036
+      nanos: 854775807
+    }
+  ];
+}
+
+// ListBotActivityHoursResponse is a bot's activity per hour over a window:
+// at most 744 hours, so never paged.
+message ListBotActivityHoursResponse {
+  // Each hour of the window the bot did something in, oldest first; an
+  // hour with no decision, fill or skipped event is left out. The current
+  // hour, still under way, is included.
+  repeated BotActivityHour hours = 1;
+  // The oldest hour kept: hours before it are no longer kept, and the
+  // window's hours before it are left out.
+  google.protobuf.Timestamp kept_since = 2;
+}
+
 // StrategyTag is a community strategy's type, from a fixed list. Markets are
 // never tags: a listing's markets come from its version.
 enum StrategyTag {
@@ -3548,6 +3725,16 @@ message GetStrategyTemplateFilmRequest {
     min_len: 1
     max_len: 64
   }];
+  // Template settings, at most 64, each name once. Omitted settings use
+  // their defaults. The film illustrates the default market.
+  repeated SettingInput settings = 2 [
+    (buf.validate.field).repeated.max_items = 64,
+    (buf.validate.field).cel = {
+      id: "settings.unique_names"
+      message: "each setting may be given once"
+      expression: "this.map(s, s.name).unique()"
+    }
+  ];
 }
 
 // GetStrategyTemplateFilmResponse is the film, or why there is none.
@@ -4615,9 +4802,10 @@ message FilmTapeLevel {
 message FilmTapeSetting {
   // The setting, from the settings form.
   string name = 1;
-  // number or quote, as the manifest declares it.
+  // number, quote, market or timeframe, as the manifest declares it.
   string kind = 2;
-  // Exact decimal.
+  // Exact decimal for number or quote, market symbol for market, or
+  // candle interval for timeframe.
   string value = 3;
 }
 
@@ -5377,6 +5565,92 @@ service StrategiesService {
     };
   }
 
+  // ListBotDecisions pages the decisions of one bot of the caller that did
+  // something, newest first: each call that placed, cancelled or refused
+  // orders or triggers, paused the bot, or failed. Calls that decided to do
+  // nothing are not listed: ListBotActivityHours counts them. A decision is
+  // listed a few seconds after GetBot first shows it; merge the two by
+  // call_seq. The bot's oldest decisions, past about 32 MiB of them or 365
+  // days, are archived and no longer listed: archived says from where. Only
+  // the caller's main account reads its bots.
+  //
+  // Errors:
+  // - INVALID_ARGUMENT: malformed request or page token, or start_time not
+  //   before end_time.
+  // - NOT_FOUND: BOT_NOT_FOUND, for another account's bot as for an unknown
+  //   one.
+  // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry. Also while the bot's history
+  //   is not served yet.
+  // - PERMISSION_DENIED: AUTH_API_KEY_ACCESS_DENIED when the API key's policy
+  //   does not grant READ_STRATEGIES or the key is scoped to a subaccount.
+  // - UNAUTHENTICATED: missing or invalid credentials.
+  rpc ListBotDecisions(ListBotDecisionsRequest) returns (ListBotDecisionsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.authentication_methods) = API_KEY;
+    option (gnostic.openapi.v3.operation) = {
+      summary: "List Bot Decisions"
+      description: "Page a bot's decisions that placed, cancelled or refused orders, paused the bot or failed, newest first, back to its first. Calls that did nothing are counted by List Bot Activity Hours. An API key needs READ_STRATEGIES and must be scoped to the main account."
+      tags: "Strategies Service"
+    };
+  }
+
+  // GetBotOrderDecision finds the decision behind one of a bot's orders, by
+  // the order's client order ID: the call that placed it and the bot's own
+  // calls that cancelled it. Read the order itself, its status and fills,
+  // from the exchange by the same client order ID. Only the caller's main
+  // account reads its bots.
+  //
+  // Errors:
+  // - INVALID_ARGUMENT: malformed request, or a client order ID that isn't
+  //   one this bot's code places (field_path client_order_id): another
+  //   bot's, a trigger's child order's, or one placed by hand.
+  // - NOT_FOUND: BOT_NOT_FOUND, for another account's bot as for an unknown
+  //   one.
+  // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry. Also while the bot's history
+  //   is not served yet.
+  // - PERMISSION_DENIED: AUTH_API_KEY_ACCESS_DENIED when the API key's policy
+  //   does not grant READ_STRATEGIES or the key is scoped to a subaccount.
+  // - UNAUTHENTICATED: missing or invalid credentials.
+  rpc GetBotOrderDecision(GetBotOrderDecisionRequest) returns (GetBotOrderDecisionResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.authentication_methods) = API_KEY;
+    option (gnostic.openapi.v3.operation) = {
+      summary: "Get Bot Order Decision"
+      description: "Find the decision behind one of a bot's orders by its client order ID: the call that placed it, with its reason and log lines, and the bot's calls that cancelled it. An API key needs READ_STRATEGIES and must be scoped to the main account."
+      tags: "Strategies Service"
+    };
+  }
+
+  // ListBotActivityHours reads what one bot of the caller did in each UTC
+  // hour that starts in a window of at most 744 whole hours (31 days): its
+  // decisions, by whether they
+  // acted, failed or did nothing, its fills, and the events it skipped.
+  // Hours are kept for 400 days. Counts lag the bot by up to about a
+  // minute. Only the caller's main account reads its bots.
+  //
+  // Errors:
+  // - INVALID_ARGUMENT: malformed request, start_time not before end_time,
+  //   or WINDOW_TOO_LONG for a window of more than 744 whole hours.
+  // - NOT_FOUND: BOT_NOT_FOUND, for another account's bot as for an unknown
+  //   one.
+  // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry. Also while the bot's history
+  //   is not served yet.
+  // - PERMISSION_DENIED: AUTH_API_KEY_ACCESS_DENIED when the API key's policy
+  //   does not grant READ_STRATEGIES or the key is scoped to a subaccount.
+  // - UNAUTHENTICATED: missing or invalid credentials.
+  rpc ListBotActivityHours(ListBotActivityHoursRequest) returns (ListBotActivityHoursResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.authentication_methods) = API_KEY;
+    option (gnostic.openapi.v3.operation) = {
+      summary: "List Bot Activity Hours"
+      description: "Read a bot's decisions, fills and skipped events per UTC hour over a window of at most 744 whole hours, oldest first. Hours are kept for 400 days. An API key needs READ_STRATEGIES and must be scoped to the main account."
+      tags: "Strategies Service"
+    };
+  }
+
   // ReturnBotFunds returns every spendable balance of a stopped bot's
   // subaccount to the caller's main account, its owner's: the only
   // destination, so it needs no MFA. Only the bot's owner calls it, on its own
@@ -5485,7 +5759,9 @@ service StrategiesService {
   //   AUTH_SESSION_KIND_NOT_ALLOWED for an API key or a session a connected
   //   app holds on the user's behalf.
   // - NOT_FOUND: BOT_NOT_FOUND when the caller has no such bot.
-  // - FAILED_PRECONDITION: BOT_NOT_RUNNING when the bot never started, or is
+  // - FAILED_PRECONDITION: MARKET_NOT_ALLOWED, with markets, when a market
+  //   the bot trades is no longer open to bots, so funds added to it could
+  //   not be returned; BOT_NOT_RUNNING when the bot never started, or is
   //   stopping or stopped; BOT_FUNDING_CLOSED when it can't take added funds;
   //   FUNDING_CHANGE_IN_PROGRESS while another change of the bot is open, or
   //   completed with its delivery pending;

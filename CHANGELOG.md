@@ -3,6 +3,26 @@
 Public contract publications to `develop`, newest first. Each entry lists
 the change notes it published; read them under `changes/`.
 
+## 2026-12-18 — develop-20261218T131919Z
+
+OTOCO order lists, bot decision history, per-fill fees on trade events and swap price-band reasons.
+
+- [2026-12-16T0436Z-swap-quickswap-v1](changes/2026-12-16T0436Z-swap-quickswap-v1.md): removed `swap.quickswap.v1.QuickSwapService`, `swap.quickswap.v1.QuickSwapBrokerService`. **Breaking.**
+- [2026-12-17T0847Z-strategies-v1](changes/2026-12-17T0847Z-strategies-v1.md): changed `strategies.v1.StrategiesService`. **Breaking.**
+- [2026-12-17T1019Z-orders-v1](changes/2026-12-17T1019Z-orders-v1.md): changed `orders.v1.OrdersService`, `orders.v1.OrdersReadService`, `triggers.v1.TriggersService`. **Breaking.**
+- [2026-12-17T1053Z-strategies-v1](changes/2026-12-17T1053Z-strategies-v1.md): added `strategies.v1.StrategiesService`.
+- [2026-12-17T1300Z-strategies-v1](changes/2026-12-17T1300Z-strategies-v1.md): added `strategies.v1.StrategiesService`.
+- [2026-12-17T1308Z-triggers-v1](changes/2026-12-17T1308Z-triggers-v1.md): changed `triggers.v1.TriggersService`.
+- [2026-12-17T1317Z-swap-v1](changes/2026-12-17T1317Z-swap-v1.md): added `swap.v1.SwapService`, `swap.quickswap.v1.QuickSwapBrokerService`, `chain.withdraw.v1.AutoWithdrawService`.
+- [2026-12-17T2052Z-ai-v1](changes/2026-12-17T2052Z-ai-v1.md): changed `ai.v1.AssistantService`.
+- [2026-12-17T2058Z-orders-v1](changes/2026-12-17T2058Z-orders-v1.md): changed `orders.v1.OrdersService`, `orders.v1.OrdersReadService`, `triggers.v1.TriggersService`.
+- [2026-12-17T2059Z-swap-v1](changes/2026-12-17T2059Z-swap-v1.md): changed `swap.v1.SwapService`, `swap.quickswap.v1.QuickSwapService`, `swap.quickswap.v1.QuickSwapBrokerService`, `chain.withdraw.v1.AutoWithdrawService`, `ai.v1.AssistantService`. **Breaking.**
+- [2026-12-17T2222Z-orders-v1](changes/2026-12-17T2222Z-orders-v1.md): changed `orders.v1.OrdersReadService`. **Breaking.**
+- [2026-12-17T2240Z-chain-withdraw-v1](changes/2026-12-17T2240Z-chain-withdraw-v1.md): changed `chain.withdraw.v1.AutoWithdrawService`, `swap.quickswap.v1.QuickSwapBrokerService`.
+- [2026-12-17T2247Z-orders-v1](changes/2026-12-17T2247Z-orders-v1.md): changed `orders.v1.OrdersService`. **Breaking.**
+- [2026-12-18T0126Z-lending-v1](changes/2026-12-18T0126Z-lending-v1.md): changed `lending.v1.LendingReadService`. **Breaking.**
+- [2026-12-18T0644Z-strategies-v1](changes/2026-12-18T0644Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+
 ## 2026-12-17 — develop-20261217T122444Z
 
 add linked orders, custom ladders, lending account snapshots and session controls.
