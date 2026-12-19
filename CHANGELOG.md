@@ -3,6 +3,31 @@
 Public contract publications to `develop`, newest first. Each entry lists
 the change notes it published; read them under `changes/`.
 
+## 2026-12-19 — develop-20261219T174735Z
+
+typed strategy records, full-window backtest results, TWAP jitter, market overview row versions, zipped-asset supply groups and borrow permissions.
+
+- [2026-12-18T0531Z-strategies-v1](changes/2026-12-18T0531Z-strategies-v1.md): changed `strategies.v1.StrategiesService`. **Breaking.**
+- [2026-12-18T1107Z-strategies-v1](changes/2026-12-18T1107Z-strategies-v1.md): changed `strategies.v1.StrategiesService`. **Breaking.**
+- [2026-12-18T1114Z-orders-v1](changes/2026-12-18T1114Z-orders-v1.md): changed `orders.v1.OrdersService`, `orders.v1.OrdersReadService`, `triggers.v1.TriggersService`.
+- [2026-12-18T1332Z-strategies-v1](changes/2026-12-18T1332Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-12-18T1819Z-triggers-v1](changes/2026-12-18T1819Z-triggers-v1.md): added `triggers.v1.TriggersService`.
+- [2026-12-18T2309Z-notifications-v1](changes/2026-12-18T2309Z-notifications-v1.md): changed `notifications.v1.NotificationService`.
+- [2026-12-18T2312Z-triggers-v1](changes/2026-12-18T2312Z-triggers-v1.md): changed `triggers.v1.TriggersService`, `orders.v1.OrdersService`, `orders.v1.OrdersReadService`.
+- [2026-12-18T2321Z-marketoverview-v1](changes/2026-12-18T2321Z-marketoverview-v1.md): added `marketoverview.v1.MarketOverviewService`.
+- [2026-12-19T0157Z-orders-v1](changes/2026-12-19T0157Z-orders-v1.md): added `orders.v1.OrdersService`, `strategies.v1.StrategiesService`.
+- [2026-12-19T0247Z-auth-v1](changes/2026-12-19T0247Z-auth-v1.md): added `auth.v1.PolicyService`, `auth.v1.SubaccountRoleService`.
+- [2026-12-19T0317Z-auth-v1](changes/2026-12-19T0317Z-auth-v1.md): changed `auth.v1.PolicyService`. **Breaking.**
+- [2026-12-19T0327Z-chain-zipper-v1](changes/2026-12-19T0327Z-chain-zipper-v1.md): added `chain.zipper.v1.ZipperService`, `chain.analytics.v1.ChainAnalyticsService`.
+- [2026-12-19T0336Z-orders-v1](changes/2026-12-19T0336Z-orders-v1.md): changed `orders.v1.OrdersService`.
+- [2026-12-19T0352Z-auth-v1](changes/2026-12-19T0352Z-auth-v1.md): changed `auth.v1.SubaccountService`.
+- [2026-12-19T0512Z-orders-v1](changes/2026-12-19T0512Z-orders-v1.md): changed `orders.v1.OrdersService`.
+- [2026-12-19T0534Z-swap-quickswap-v1](changes/2026-12-19T0534Z-swap-quickswap-v1.md): changed `swap.quickswap.v1.QuickSwapService`, `swap.quickswap.v1.QuickSwapBrokerService`.
+- [2026-12-19T0747Z-orders-v1](changes/2026-12-19T0747Z-orders-v1.md): changed `orders.v1.OrdersService`.
+- [2026-12-19T0931Z-auth-v1](changes/2026-12-19T0931Z-auth-v1.md): changed `auth.v1.PolicyService`, `auth.v1.ApiKeyService`.
+- [2026-12-19T1058Z-transfer-v1](changes/2026-12-19T1058Z-transfer-v1.md): changed `transfer.v1.InternalTransferService`, `transfer.v1.DustConversionService`.
+- [2026-12-19T1251Z-transfer-v1](changes/2026-12-19T1251Z-transfer-v1.md): changed `transfer.v1.InternalTransferService`, `transfer.v1.DustConversionService`.
+
 ## 2026-12-18 — develop-20261218T131919Z
 
 OTOCO order lists, bot decision history, per-fill fees on trade events and swap price-band reasons.

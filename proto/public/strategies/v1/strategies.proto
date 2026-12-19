@@ -6,8 +6,10 @@ import "buf/validate/validate.proto";
 import "gnostic/openapi/v3/annotations.proto";
 import "google/protobuf/struct.proto";
 import "google/protobuf/timestamp.proto";
+import "marketdata/v1/marketdata.proto";
 import "orders/v1/orders.proto";
 import "polyester/api/options.proto";
+import "triggers/v1/triggers.proto";
 
 option go_package = "github.com/Fabric-Labs/polyester-sdk-go/gen/strategies/v1;strategiesv1";
 // Document-level OpenAPI metadata for the Strategies API.
@@ -45,8 +47,11 @@ enum ErrorCode {
   // A funding or initial balance names an asset twice, or an asset the bot's
   // markets do not trade. field_path names it.
   FUNDING_INVALID = 8;
-  // The version did not validate: its check returned valid false. Fix the
-  // errors and save the draft again.
+  // The version can't be used for this request. Its check returned valid
+  // false: fix the errors and save the draft again. Or, for RunScenarios, a
+  // market of the version isn't listed on the exchange, which validation
+  // only warns of (MARKET_NOT_LISTED): its examples can't run until the
+  // market is listed. The message says which.
   VERSION_INVALID = 9;
   // A behaviour example of the version fails, or the examples were never
   // run. RunScenarios shows each result.
@@ -54,7 +59,8 @@ enum ErrorCode {
   // The version has no finished backtest. A bot that cannot be backtested
   // (NOT_BACKTESTABLE, for any of the NotBacktestableReason causes) is exempt:
   // its proposal records why, and the deploy page tells the user before they
-  // approve. Not returned until backtests are available.
+  // approve. Not returned yet: a finished backtest is not required to
+  // deploy.
   BACKTEST_MISSING = 11;
   // A market of the bot is not open to bots. markets lists them.
   MARKET_NOT_ALLOWED = 12;
@@ -517,6 +523,21 @@ message StrategyTemplate {
   // The price history the template's bot needs at its default settings,
   // against the history a live bot would see when the list is read.
   PriceHistory price_history = 9;
+  // What the template's bot does, as rules in plain words for a reader new
+  // to bots, in the order to show them. They describe the template's code,
+  // so they hold for a version whose `version_id` is this template's, and
+  // for no other.
+  repeated TemplateRule rules = 10;
+}
+
+// TemplateRule is one of a template's rules in plain words.
+message TemplateRule {
+  // The rule, one short sentence, for example "Buys {amount_per_buy} USDT of
+  // BTC every Monday at 09:00 UTC.". Each `{name}` stands for the value of
+  // the setting of that name in the template's manifest: show the bot's
+  // value for it, or the setting's default. The words around it give its
+  // unit.
+  string text = 1;
 }
 
 // PriceHistory is how many closed candles a bot's indicators need before
@@ -542,8 +563,8 @@ message PriceHistory {
 message SeriesHistory {
   // The market, for example BTC-USDT.
   string market = 1;
-  // The candle timeframe, as manifests write it, for example 1d.
-  string timeframe = 2;
+  // The candle timeframe.
+  marketdata.v1.Timeframe timeframe = 6;
   // Closed candles needed before every indicator on the series has a value:
   // the most any of them needs (Indicator.warmup_bars, with the bot's
   // settings).
@@ -611,9 +632,115 @@ message MoneyCard {
   Money daily_loss_threshold = 4;
   // Markets the bot trades, for example BTC-USDT.
   repeated string markets = 5;
-  // Events the bot handles, as the manifest declares them, for example
-  // "schedule mon 09:00 UTC" or "candles BTC-USDT 1h".
-  repeated string events = 6;
+  // Events that call the bot, as the manifest declares them: its schedule,
+  // then its candles, price crossings, trades and quotes, each in the
+  // manifest's order.
+  repeated StrategyEvent events = 7;
+}
+
+// StrategyEvent is one event that calls a bot, as its manifest declares it,
+// or a handler its code defines that no manifest event wakes.
+message StrategyEvent {
+  // Exactly one is set.
+  oneof event {
+    // A timer: a fixed interval or a weekly time.
+    StrategySchedule schedule = 1;
+    // Each close of a market's candles.
+    StrategyCandles candles = 2;
+    // A market's price crossing a level.
+    StrategyPriceCross price_cross = 3;
+    // Each trade of a market.
+    StrategyMarketFeed trades = 4;
+    // Each quote update of a market.
+    StrategyMarketFeed quotes = 5;
+    // A handler the code defines that no manifest event wakes, by name, for
+    // example on_fill or on_order. Set only in `FilmData.checks`.
+    string handler = 6;
+  }
+}
+
+// StrategySchedule is when a bot's timer fires.
+message StrategySchedule {
+  // Exactly one is set.
+  oneof when {
+    // Every this many seconds, counted from midnight UTC: at least 5, and a
+    // divisor of 86,400.
+    uint32 interval_sec = 1;
+    // Once a week.
+    StrategyWeeklyTime weekly = 2;
+  }
+}
+
+// StrategyWeeklyTime is a time of the week, in UTC.
+message StrategyWeeklyTime {
+  // The day, in UTC.
+  Weekday weekday = 1;
+  // Minutes after midnight UTC: 0 to 1439.
+  uint32 minute_of_day = 2;
+}
+
+// Weekday is a day of the week.
+enum Weekday {
+  // Not set. Never returned.
+  WEEKDAY_UNSPECIFIED = 0;
+  // Monday.
+  MONDAY = 1;
+  // Tuesday.
+  TUESDAY = 2;
+  // Wednesday.
+  WEDNESDAY = 3;
+  // Thursday.
+  THURSDAY = 4;
+  // Friday.
+  FRIDAY = 5;
+  // Saturday.
+  SATURDAY = 6;
+  // Sunday.
+  SUNDAY = 7;
+}
+
+// StrategyCandles is a market's candle series.
+message StrategyCandles {
+  // The market, for example BTC-USDT. When the manifest names it by a
+  // market setting: that setting's default for a strategy version, and the
+  // market the bot's settings chose for a deployed bot or its film.
+  string market = 1;
+  // The candles' timeframe. When the manifest names it by a timeframe
+  // setting: chosen as `market` is.
+  marketdata.v1.Timeframe timeframe = 2;
+}
+
+// StrategyPriceCross is a price level a bot watches.
+message StrategyPriceCross {
+  // The market, for example BTC-USDT. When the manifest names it by a
+  // market setting: that setting's default for a strategy version, and the
+  // market the bot's settings chose for a deployed bot or its film.
+  string market = 1;
+  // Which way the price crosses the level.
+  CrossDirection direction = 2;
+  // The level, exact decimal in the quote asset, as the manifest writes it.
+  string level = 3;
+  // The watch's key, as the manifest names it: 1 to 64 printable ASCII
+  // characters, unique among the bot's watches.
+  string key = 4;
+}
+
+// CrossDirection is which way a price crosses a level.
+enum CrossDirection {
+  // Not set. Never returned.
+  CROSS_DIRECTION_UNSPECIFIED = 0;
+  // The price rises to the level or above it.
+  ABOVE = 1;
+  // The price falls to the level or below it.
+  BELOW = 2;
+}
+
+// StrategyMarketFeed is one market's trades or quotes.
+message StrategyMarketFeed {
+  // The market, for example BTC-USDT. When the manifest names it by a
+  // market setting: that setting's default for a strategy version, and the
+  // market the bot's settings chose for a deployed bot or its film.
+  string market = 1;
 }
 
 // SettingField is one setting a user may change without editing code.
@@ -696,19 +823,16 @@ message ScenarioResult {
   // ones, in order, and the bot watches every expected level. An order
   // admission refuses never matches an expected order.
   bool passed = 2;
-  // The orders the example expects, as the manifest writes them.
-  repeated google.protobuf.Struct expected = 3;
+  // The actions the example expects, in order, as the manifest writes them:
+  // a value the manifest leaves out is omitted, and one it writes is set
+  // even when it is the default. Only an expected action can be a watch.
+  repeated ScenarioAction expected = 7;
   // What the bot's admission records of the code's orders, triggers and
-  // cancels, in the expected entries' shape, as a deployed bot's would be: an
-  // order sized and priced as it goes out (rounded to the market's
-  // increments), a trigger or OCO as its create asked. A refused one is
-  // {"refused": <what was refused>, "code": its refusal code}, such as
-  // MAX_OPEN_ORDERS, where what was refused is {"buy" or "sell": market} for
-  // an order, {"modify": market} for a change to an order or a trigger, and
-  // the trigger's or OCO's own entry ({"trigger": market, ...} or {"oco":
-  // market, ...}) for a trigger or an OCO. A cancel of an order that can't be
-  // open does nothing and shows nothing.
-  repeated google.protobuf.Struct actual = 4;
+  // cancels, in order, as a deployed bot's would be: an order sized and
+  // priced as it goes out (rounded to the market's increments), a trigger or
+  // OCO as its create asked. Only an actual action can be a refusal. A
+  // cancel of an order that can't be open does nothing and shows nothing.
+  repeated ScenarioAction actual = 8;
   // The code's log lines, oldest first: at most 50.
   repeated string logs = 5;
   // Why the example failed: the handler's error, the host's reason for
@@ -716,6 +840,176 @@ message ScenarioResult {
   // allowed or the runtime failed on this run, which running the examples
   // again retries. Empty otherwise.
   string error = 6;
+}
+
+// ScenarioAction is one action of a behaviour example: expected by its
+// manifest, or recorded by the bot's admission.
+message ScenarioAction {
+  // Exactly one is set.
+  oneof action {
+    // An order.
+    ScenarioOrder order = 1;
+    // A trigger: a stop loss, take profit, trailing stop, TWAP, ladder or
+    // participation order.
+    ScenarioTrigger trigger = 2;
+    // A one-cancels-the-other pair of exits.
+    ScenarioOco oco = 3;
+    // A cancel.
+    ScenarioCancel cancel = 4;
+    // A price level the bot watches. Set only in `ScenarioResult.expected`.
+    ScenarioWatch watch = 5;
+    // An action the bot's admission refused. Set only in
+    // `ScenarioResult.actual`.
+    ScenarioRefusal refused = 6;
+  }
+}
+
+// ScenarioOrder is an order of a behaviour example.
+message ScenarioOrder {
+  // The market, for example BTC-USDT.
+  string market = 1;
+  // Buy or sell.
+  OrderSide side = 2;
+  // Its size. Exactly one is set, except in a refused order, which names
+  // only its market and side.
+  oneof size {
+    // The base quantity, exact decimal.
+    string qty = 3;
+    // The quote amount to spend or receive, exact decimal.
+    string quote = 4;
+  }
+  // The limit price, exact decimal in the quote asset. Omitted for a market
+  // order.
+  optional string limit = 5;
+  // How long a limit order rests. Omitted when not written, or for a market
+  // order. GTD appears only in actual actions.
+  optional orders.v1.TimeInForce time_in_force = 6;
+  // Whether the order must rest without taking. Omitted when not written.
+  optional bool post_only = 7;
+  // The most a market order may fill away from its reference price, in
+  // basis points. Omitted when not written.
+  optional uint32 max_slippage_bps = 8;
+}
+
+// ScenarioTrigger is a trigger of a behaviour example: what its create asks
+// for. A value it leaves out is omitted.
+message ScenarioTrigger {
+  // The market, for example BTC-USDT.
+  string market = 1;
+  // What kind of trigger it is.
+  triggers.v1.TriggerType type = 2;
+  // Buy or sell when it fires.
+  OrderSide side = 3;
+  // The base quantity, exact decimal.
+  string qty = 4;
+  // The price that fires it, exact decimal in the quote asset.
+  optional string trigger_price = 5;
+  // The price the trigger price is compared with.
+  optional orders.v1.TriggerPriceSource price_source = 6;
+  // The limit price of the order it places, exact decimal.
+  optional string limit = 7;
+  // How long the order it places rests.
+  optional orders.v1.TimeInForce time_in_force = 8;
+  // Whether the order it places must rest without taking.
+  optional bool post_only = 9;
+  // A trailing stop's activation price, exact decimal.
+  optional string activation_price = 10;
+  // A ladder's lowest price, exact decimal.
+  optional string price_min = 11;
+  // A ladder's highest price, exact decimal.
+  optional string price_max = 12;
+  // The most a market child may fill away from its reference price, in
+  // basis points.
+  optional uint32 max_slippage_bps = 13;
+  // The same bound in price increments.
+  optional uint64 max_slippage_ticks = 14;
+  // A trailing stop's distance, in basis points.
+  optional uint32 distance_bps = 15;
+  // A trailing stop's distance, in price increments.
+  optional uint64 distance_ticks = 16;
+  // A TWAP's length, in milliseconds.
+  optional int64 duration_ms = 17;
+  // The time between a TWAP's slices, in milliseconds.
+  optional int64 slice_interval_ms = 18;
+  // A ladder's number of levels.
+  optional uint32 levels = 19;
+}
+
+// ScenarioOco is a one-cancels-the-other pair of exits of a behaviour
+// example.
+message ScenarioOco {
+  // The market, for example BTC-USDT.
+  string market = 1;
+  // Buy or sell when a leg fires.
+  OrderSide side = 2;
+  // The base quantity, exact decimal.
+  string qty = 3;
+  // The take-profit leg's trigger price, exact decimal.
+  string take_profit = 4;
+  // The stop-loss leg's trigger price, exact decimal.
+  string stop_loss = 5;
+  // The take-profit leg's limit price, exact decimal. Omitted for a market
+  // leg.
+  optional string take_profit_limit = 6;
+  // The stop-loss leg's limit price, exact decimal. Omitted for a market
+  // leg.
+  optional string stop_loss_limit = 7;
+  // The price the take-profit trigger is compared with. Omitted when not
+  // written.
+  optional orders.v1.TriggerPriceSource take_profit_price_source = 8;
+  // The price the stop-loss trigger is compared with. Omitted when not
+  // written.
+  optional orders.v1.TriggerPriceSource stop_loss_price_source = 9;
+}
+
+// ScenarioCancel is a cancel of a behaviour example.
+message ScenarioCancel {
+  // What it cancels. Exactly one is set.
+  oneof target {
+    // The example's n-th order, from 1.
+    uint32 ordinal = 1;
+    // The bot's own client order ID of the order it cancels.
+    string client_order_id = 2;
+    // True when the cancel names a trigger or OCO the example can't refer
+    // to.
+    bool unresolved = 3;
+  }
+}
+
+// ScenarioWatch is a price level a behaviour example expects the bot to
+// watch.
+message ScenarioWatch {
+  // The market, for example BTC-USDT.
+  string market = 1;
+  // Which way the price crosses the level.
+  CrossDirection direction = 2;
+  // The level, exact decimal in the quote asset.
+  string level = 3;
+}
+
+// ScenarioRefusal is an action the bot's admission refused, with why.
+message ScenarioRefusal {
+  // What was refused. Exactly one is set.
+  oneof attempted {
+    // An order: its market and side.
+    ScenarioOrder order = 1;
+    // A trigger, as its create asked.
+    ScenarioTrigger trigger = 2;
+    // An OCO, as its create asked.
+    ScenarioOco oco = 3;
+    // A change to an order or a trigger.
+    ScenarioModify modify = 4;
+  }
+  // What refused it.
+  BotRefusalCode code = 5;
+  // The exchange's error code. Set only when `code` is `EXCHANGE_REFUSED`.
+  orders.v1.ErrorCode exchange_code = 6;
+}
+
+// ScenarioModify is a change to an order or a trigger.
+message ScenarioModify {
+  // The market, for example BTC-USDT. Empty when the change named none.
+  string market = 1;
 }
 
 // RunScenariosResponse is the outcome of every behaviour example of a
@@ -848,8 +1142,8 @@ message BacktestTrade {
 message DataGap {
   // Market, for example BTC-USDT.
   string market = 1;
-  // Candle timeframe, for example 1h.
-  string timeframe = 2;
+  // The candle timeframe.
+  marketdata.v1.Timeframe timeframe = 5;
   // The span without data.
   TimeWindow window = 3;
   // True when the bot was exposed across it: it held a position, watched a
@@ -886,8 +1180,6 @@ message BacktestReport {
   // rest counted in data_gaps_left_out. The warning about missing data
   // counts every missing candle.
   repeated DataGap data_gaps = 10;
-  // What to keep in mind when reading the result.
-  repeated string warnings = 11;
   // How much the result can be trusted.
   EvidenceGrade evidence_grade = 13;
   // The baselines over held_back_period. Empty without one.
@@ -900,18 +1192,12 @@ message BacktestReport {
   // they fit; otherwise each of 496 equal spans of the window gives its
   // lowest and highest close. It always holds the peak and trough of the
   // base scenario's largest falls reported (metrics, held_back_metrics and
-  // window_max_drawdown_percent), not those of the other scenarios, and at
+  // window_metrics), not those of the other scenarios, and at
   // held_back_start the equity before that instant's trades, then after
   // them, where they changed it.
   repeated EquityPoint equity = 16;
   // Where held_back_period starts on the curve. Unset without one.
   google.protobuf.Timestamp held_back_start = 17;
-  // The largest fall over the whole window, in percent.
-  string window_max_drawdown_percent = 18;
-  // When the whole window's largest fall started: its peak.
-  google.protobuf.Timestamp window_max_drawdown_start = 19;
-  // When the whole window's largest fall ended: its trough.
-  google.protobuf.Timestamp window_max_drawdown_end = 20;
   // True when the caller's earlier backtests already showed part of
   // held_back_period, so it is no longer excluded from tuning.
   bool held_back_seen = 21;
@@ -928,6 +1214,57 @@ message BacktestReport {
   // time, the handler it woke and what failed. Unset when failed_calls is 0,
   // or when the backtest kept no detail of its failed calls.
   BotError first_failed_call = 24;
+  // Results over the whole window, held-back months included: the base
+  // cost scenario from the opening equity to the window's last close. Equal
+  // to metrics when there is no held_back_period.
+  BacktestMetrics window_metrics = 25;
+  // The baselines over the whole window, from the same opening equity:
+  // buy-and-hold, bought once at the window's start and held to its end,
+  // and cash. Equal to baselines when there is no held_back_period.
+  repeated Baseline window_baselines = 26;
+  // What to keep in mind when reading the result, most important first.
+  repeated BacktestWarning warnings = 27;
+}
+
+// BacktestWarning is one thing to keep in mind when reading a backtest's
+// result.
+message BacktestWarning {
+  // The warning in words.
+  string text = 1;
+  // The warning's facts, for the warnings that carry them. Unset on the
+  // others: read text.
+  oneof detail {
+    // Buys the quote balance couldn't pay for.
+    BuyFundsRanOut buy_funds_ran_out = 2;
+  }
+}
+
+// BuyFundsRanOut is a backtest whose quote balance couldn't pay for some of
+// the buys the bot's code asked for, under the base cost scenario over the
+// whole window. Counts are of orders, an order filled in parts counted once.
+message BuyFundsRanOut {
+  // The quote asset that ran out, for example USDT.
+  string asset = 1;
+  // When the bot decided the first buy the balance couldn't pay for, in
+  // simulated time.
+  google.protobuf.Timestamp first_unfunded_at = 2;
+  // Every buy order the bot's code asked for: made, unfunded, or refused by
+  // another rule. A buy the code skipped is never asked for.
+  uint32 buys_attempted = 3;
+  // The buy orders that filled.
+  uint32 buys_made = 4;
+  // The buy orders the balance couldn't pay for.
+  uint32 buys_unfunded = 5;
+  // The buy orders that filled before first_unfunded_at.
+  uint32 buys_made_before = 6;
+  // What those buys spent, fees paid in the quote asset included.
+  Money spent_before = 7;
+  // The quote asset the backtest started with.
+  Money starting_balance = 8;
+  // What sales brought in by first_unfunded_at. Unset without a sale by
+  // then. When set, the buys before were paid from the starting balance and
+  // these proceeds together, in proportions the result can't tell.
+  Money sale_proceeds_before = 9;
 }
 
 // Backtest is one backtest of a version.
@@ -1995,20 +2332,10 @@ message BotDecision {
   google.protobuf.Timestamp decided_at = 1;
   // The handler the event woke, for example on_timer or on_fill.
   string event = 2;
-  // The orders the bot asked for, in the shape the manifest's behaviour
-  // examples use, with what a live call adds; a key is left out when unset.
-  // An order: {"buy" or "sell": market, "qty" or "quote", "limit", "tif",
-  // "post_only", "max_slippage_bps", "stop_loss", "take_profit", "reason",
-  // "client_order_id"}. A trigger (bot.buy_when, bot.sell_when): {"buy" or
-  // "sell": market, "above" or "below": its price, "qty", "limit", "tif",
-  // "price_source", "reason", "client_trigger_id"}. A cancel: {"cancel": the
-  // order's or trigger's client ID, or the trigger's ID}. An order refused
-  // before it was sent: {"refused": market, "client_order_id", "reason"}.
-  // Amounts and prices are decimal strings. An order on a market the
-  // service doesn't know names it "market #<id>", shows its amounts and
-  // prices as unscaled integers, and carries "unscaled": true. Empty when
-  // it decided to do nothing.
-  repeated google.protobuf.Struct orders = 3;
+  // What the bot asked for, in order: orders, triggers, OCOs, cancels, and
+  // orders its own limits refused before they were sent. Empty when it
+  // decided to do nothing.
+  repeated BotAction actions = 9;
   // The bot's log lines from the call, oldest first: at most 20, each at
   // most 256 bytes of UTF-8 and 1 KiB in all. A shortened line ends with
   // "…", and a last line of "…" stands for the lines left out.
@@ -2029,6 +2356,105 @@ message BotDecision {
   // it: GetBot's and BotUpdate's last decisions leave it empty, so merging
   // them with the history by call_seq, keep the history's.
   string pause_message = 8;
+}
+
+// BotAction is one thing a bot asked for in a handler call.
+message BotAction {
+  // Exactly one is set.
+  oneof action {
+    // An order.
+    BotOrderAction order = 1;
+    // A trigger: a stop loss, take profit, trailing stop, TWAP or ladder.
+    BotTriggerAction trigger = 2;
+    // A one-cancels-the-other pair of exits.
+    BotOcoAction oco = 3;
+    // A cancel of an order, a trigger or an OCO.
+    BotCancelAction cancel = 4;
+    // An order the bot's own limits refused before it was sent.
+    BotRefusedAction refused = 5;
+  }
+}
+
+// BotActionMarket is the market an action names, with the scales its
+// amounts and prices use.
+message BotActionMarket {
+  // The market's symbol ID.
+  uint32 symbol_id = 1;
+  // The market, for example BTC-USDT, or "market #<symbol_id>" when the
+  // service doesn't know it.
+  string name = 2;
+  // True when the service doesn't know the market: its scales are omitted,
+  // and the action's amounts and prices are unscaled integers.
+  bool unscaled = 3;
+  // Decimal places of the action's base quantities. Omitted when `unscaled`
+  // is true.
+  optional uint32 base_scale = 4;
+  // Decimal places of the action's quote amounts. Omitted when `unscaled`
+  // is true.
+  optional uint32 quote_scale = 5;
+  // Decimal places of the action's prices. Omitted when `unscaled` is true.
+  optional uint32 price_scale = 6;
+}
+
+// BotOrderAction is an order a bot placed.
+message BotOrderAction {
+  // The order, as the bot asked for it.
+  orders.v1.OrderIntent intent = 1;
+  // Its market.
+  BotActionMarket market = 2;
+  // The bot's reason, quoted as the bot's words.
+  string reason = 3;
+}
+
+// BotTriggerAction is a trigger a bot placed.
+message BotTriggerAction {
+  // The trigger, as the bot asked for it.
+  triggers.v1.TriggerIntent intent = 1;
+  // Its market.
+  BotActionMarket market = 2;
+  // The bot's reason, quoted as the bot's words.
+  string reason = 3;
+}
+
+// BotOcoAction is a one-cancels-the-other pair a bot placed.
+message BotOcoAction {
+  // The pair, as the bot asked for it.
+  triggers.v1.OcoIntent intent = 1;
+  // Its market.
+  BotActionMarket market = 2;
+  // The bot's reason, quoted as the bot's words.
+  string reason = 3;
+}
+
+// BotCancelAction is a cancel a bot asked for.
+message BotCancelAction {
+  // What it cancels. Exactly one is set.
+  oneof target {
+    // An order, by the client order ID the bot gave it.
+    string client_order_id = 1;
+    // An order, by its ID: a trigger's child.
+    fixed64 order_id = 2 [(polyester.api.id_kind) = ID_KIND_ORDER];
+    // A trigger, by its ID.
+    fixed64 trigger_id = 3 [(polyester.api.id_kind) = ID_KIND_TRIGGER];
+    // An OCO, by its order list ID.
+    fixed64 order_list_id = 4 [(polyester.api.id_kind) = ID_KIND_ORDER_LIST];
+  }
+}
+
+// BotRefusedAction is an order the bot's own limits refused before it was
+// sent.
+message BotRefusedAction {
+  // Its market.
+  BotActionMarket market = 1;
+  // The client order ID the bot's order call returned.
+  string client_order_id = 2;
+  // Why, in words, as the bot was told it.
+  string reason = 3;
+  // What refused it. `REFUSAL_CODE_UNSPECIFIED` when the refusal named no
+  // code.
+  BotRefusalCode code = 4;
+  // The exchange's error code. Set only when `code` is `EXCHANGE_REFUSED`.
+  orders.v1.ErrorCode exchange_code = 5;
 }
 
 // BotError is one failed handler call of a bot.
@@ -2618,14 +3044,14 @@ message FlowNode {
   // What the node shows: a plain description of the code, for example
   // "RSI(BTC-USDT, 1d, 14) > 75" or "Buy BTC-USDT for budget". For a
   // trigger: a schedule in words, for example "Every Monday 09:00 UTC";
-  // another manifest event as the money card names it (the same text as
-  // event); otherwise what wakes the bot, for example "An order fills".
+  // another manifest event in words, for example "candles BTC-USDT 1h";
+  // otherwise what wakes the bot, for example "An order fills".
   string label = 3;
   // Where it is in the code. Not set for a trigger.
   SourceSpan span = 4;
   // For a trigger woken by a manifest event: the event, as the money card
-  // names it, for example "schedule mon 09:00 UTC". Empty otherwise.
-  string event = 5;
+  // lists it. Omitted otherwise.
+  StrategyEvent event = 8;
   // For an action: BUY, SELL, CANCEL, LOG, NOTIFY, PAUSE, WATCH, UNWATCH or
   // TRIGGER. Empty otherwise.
   string action = 6;
@@ -3889,7 +4315,7 @@ message FilmScene {
   // other kind.
   string title = 4;
   // How long the scene plays, in milliseconds. Always set. A close-up's is
-  // at least 1,200 ms + its close-up's end_ms − start_ms + 2,600 ms, so its
+  // at least 1,200 ms + its close-up's end_time − start_time + 2,600 ms, so its
   // tape plays at real speed.
   uint32 duration_ms = 5;
   // The caption, spoken. Always set on a READY film.
@@ -4164,8 +4590,8 @@ message FilmVoice {
 
 // FilmData is what a film draws, reduced from one simulated run of the bot.
 // Every price, reading and amount is the run's exact decimal; nothing is
-// rounded. Times are Unix seconds on the film's own illustrative dates,
-// never market history. Ids are roles, not instants: "buy-1" is the run's
+// rounded. Times are on the film's own illustrative dates, never market
+// history. Ids are roles, not instants: "buy-1" is the run's
 // first buy.
 message FilmData {
   // StopState is whether the run shows a stop loss.
@@ -4198,13 +4624,13 @@ message FilmData {
     STOPPED_OUT_AT_A_LOSS = 5;
   }
 
-  // The window's start, Unix seconds.
-  int64 start_ts_sec = 1;
-  // The window's end, Unix seconds.
-  int64 end_ts_sec = 2;
+  // The window's start, inclusive.
+  google.protobuf.Timestamp start_time = 27;
+  // The window's end, exclusive.
+  google.protobuf.Timestamp end_time = 28;
   // The time axis every chart shares: the window cut into this many equal
-  // slots, 360 or 180; slot i spans start_ts_sec + i × (end_ts_sec −
-  // start_ts_sec) / slots to the next.
+  // slots, 360 or 180; slot i spans start_time + i × (end_time − start_time)
+  // / slots to the next.
   uint32 slots = 3;
   // The traded markets, for example BTC-USDT, in the strategy's order. A
   // mark or a held fall names its market by index here.
@@ -4251,9 +4677,10 @@ message FilmData {
   repeated FilmRisk risks = 19;
   // Each traded market's base asset, in the markets' order.
   repeated FilmCoin coins = 20;
-  // What calls the bot, for example "candles BTC-USDT 1d" or "on_order": a
-  // film of a bot that checks only at the daily close says so.
-  repeated string checks = 21;
+  // What calls the bot: its manifest's events, and a handler no manifest
+  // event wakes, such as on_order. A film of a bot that checks only at the
+  // daily close says so.
+  repeated StrategyEvent checks = 29;
   // What the run's paths didn't show, each said as not shown here.
   repeated FilmNotShown not_shown = 22;
   // A fast bot's film only: the trades and quotes it reacted to.
@@ -4267,18 +4694,18 @@ message FilmData {
 }
 
 // FilmBars is one market's consecutive candles from the run: candle i opens
-// at first_ts_sec + i × bar_sec. A candle with no price data is absent: it
+// at first_open_time + i × bar_sec. A candle with no price data is absent: it
 // ends one FilmBars, and the next candle starts another.
 message FilmBars {
   // Its market, by index in FilmData.markets.
   uint32 market = 1;
-  // The first candle's open time, Unix seconds.
-  int64 first_ts_sec = 2;
+  // The first candle's open time.
+  google.protobuf.Timestamp first_open_time = 9;
   // Each candle's length, in seconds.
   uint32 bar_sec = 3;
   // Each candle's open, one per candle, in time order: exact decimals, in
   // the quote asset. A fill's candle is the one whose span holds its
-  // FilmMark.ts_sec. A fill can lie outside its candle's range by the
+  // FilmMark.time. A fill can lie outside its candle's range by the
   // spread and slippage the run charges.
   repeated string opens = 4;
   // Each candle's high, as opens.
@@ -4287,14 +4714,15 @@ message FilmBars {
   repeated string lows = 6;
   // Each candle's close, as opens.
   repeated string closes = 7;
-  // The candles' timeframe, for example "15m", "1h" or "4h": the run's own
-  // for the market, or, when the market would carry more than 10,080
-  // candles, the smallest of "1h", "4h" and "1d" that keeps it within that.
+  // The candles' timeframe, for example `MIN_15`, `HOUR_1` or `HOUR_4`: the
+  // run's own for the market, or, when the market would carry more than
+  // 10,080 candles, the smallest of `HOUR_1`, `HOUR_4` and `DAY_1` that keeps
+  // it within that.
   // A rolled-up candle holds the run's candles inside it: their first open,
   // highest high, lowest low and last close, from the candles that exist,
   // so one at the window's edge or beside missing data covers only the
   // run's candles in it. Every FilmBars of a market has the same.
-  string timeframe = 8;
+  marketdata.v1.Timeframe timeframe = 10;
 }
 
 // FilmChart is one chart: a market's price with what is drawn on it, a
@@ -4331,8 +4759,9 @@ message FilmLine {
   string market = 4;
   // An indicator line's indicator, for example ema; empty otherwise.
   string indicator = 5;
-  // An indicator's timeframe, for example 1d; empty otherwise.
-  string timeframe = 6;
+  // An indicator's timeframe. `TIMEFRAME_UNSPECIFIED` for a line that isn't
+  // an indicator.
+  marketdata.v1.Timeframe timeframe = 10;
   // An indicator's parameters, in order; empty otherwise.
   repeated string parameters = 7;
   // An indicator's extra: upper, lower, signal or histogram; empty otherwise.
@@ -4427,16 +4856,16 @@ message FilmLevel {
   string chart_id = 7;
   // The bot's reason when it placed it, quoted as the bot's words.
   string reason = 8;
-  // When the call that placed it ran, Unix seconds.
-  int64 placed_ts_sec = 9;
+  // When the call that placed it ran.
+  google.protobuf.Timestamp placed_at = 16;
   // A fixed level's times in force at their price.
   repeated FilmSpan spans = 10;
   // A trailing stop's price over the slots it was in force.
   FilmDrawn moving = 11;
   // How it ended; WINDOW_END for one still in force.
   End end = 12;
-  // When it ended, Unix seconds.
-  int64 end_ts_sec = 13;
+  // When it ended: the window's end for one still in force.
+  google.protobuf.Timestamp ended_at = 17;
   // The line it is compared with, by FilmLine.id.
   string line_id = 14;
   // A threshold, bot stop or bot take-profit: the test of the bot's code it
@@ -4446,18 +4875,18 @@ message FilmLevel {
 
 // FilmSpan is a time a level was in force at one price.
 message FilmSpan {
-  // When it started, Unix seconds.
-  int64 from_ts_sec = 1;
-  // When it stopped, Unix seconds.
-  int64 to_ts_sec = 2;
+  // When it started, inclusive.
+  google.protobuf.Timestamp start_time = 4;
+  // When it stopped, exclusive: the window's end for one still in force.
+  google.protobuf.Timestamp end_time = 5;
   // Exact decimal.
   string price = 3;
 }
 
 // FilmMark is one fill drawn on the chart.
 message FilmMark {
-  // Unix seconds.
-  int64 ts_sec = 1;
+  // When it filled.
+  google.protobuf.Timestamp time = 7;
   // Its market, by index in FilmData.markets.
   uint32 market = 2;
   // Whether it bought or sold.
@@ -4515,10 +4944,10 @@ message FilmStep {
   string id = 1;
   // What the step did.
   Kind kind = 2;
-  // A call's time; a fill step's first fill. Unix seconds.
-  int64 ts_sec = 3;
-  // A TWAP's last fill; else ts_sec.
-  int64 last_ts_sec = 4;
+  // A call's time; a fill step's first fill.
+  google.protobuf.Timestamp time = 11;
+  // A TWAP's last fill. Equal to `time` otherwise.
+  google.protobuf.Timestamp last_time = 12;
   // What a call placed, in order; a fill step's own order.
   repeated FilmStepAction actions = 5;
   // A skip's first log line, quoted as the bot's words.
@@ -4588,12 +5017,12 @@ message FilmCause {
 
 // FilmStretch is a span of the window with the value at its two ends.
 message FilmStretch {
-  // Its start, Unix seconds.
-  int64 from_ts_sec = 1;
+  // Its start.
+  google.protobuf.Timestamp start_time = 5;
   // The value at its start, exact decimal, in the quote asset.
   string from_value = 2;
-  // Its end, Unix seconds.
-  int64 to_ts_sec = 3;
+  // Its end.
+  google.protobuf.Timestamp end_time = 6;
   // The value at its end, exact decimal, in the quote asset.
   string to_value = 4;
 }
@@ -4668,10 +5097,8 @@ message FilmTape {
   uint32 interval_ms = 7;
   // The window's events.
   FilmTapeCounts counts = 8;
-  // Packed rows, nine numbers each, per slot: slot index, lowest and highest
-  // bid, lowest and highest ask (ticks from base_ticks), smallest and largest
-  // quoted spread in ticks, bought lots and sold lots.
-  repeated sint64 tape = 9;
+  // The window's slots with a two-sided quote, in slot order.
+  repeated FilmBucket buckets = 21;
   // The close-ups, at most one per shown step.
   repeated FilmCloseUp close_ups = 10;
   // The orders of the steps shown first.
@@ -4679,15 +5106,15 @@ message FilmTape {
   // When each level was in force, at millisecond precision.
   repeated FilmTapeLevel levels = 12;
   // One per FilmData.marks entry, in order: each fill's time in
-  // milliseconds from start_ms.
+  // milliseconds from start_time.
   repeated uint32 mark_offset_ms = 13;
   // One per FilmData.steps entry, in order: each step's time in
-  // milliseconds from start_ms, finer than its ts_sec.
+  // milliseconds from start_time, finer than its FilmStep.time.
   repeated uint32 step_offset_ms = 14;
-  // The window's start, Unix milliseconds.
-  uint64 start_ms = 15;
-  // The window's end, Unix milliseconds.
-  uint64 end_ms = 16;
+  // The window's start, inclusive, to the millisecond.
+  google.protobuf.Timestamp start_time = 22;
+  // The window's end, exclusive, to the millisecond.
+  google.protobuf.Timestamp end_time = 23;
   // The settings the run used, by name in lexical order.
   repeated FilmTapeSetting settings = 17;
   // How many recent trades the bot reads.
@@ -4716,25 +5143,21 @@ message FilmTapeCounts {
 message FilmCloseUp {
   // By FilmStep.id.
   string step_id = 1;
-  // The window's start, Unix milliseconds.
-  uint64 start_ms = 2;
-  // The window's end, Unix milliseconds.
-  uint64 end_ms = 3;
+  // The window's start, inclusive, to the millisecond.
+  google.protobuf.Timestamp start_time = 11;
+  // The window's end, exclusive, to the millisecond.
+  google.protobuf.Timestamp end_time = 12;
   // The window's events.
   FilmTapeCounts counts = 4;
-  // Packed rows, six numbers each: milliseconds from start_ms, update id,
-  // bid and ask in ticks from base_ticks, bid and ask lots.
-  repeated sint64 quotes = 5;
-  // Packed rows, four numbers each: milliseconds from start_ms, trade id,
-  // price in ticks from base_ticks, lots (positive bought, negative sold).
-  repeated sint64 trades = 6;
-  // Packed rows, four numbers each: milliseconds from start_ms, the waking
-  // event's id (positive a trade, negative a quote), events replaced and
-  // events dropped since the previous call.
-  repeated sint64 calls = 7;
-  // In place of quotes and trades when a window is too busy: rows as
-  // FilmTape.tape, with 50 ms slots.
-  repeated sint64 slots = 8;
+  // The two-sided quote updates, in time order.
+  repeated FilmQuote quotes = 13;
+  // The trades, in time order.
+  repeated FilmTrade trades = 14;
+  // The bot's calls, in time order.
+  repeated FilmCall calls = 15;
+  // In place of quotes and trades when a window is too busy: 50 ms slots
+  // with a two-sided quote, in slot order, slot 0 starting at start_time.
+  repeated FilmBucket buckets = 16;
   // One per call: the step it is, by FilmStep.id; empty for a call with no
   // step shown.
   repeated string call_step_ids = 9;
@@ -4744,7 +5167,7 @@ message FilmCloseUp {
 
 // FilmCallReadings is what the bot plotted at one call.
 message FilmCallReadings {
-  // Zero-based index in FilmCloseUp.calls' rows.
+  // Zero-based index in FilmCloseUp.calls.
   uint32 call_index = 1;
   // The values, in the order the bot plotted them.
   repeated FilmTapeReading values = 2;
@@ -4763,12 +5186,12 @@ message FilmTapeReading {
 message FilmTapeMoment {
   // By FilmStep.id.
   string step_id = 1;
-  // Unix milliseconds of the decision.
-  uint64 at_ms = 2;
+  // When the bot decided it, to the millisecond.
+  google.protobuf.Timestamp decided_at = 12;
   // The bot's reason, quoted as the bot's words.
   string reason = 3;
-  // When it filled, Unix milliseconds; 0 when it didn't.
-  uint64 fill_ms = 4;
+  // When it filled, to the millisecond. Omitted when it didn't fill.
+  google.protobuf.Timestamp filled_at = 13;
   // The fill price, exact decimal.
   string fill_price = 5;
   // The filled quantity, exact decimal.
@@ -4781,21 +5204,23 @@ message FilmTapeMoment {
   string outcome = 9;
   // Its level, by FilmLevel.id; empty for none.
   string level_id = 10;
-  // Unix milliseconds when the fill settled.
-  uint64 settled_ms = 11;
+  // When the fill settled, to the millisecond. Omitted when it didn't
+  // settle within the window.
+  google.protobuf.Timestamp settled_at = 14;
 }
 
 // FilmTapeLevel is when one level was in force on the tape.
 message FilmTapeLevel {
   // By FilmLevel.id.
   string level_id = 1;
-  // When it was placed, Unix milliseconds. installed_ms, fired_ms and
-  // ended_ms are 0 when that didn't happen.
-  uint64 installed_ms = 2;
-  // When it fired.
-  uint64 fired_ms = 3;
-  // When it ended.
-  uint64 ended_ms = 4;
+  // When it was placed, to the millisecond. Omitted when it wasn't placed in
+  // the window.
+  google.protobuf.Timestamp installed_at = 5;
+  // When it fired, to the millisecond. Omitted when it didn't fire.
+  google.protobuf.Timestamp fired_at = 6;
+  // When it ended, to the millisecond. Omitted when it didn't end in the
+  // window.
+  google.protobuf.Timestamp ended_at = 7;
 }
 
 // FilmTapeSetting is one setting the run used.
@@ -4813,13 +5238,106 @@ message FilmTapeSetting {
 message FilmTapeSnapshot {
   // By FilmStep.id.
   string step_id = 1;
-  // Six numbers: age in milliseconds, update id, bid and ask in absolute
-  // ticks, bid and ask lots.
-  repeated sint64 quote = 2;
-  // Packed rows, oldest first, four numbers each: age in milliseconds,
-  // trade id, price in absolute ticks, lots (positive bought, negative
-  // sold).
-  repeated sint64 trades = 3;
+  // The quote the bot saw. Omitted when no two-sided quote was visible.
+  FilmSnapshotQuote quote = 4;
+  // The recent trades the bot saw, oldest first.
+  repeated FilmSnapshotTrade trades = 5;
+}
+
+// FilmBucket is one slot of a tape: the range of its quotes and the lots
+// traded in it. Prices count ticks from FilmTape.base_ticks.
+message FilmBucket {
+  // The zero-based slot index.
+  uint32 slot = 1;
+  // The lowest bid, in ticks from FilmTape.base_ticks.
+  sint64 bid_low = 2;
+  // The highest bid, in ticks from FilmTape.base_ticks.
+  sint64 bid_high = 3;
+  // The lowest ask, in ticks from FilmTape.base_ticks.
+  sint64 ask_low = 4;
+  // The highest ask, in ticks from FilmTape.base_ticks.
+  sint64 ask_high = 5;
+  // The smallest quoted spread, in ticks.
+  sint64 spread_min = 6;
+  // The largest quoted spread, in ticks.
+  sint64 spread_max = 7;
+  // Lots bought.
+  uint64 bought_lots = 8;
+  // Lots sold.
+  uint64 sold_lots = 9;
+}
+
+// FilmQuote is one two-sided quote update of a close-up.
+message FilmQuote {
+  // Milliseconds from FilmCloseUp.start_time.
+  uint32 offset_ms = 1;
+  // The update's number on the film's tape.
+  uint64 update_id = 2;
+  // The bid, in ticks from FilmTape.base_ticks.
+  sint64 bid = 3;
+  // The ask, in ticks from FilmTape.base_ticks.
+  sint64 ask = 4;
+  // Lots at the bid.
+  uint64 bid_lots = 5;
+  // Lots at the ask.
+  uint64 ask_lots = 6;
+}
+
+// FilmTrade is one trade of a close-up.
+message FilmTrade {
+  // Milliseconds from FilmCloseUp.start_time.
+  uint32 offset_ms = 1;
+  // The trade's number on the film's tape.
+  uint64 trade_id = 2;
+  // The price, in ticks from FilmTape.base_ticks.
+  sint64 price = 3;
+  // Lots: positive bought, negative sold.
+  sint64 lots = 4;
+}
+
+// FilmCall is one call of the bot in a close-up.
+message FilmCall {
+  // Milliseconds from FilmCloseUp.start_time.
+  uint32 offset_ms = 1;
+  // The event that woke the bot. Exactly one is set.
+  oneof woken_by {
+    // A trade, by FilmTrade.trade_id.
+    uint64 trade_id = 2;
+    // A quote update, by FilmQuote.update_id.
+    uint64 update_id = 3;
+  }
+  // Events that replaced an earlier one since the previous call.
+  uint32 replaced = 4;
+  // Events dropped since the previous call.
+  uint32 dropped = 5;
+}
+
+// FilmSnapshotQuote is the quote a bot saw when it decided a step.
+message FilmSnapshotQuote {
+  // How long before the decision it was published, in milliseconds.
+  uint64 age_ms = 1;
+  // The update's number on the film's tape.
+  uint64 update_id = 2;
+  // The bid, in absolute ticks.
+  sint64 bid = 3;
+  // The ask, in absolute ticks.
+  sint64 ask = 4;
+  // Lots at the bid.
+  uint64 bid_lots = 5;
+  // Lots at the ask.
+  uint64 ask_lots = 6;
+}
+
+// FilmSnapshotTrade is one recent trade a bot saw when it decided a step.
+message FilmSnapshotTrade {
+  // How long before the decision it happened, in milliseconds.
+  uint64 age_ms = 1;
+  // The trade's number on the film's tape.
+  uint64 trade_id = 2;
+  // The price, in absolute ticks.
+  sint64 price = 3;
+  // Lots: positive bought, negative sold.
+  sint64 lots = 4;
 }
 
 // StrategiesService writes, tests and proposes the caller's trading bots and
@@ -5331,8 +5849,8 @@ service StrategiesService {
   // at least the quote asset its settings spend, fees included
   // (ExplainStrategyResponse.required_funding); the funding account must hold
   // the funding; and the caller must be under their bot cap. A
-  // finished backtest will be required once backtests are available. A
-  // proposal expires 24 hours after it is recorded.
+  // finished backtest is not required yet. A proposal expires 24 hours after
+  // it is recorded.
   //
   // Errors:
   // - INVALID_ARGUMENT: malformed request, SETTINGS_INVALID, FUNDING_INVALID
@@ -5340,8 +5858,8 @@ service StrategiesService {
   // - NOT_FOUND: STRATEGY_NOT_FOUND, for another account's strategy as for
   //   an unknown one; REVISION_NOT_FOUND; or FUNDING_SUBACCOUNT_NOT_FOUND.
   // - FAILED_PRECONDITION: VERSION_INVALID, SCENARIOS_FAILING,
-  //   BACKTEST_MISSING, MARKET_NOT_ALLOWED, INSUFFICIENT_FUNDS,
-  //   FUNDING_SOURCE_IS_BOT or BOT_CAP_REACHED.
+  //   MARKET_NOT_ALLOWED, INSUFFICIENT_FUNDS, FUNDING_SOURCE_IS_BOT or
+  //   BOT_CAP_REACHED. BACKTEST_MISSING is not returned yet.
   // - RESOURCE_EXHAUSTED: INDICATOR_SETTINGS_LIMIT_REACHED.
   // - ALREADY_EXISTS: IDEMPOTENCY_CONFLICT; the original proposal stands.
   // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry the same request.

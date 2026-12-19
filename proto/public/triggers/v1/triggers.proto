@@ -469,13 +469,17 @@ enum TriggerFailureReason {
   TRIGGER_FAILURE_REASON_POV_RATE_INVALID = 254;
   // The POV order's duration was outside 60000 to 86400000 milliseconds.
   TRIGGER_FAILURE_REASON_POV_DURATION_INVALID = 255;
-  // One leg of an OCO placed its fourth order and quantity was still left, so
-  // that leg ended instead of placing another. The other leg keeps protecting
-  // the rest.
+  // A standalone OCO leg's fourth admitted exit order ended with quantity still
+  // left to trade. That leg failed and places no more exits. The other leg can
+  // still protect the remainder while it is running. A paused leg protects
+  // nothing until it is resumed. When the last leg ends, the OCO releases its
+  // remaining reserve and ceases to protect any untraded quantity.
   TRIGGER_FAILURE_REASON_LEG_CHILD_LIMIT = 318;
   // The market's order book held its maximum number of resting orders, so
   // the child order could not rest.
   TRIGGER_FAILURE_REASON_CELL_BOOK_FULL = 322;
+  // The TWAP's slice size variance was above 2000 basis points.
+  TRIGGER_FAILURE_REASON_TWAP_SIZE_VARIANCE_INVALID = 329;
   // The terminal state did not contain a failure reason.
   TRIGGER_FAILURE_REASON_MISSING_REASON_CODE = 998;
   // An internal invariant or processing failure caused the trigger to fail.
@@ -768,6 +772,19 @@ message TwapTrigger {
     // Limit GTC slices with cancel-before-next behavior.
     TwapLimitGtc limit_gtc = 5;
   }
+  // Randomize each slice's start within its own interval. Slices still run in
+  // order, one per interval, and the last one still starts before duration_ms
+  // has passed. Defaults to false.
+  bool jitter_enabled = 6;
+  // Vary each slice's size around the even slice by up to this many basis
+  // points of it, in whole lots of the pair's step size. The total quantity is
+  // unchanged: the last slice takes what is left. A TWAP whose even slice is
+  // too small to move by a whole lot places even slices. 0, the default,
+  // places even slices. At most 2000 (20 %).
+  int32 slice_size_variance_bps = 7 [(buf.validate.field).int32 = {
+    gte: 0
+    lte: 2000
+  }];
 }
 
 // LadderRange generates level i at floor(i * span_in_ticks / (levels - 1))
@@ -1050,17 +1067,20 @@ message OcoLeg {
 // and its stop-loss above it.
 //
 // The first leg to reach its trigger price places its order for the OCO's
-// remaining quantity. If that order fills only partly, the other leg keeps
-// protecting the rest: when its own trigger price is reached it cancels the
-// working order and places its own for what is left. When the whole quantity
-// has been traded, the leg whose order traded last ends COMPLETED and the
-// other ends CANCELED with reason OCO. Cancelling either leg, or the OCO with
-// CancelOco, cancels both.
+// remaining quantity. If that order fills only partly, the other leg, while it
+// is still running, keeps protecting the rest: when its own trigger price is
+// reached it cancels the working order and places its own for what is left.
+// When the whole quantity has been traded, the leg whose order traded last
+// ends COMPLETED and the other ends CANCELED with reason OCO. Cancelling
+// either leg, or the OCO with CancelOco, cancels both.
 //
 // Each leg places at most 4 orders. When a leg's fourth order ends and
 // quantity is still left, that leg ends FAILED with reason LEG_CHILD_LIMIT
-// instead of placing another; the other leg keeps protecting the rest. A fire
-// the exchange refused placed no order and doesn't count.
+// instead of placing another. The other leg keeps protecting the rest only
+// while it is still running: when it also reaches its limit, or has already
+// ended, no leg is left, the remaining reserve is released and the unsold
+// quantity has no exit. A fire the exchange refused placed no order and
+// doesn't count.
 message OcoIntent {
   // Stable numeric pair ID from GetSpotConfig.
   uint32 symbol_id = 1 [
@@ -1528,7 +1548,11 @@ message CancelAllTriggersRequest {
   // canceling STOP_LOSS leaves the take-profit or trailing leg attached to
   // the same order active. An OCO's two legs end together: when either
   // matches, both are canceled and counted, so canceling STOP_LOSS also
-  // cancels the take-profit of an OCO whose stop-loss matches.
+  // cancels the take-profit of an OCO whose stop-loss matches. Without a type
+  // filter, the request also ends the account's matching order lists whose
+  // pending member was not placed yet, matched by that member's side; their
+  // working orders keep working as plain orders. The type filter itself never
+  // selects an order list.
   repeated TriggerType trigger_types = 6 [(buf.validate.field).repeated = {
     max_items: 5
     unique: true
