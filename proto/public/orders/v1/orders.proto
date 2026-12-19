@@ -379,6 +379,23 @@ message OrderIntent {
   // risk to the order later. Kept by a replacement and never changed by a
   // modify.
   IntegratorFee integrator_fee = 32;
+  // True lets the order be funded by borrowing when the free balance and the
+  // account's own lent funds do not cover it. Default false: the order never
+  // borrows. Needs the TRADE_MARGIN action whenever it is true, whatever funds
+  // the order: without it the order is refused, never placed as a cash order.
+  // An order the balance covers is a cash order whatever this says. Borrowing
+  // also needs margin in force for the account and borrowing open for the
+  // asset.
+  // Margin trading is not enabled yet: until it is, every order, order preview
+  // and batch create item that sets this is refused, even when the balance
+  // covers it. TRADE_MARGIN cannot be granted, so the refusal is
+  // ERROR_CODE_ROLE_MARGIN_TRADE_DENY, ERROR_CODE_API_KEY_MARGIN_TRADE_DENY or
+  // ERROR_CODE_POLICY_MARGIN_TRADE_DENY. A caller that holds TRADE_MARGIN is
+  // refused with ERROR_CODE_BORROW_NOT_AVAILABLE while borrowing is not
+  // available.
+  // Not allowed with attached_risk: such an order is refused with
+  // ERROR_CODE_VALIDATION_ERROR, naming this field.
+  bool allow_borrow = 33;
 }
 
 // IntegratorFee names the integrator of an order and the fee it charges on
@@ -933,7 +950,8 @@ enum ErrorCode {
   // The account's trading route is not configured for triggers, so the trigger
   // was not admitted. Contact support if it persists.
   ERROR_CODE_ACCOUNT_ROUTING_INVALID = 245;
-  // The account has its maximum number of live and recently ended triggers.
+  // The account has its maximum number of live and recently ended triggers,
+  // or of live and recently ended order lists.
   ERROR_CODE_TRIGGER_LIMIT_EXCEEDED = 246;
   // An earlier change of the trigger has not completed yet. Retry once it
   // completes.
@@ -1306,9 +1324,12 @@ enum ErrorCode {
   // rules, the one above and one at the command's arrival:
   // tradews.v1.ClientFrame.timestamp_ms states both.
   ERROR_CODE_REQUEST_TIMESTAMP_AHEAD = 330;
-  // One leg of an OCO placed its fourth order and quantity was still left, so
-  // that leg ended instead of placing another. The other leg keeps protecting
-  // the rest. Only a trigger's failure reason.
+  // A standalone OCO leg's fourth admitted exit order ended with quantity still
+  // left to trade. That leg failed and places no more exits. The other leg can
+  // still protect the remainder while it is running. A paused leg protects
+  // nothing until it is resumed. When the last leg ends, the OCO releases its
+  // remaining reserve and ceases to protect any untraded quantity. This is a
+  // trigger failure reason.
   ERROR_CODE_LEG_CHILD_LIMIT = 331;
   // An exit order placed by one of the OCO's legs is still working, so neither
   // leg, the one that placed it included, can be edited, paused or resumed
@@ -1349,6 +1370,30 @@ enum ErrorCode {
   // Retry once the market's public configuration shows it open; retrying
   // sooner returns the same answer.
   ERROR_CODE_PAIR_NOT_IN_SERVICE = 335;
+  // The TWAP's slice size variance is above 2000 basis points (20 %) of the
+  // even slice. The trigger was not placed and nothing changed.
+  ERROR_CODE_TWAP_SIZE_VARIANCE_INVALID = 343;
+  // The role, the API key's policy or the sub-account's policy does not allow
+  // orders that may borrow, and the role is the one named: it does not hold
+  // TRADE_MARGIN. The order was not placed. Answered for an order, an order
+  // preview and a batch create item that sets allow_borrow, even when the
+  // balance covers the order. Margin trading is not available yet: send the
+  // order without allow_borrow.
+  ERROR_CODE_ROLE_MARGIN_TRADE_DENY = 347;
+  // As ERROR_CODE_ROLE_MARGIN_TRADE_DENY, and the API key's policy is the one
+  // named: the role holds TRADE_MARGIN and the key's policy does not. Margin
+  // trading is not available yet: send the order without allow_borrow.
+  ERROR_CODE_API_KEY_MARGIN_TRADE_DENY = 348;
+  // As ERROR_CODE_ROLE_MARGIN_TRADE_DENY, and the sub-account's policy is the
+  // one named: the role, and the API key's policy when a key places the
+  // order, hold TRADE_MARGIN and the sub-account's policy does not. Margin
+  // trading is not available yet: send the order without allow_borrow.
+  ERROR_CODE_POLICY_MARGIN_TRADE_DENY = 349;
+  // Borrowing is not available for this order. The order was not placed, and
+  // it is never placed as a cash order instead. Answered for an order, an
+  // order preview and a batch create item that sets allow_borrow, from a
+  // caller that holds TRADE_MARGIN. Do not retry.
+  ERROR_CODE_BORROW_NOT_AVAILABLE = 350;
 }
 
 // FieldViolation describes one actionable request validation failure.
@@ -1809,6 +1854,11 @@ enum BatchReplaceItemAdmissionStatus {
 
 // CancelAllOrdersRequest cancels matching open orders for an account.
 // Canceling those orders can end ladders, standalone OCOs and attached legs.
+// It also ends the account's matching order lists that have not placed their
+// pending member: a list whose working order it cancels, and a list whose
+// working order already filled, matched by its pending member's side. Each
+// ends LIST_CANCELED with `canceled_by_cancel_all`, and none places its
+// pending member after the request.
 // Set `include_triggers` to also stop matching triggers directly.
 // To target triggers and the orders they still manage, use
 // triggers.v1.TriggersService.CancelAllTriggers.
@@ -1842,7 +1892,8 @@ message CancelAllOrdersRequest {
   // stop-loss, take-profit, trailing stop, TWAP, POV, ladder, standalone OCO (both
   // its legs) and attached take-profit, stop-loss or trailing leg on the
   // matched symbols whose orders trade on the side filter, created before the
-  // request was accepted. Each ends canceled with reason
+  // request was accepted, and every order list that has not placed its
+  // pending member yet, matched by that member's side. Each ends canceled with reason
   // `TRIGGER_CANCEL_REASON_CANCEL_ALL` and releases its reserved funds, its
   // open orders are canceled with the others, and none places an order after
   // the response. Defaults to false. Canceling orders can still end ladders,
@@ -1884,9 +1935,11 @@ message CancelAllOrdersResponse {
     // A retry returns its original outcome and counts without the historical
     // listing. Read open orders for current state and use order updates for
     // final outcomes. No new cancellations are requested by the retry.
-    // One initial response has this status too, with an empty listing and
-    // exact counts: more than 200 orders matched and `failed_cancels` counts
-    // one of the 200 oldest.
+    // One initial response of a request without `dry_run` has this status
+    // too, with an empty listing and exact counts: one whose `failed_cancels`
+    // include one of the 200 oldest matched orders and that requested the
+    // cancellation of an order past those 200. A dry run's first response
+    // never has this status: it lists no orders and is `INCLUDED`.
     NOT_RETAINED_READ_OPEN_ORDERS = 2;
   }
 
@@ -1903,26 +1956,29 @@ message CancelAllOrdersResponse {
   // reads for final outcomes; orders may execute before cancellation takes
   // effect. Zero when `dry_run` is set.
   uint32 submitted_cancels = 3;
-  // Number of matched orders that could not be submitted for cancellation
-  // because the cancel-all could not be recorded for their symbol. This
-  // request does not cancel them; send a new cancel-all with a new
-  // `request_id` if they are still open. Zero when `dry_run` is set.
+  // Number of matched orders whose cancellations this request could not
+  // submit. If they are still open, send a new cancel-all with a new
+  // `request_id` to try again. Zero when `dry_run` is set.
   uint32 failed_cancels = 4;
   // Server timestamp.
   google.protobuf.Timestamp ts = 5;
   // Server timestamp as epoch nanoseconds (for bots).
   uint64 ts_ns = 6;
-  // Orders whose cancellation was requested, oldest first (the order in
-  // which they were created), at most 200. When more orders were canceled,
-  // these are the 200 oldest and `truncated` is true; the order update stream
-  // and read paths report every one. Empty when `dry_run` is set. Retrying
-  // with the same `request_id` and criteria within 120 seconds returns the
-  // original status, counts and timestamp, an empty list, and
-  // `listing_status = NOT_RETAINED_READ_OPEN_ORDERS`. It requests no new
-  // cancellations. Read open orders for current state and use order updates
-  // for final outcomes. An initial response is listed the same way, empty
-  // with `listing_status = NOT_RETAINED_READ_OPEN_ORDERS`, when more than 200
-  // orders matched and `failed_cancels` counts one of the 200 oldest.
+  // Orders whose cancellation was requested, oldest first (the order in which
+  // they were created), at most 200. When more orders were canceled, these are
+  // the 200 oldest and `truncated` is true; the order update stream and read
+  // paths report every one. Empty when `dry_run` is set, whatever
+  // `listing_status` says. Retrying with the same `request_id` and criteria
+  // within 120 seconds returns the original status, counts and timestamp, an
+  // empty list, and `listing_status = NOT_RETAINED_READ_OPEN_ORDERS`. It
+  // requests no new cancellations. Read open orders for current state and use
+  // order updates for final outcomes. An initial response without `dry_run` is
+  // listed the same way, empty with
+  // `listing_status = NOT_RETAINED_READ_OPEN_ORDERS`, when its
+  // `failed_cancels` include one of the 200 oldest matched orders and it
+  // requested the cancellation of an order past those 200. When every
+  // requested cancellation is among the 200 oldest, the initial response
+  // lists them all.
   repeated CancelledOrder cancelled_orders = 7 [(buf.validate.field).repeated.max_items = 200];
   // Number of orders whose cancellation was requested, including those not
   // listed in `cancelled_orders`. Equals `submitted_cancels`. Zero when
@@ -1933,9 +1989,12 @@ message CancelAllOrdersResponse {
   // Availability of the historical listing. An empty retry listing does not
   // change the original counts or mean that no cancellations were requested.
   ListingStatus listing_status = 10 [(buf.validate.field).enum.defined_only = true];
-  // With `include_triggers`, the number of the account's triggers that matched
-  // the filters when the request was accepted, each stopped unless `dry_run`
-  // is set. Zero without `include_triggers`.
+  // The number of the account's matching order lists whose working order
+  // already filled, and with `include_triggers` also of its matching
+  // triggers and of its lists still waiting on their working order, as they
+  // were when the request was accepted, each stopped unless `dry_run` is
+  // set. A list whose working order this request cancels shows as that
+  // order in `cancelled_orders`.
   uint32 matched_triggers = 11;
 }
 
@@ -1944,8 +2003,10 @@ message CancelAllOrdersResponse {
 // =============================================================================
 
 // CancelAllAfterRequest arms/disables a dead-man switch for automatic cancel-all.
-// When the switch fires, it follows the same order and trigger cancellation
-// rules as CancelAllOrders for the same scope. See CancelAllAfter.
+// When the switch fires, it follows the same order, order list and trigger
+// cancellation rules as CancelAllOrders for the same scope. Once the switch
+// is past its deadline, no order list of the account places its pending
+// member until the switch has fired. See CancelAllAfter.
 message CancelAllAfterRequest {
   option (buf.validate.message).cel = {
     id: "cancel_all_after.timeout_range"
@@ -2098,13 +2159,16 @@ message BatchCreateResultItem {
 }
 
 // BatchCreateOrdersRequest places multiple orders in one request. A request can
-// be refused as a whole before admission, admitting nothing: for example an
-// invalid request_id or number of items, an item whose fields cannot be decoded
-// over REST (a malformed decimal, or more than one execution or sizing field),
-// or a failed authentication, permission or receive-window check. Once a
-// request reaches admission, each item is admitted or rejected on its own,
-// never all-or-nothing: a rejected item does not stop the other items from
-// being admitted.
+// be refused as a whole before admission, admitting nothing: for example a body
+// that is not valid JSON or that repeats a member, an invalid request_id or
+// number of items, or a failed authentication, permission or receive-window
+// check. An item whose fields cannot be decoded, such as one with more than one
+// execution field, an unknown enum name or a malformed number, depends on the
+// transport: over ConnectRPC the whole request is refused with
+// invalid_argument, and over REST that item alone is rejected with its own
+// code. Otherwise each item is admitted or rejected on its own, never
+// all-or-nothing: a rejected item, such as one with an unknown enum number,
+// does not stop the other items from being admitted.
 message BatchCreateOrdersRequest {
   // Optional public subaccount ID. When omitted, subaccount-scoped API keys
   // use their bound subaccount; other callers use their authenticated root
@@ -2775,13 +2839,16 @@ service OrdersService {
   }
 
   // Places multiple orders in a single request. A request can be refused as a
-  // whole before admission, admitting nothing: for example an invalid
-  // request_id or number of items, an item whose fields cannot be decoded over
-  // REST (a malformed decimal, or more than one execution or sizing field), or
-  // a failed authentication, permission or receive-window check. Once a request
-  // reaches admission, each item is admitted or rejected on its own, never
-  // all-or-nothing: a rejected item does not stop the other items from being
-  // admitted.
+  // whole before admission, admitting nothing: for example a body that is not
+  // valid JSON or that repeats a member, an invalid request_id or number of
+  // items, or a failed authentication, permission or receive-window check. An
+  // item whose fields cannot be decoded, such as one with more than one
+  // execution field, an unknown enum name or a malformed number, depends on the
+  // transport: over ConnectRPC the whole request is refused with
+  // invalid_argument, and over REST that item alone is rejected with its own
+  // code. Otherwise each item is admitted or rejected on its own, never
+  // all-or-nothing: a rejected item, such as one with an unknown enum number,
+  // does not stop the other items from being admitted.
   rpc BatchCreateOrders(BatchCreateOrdersRequest) returns (BatchCreateOrdersResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
@@ -2791,11 +2858,14 @@ service OrdersService {
         "Create up to 20 orders in a single request with per-item results. "
         "Supports mixed symbols and attached risk payloads. "
         "A request can be refused as a whole before admission, admitting nothing: "
-        "for example an invalid request ID or number of items, an item whose fields cannot be decoded over REST "
-        "(a malformed decimal, or more than one execution or sizing field), "
+        "for example a body that is not valid JSON or that repeats a member, an invalid request ID or number of items, "
         "or a failed authentication, permission or receive-window check. "
-        "Once a request reaches admission, each item is admitted or rejected on its own, never all-or-nothing: "
-        "a rejected item does not stop the other items from being admitted."
+        "An item whose fields cannot be decoded, such as one with more than one execution field, "
+        "an unknown enum name or a malformed number, depends on the transport: "
+        "over ConnectRPC the whole request is refused with invalid_argument, "
+        "and over REST that item alone is rejected with its own code. "
+        "Otherwise each item is admitted or rejected on its own, never all-or-nothing: "
+        "a rejected item, such as one with an unknown enum number, does not stop the other items from being admitted."
       tags: "Orders Service"
     };
   }
@@ -2904,7 +2974,8 @@ message OrderListLimit {
 // together once the working order fully executes and settles. They then
 // behave as an OCO created with CreateOco: the first leg to reach its trigger
 // price places its order for the remaining quantity; if that order fills only
-// partly, the other leg keeps protecting the rest. When the whole quantity
+// partly, the other leg, while it is still running, keeps protecting the rest.
+// When the whole quantity
 // has traded, the leg whose order traded last ends COMPLETED and the other
 // ends CANCELED. Cancelling either leg, the OCO with CancelOco, or the list
 // cancels both. Both pay their fee in the quote asset.
@@ -2932,11 +3003,16 @@ enum OrderListPhase {
   // The pending order or OCO was submitted. Check its order or trigger
   // status separately.
   PENDING_SUBMITTED = 3;
-  // A member or its activation was refused. Completed trades stand.
+  // The pending limit or OCO was refused, at its activation or when it was
+  // submitted. Completed trades stand.
   LIST_FAILED = 4;
-  // Cancellation has fenced activation. Member holds can still be open.
+  // The list was canceled, by its own cancel or by a cancel-all,
+  // CancelAllTriggers or the dead-man switch (see canceled_by_cancel_all).
+  // Member holds can still be open.
   LIST_CANCELED = 5;
-  // No further list action is due.
+  // No further list action is due: the pending limit or OCO ended, or the
+  // working order ended without full execution, including a refusal of the
+  // working order (failure_stage LIST_WORKING_REFUSED).
   LIST_ENDED = 6;
 }
 
