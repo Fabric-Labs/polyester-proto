@@ -107,9 +107,10 @@ message GetTradesRequest {
   // after_trade_id, ascending by match_id, up to limit, and only trades at or
   // below the response's complete_through_trade_id: every page is gap-free.
   // Trade identifiers order trades across epochs too, so a walk crosses
-  // epoch ends without a gap. Pass 0 to start from the symbol's first trade,
-  // then the response's next_after_trade_id. Cannot be combined with
-  // start_time, end_time, side or page_token.
+  // epoch ends without a gap. The inclusive maximum is 9223372036854775807.
+  // Pass 0 to start from the symbol's first trade, then pass the response's
+  // next_after_trade_id. Cannot be combined with start_time, end_time, side
+  // or page_token.
   optional uint64 after_trade_id = 7;
 }
 
@@ -121,6 +122,8 @@ message MarketTrade {
   uint32 symbol_id = 1;
 
   // Stable trade id within the symbol, suitable for pagination and de-duplication.
+  // Trades in epoch e have contiguous ids starting at (e-1) * 2^47 + 1.
+  // The epoch is (match_id >> 47) + 1.
   uint64 match_id = 2;
 
   // True when the taker/aggressor bought the base asset; false when the
@@ -152,14 +155,14 @@ message MarketTradeBatch {
 }
 
 // TradeEpochEnd reports where one epoch of a symbol's trade identifiers
-// ended. Trade identifiers of epoch e are greater than (e-1) * 2^40 and less
-// than e * 2^40; a later epoch's identifiers are greater than every earlier
+// ended. Trade identifiers of epoch e are greater than (e-1) * 2^47 and less
+// than e * 2^47; a later epoch's identifiers are greater than every earlier
 // epoch's.
 message TradeEpochEnd {
   // The epoch.
   uint64 epoch = 1;
 
-  // match_id of the epoch's last trade; (epoch-1) * 2^40 when the epoch
+  // match_id of the epoch's last trade; (epoch-1) * 2^47 when the epoch
   // ended without trades.
   uint64 last_trade_id = 2;
 }
@@ -598,7 +601,7 @@ message AssetConfig {
   uint32 quantity_scale = 5;
 
   // Integer scale for public candle and market-overview base volume (0..18).
-  uint32 market_data_volume_scale = 6;
+  uint32 market_data_volume_scale = 6 [(buf.validate.field).uint32.lte = 18];
 
   // Counted in the account's total equity. When false, balances of this asset
   // are still reported but carry no value in total equity. Always set; treat
@@ -685,16 +688,22 @@ message PairConfig {
   PairStatus status = 15;
 
   // Default MARKET order slippage cap for BUY orders, in basis points
-  // (1 bp = 0.01%). A request-level slippage setting can override this value.
+  // (1 bp = 0.01%), from 1 to 10000. Always set: it is the cap the exchange
+  // applies to a BUY market order, or a BUY market child of a trigger, that
+  // sets no slippage of its own. A request-level slippage setting can
+  // override this value.
   int32 default_market_slippage_bps_buy = 16;
 
   // Default MARKET order slippage cap for SELL orders, in basis points
-  // (1 bp = 0.01%). A request-level slippage setting can override this value.
+  // (1 bp = 0.01%), from 1 to 10000. Always set: it is the cap the exchange
+  // applies to a SELL market order, or a SELL market child of a trigger, that
+  // sets no slippage of its own. A request-level slippage setting can
+  // override this value.
   int32 default_market_slippage_bps_sell = 17;
 
   // Maximum allowed drift between client reference price and server reference
-  // price for MARKET orders, in basis points (1 bp = 0.01%), when client
-  // reference pricing is used.
+  // price for MARKET orders, in basis points (1 bp = 0.01%), from 1 to 10000,
+  // when client reference pricing is used. Always set.
   int32 max_client_ref_drift_bps = 18;
 
   // Integer scale for composite reference prices in candle responses (0..18).
@@ -965,6 +974,7 @@ service MarketDataService {
   // inclusive time-range, and opaque keyset pagination filters. With
   // after_trade_id, it walks the symbol's trades by trade identifier,
   // oldest first and gap-free, to backfill trades missed on a live stream.
+  // A bad page_token fails with invalid_argument (PAGE_TOKEN_INVALID).
   rpc GetTrades(GetTradesRequest) returns (GetTradesResponse) {
     option (polyester.api.public) = true;
   }

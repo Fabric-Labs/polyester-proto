@@ -6,6 +6,7 @@ import "buf/validate/validate.proto";
 import "gnostic/openapi/v3/annotations.proto";
 import "google/protobuf/timestamp.proto";
 import "polyester/api/options.proto";
+import "polyester/type/v1/swap_purpose.proto";
 import "polyester/type/v1/u128.proto";
 
 option go_package = "github.com/Fabric-Labs/polyester-sdk-go/gen/swap/v1;swapv1";
@@ -34,6 +35,7 @@ message SwapTerms {
   // omitted, the caller's root account funds it, or the sub-account an API key
   // is bound to.
   fixed64 subaccount_id = 1 [
+    (polyester.api.id_kind) = ID_KIND_ACCOUNT,
     (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
     (buf.validate.field).fixed64.gt = 0
   ];
@@ -99,8 +101,10 @@ message TwapExecution {
   }];
   // Interval between slices in milliseconds, from 10000 (10 seconds) up to
   // duration_ms. The slice count is duration_ms / slice_interval_ms, rounded
-  // up.
+  // down. The last slice also covers any remaining time.
   uint64 slice_interval_ms = 2 [(buf.validate.field).uint64.gte = 10000];
+  // Randomize each slice’s earliest start within its own interval. Defaults to false.
+  bool jitter_enabled = 3;
 }
 
 // Execution selects how a Swap is traded.
@@ -183,7 +187,7 @@ message SwapQuote {
   // 1 - (1 - impact of leg 1) x (1 - impact of leg 2).
   uint32 price_impact_bps = 8;
   // Slices the Swap executes in: 1 at market; for a TWAP, duration_ms over
-  // slice_interval_ms, rounded up. A TWAP is quoted as the whole amount at
+  // slice_interval_ms, rounded down. A TWAP is quoted as the whole amount at
   // current depth, an estimate of every slice.
   uint32 total_slices = 9;
 }
@@ -239,7 +243,7 @@ enum SwapReason {
   ORDER_SIZE_OUT_OF_RANGE = 4;
   // The account's order rate limit was reached.
   RATE_LIMITED = 5;
-  // The order was refused, for example by the sub-account's trading policy.
+  // The order was refused for a reason no other value names.
   ORDER_REJECTED = 6;
   // The execution window ended before the order could be placed, or a
   // TWAP's deadline ended it with slots left untraded.
@@ -258,6 +262,15 @@ enum SwapReason {
   // The Swap's owner canceled it (CancelSwap) before its whole amount
   // traded.
   USER_CANCELED = 11;
+  // An order was refused because the sub-account's policy does not allow
+  // spot trading on the order's market: the policy lacks TRADE_SPOT (Spot
+  // Trading Write), or limits spot trading to an allowlist of markets that
+  // does not include it. SWAP alone does not allow a Swap's orders: enable
+  // TRADE_SPOT on the sub-account's policy for every market of the route.
+  SPOT_TRADING_NOT_PERMITTED = 12;
+  // The market's price band prevented the order from trading. The band
+  // can change between the quote and order placement.
+  PRICE_BAND_VIOLATION = 13;
 }
 
 // SwapOrderStatus is the state of a Swap's spot order.
@@ -279,8 +292,9 @@ enum SwapOrderStatus {
 // SwapOrder is one spot order of a Swap: an immediate-or-cancel limit order
 // at the Swap's protection price, on one leg of one slice.
 message SwapOrder {
-  // Spot order ID, once the market accepted the order; 0 before.
-  fixed64 order_id = 1;
+  // Spot order ID, once the market accepted the order; 0 before, and 0 when
+  // order_unavailable is true.
+  fixed64 order_id = 1 [(polyester.api.id_kind) = ID_KIND_ORDER];
   // Stable numeric pair ID from GetSpotConfig.
   uint32 symbol_id = 2;
   // Side of the order.
@@ -289,8 +303,9 @@ message SwapOrder {
   uint32 leg = 4;
   // State of the order.
   SwapOrderStatus status = 5;
-  // Limit price in quote-asset price ticks (1e-9 quote units per base unit):
-  // the worst price at which the order nets the Swap's minimum rate after fees.
+  // Limit price in quote-asset price ticks (1e-9 quote units per base unit).
+  // The limit protects the Swap's minimum rate after fees and may be
+  // tightened to fit the market's price band when the order is placed.
   int64 limit_price_ticks = 6;
   // Amount the order spent in settled fills, fees in the spent asset included,
   // in 18-decimal units.
@@ -304,6 +319,10 @@ message SwapOrder {
   // Zero-based slice of the Swap's schedule the order belongs to; 0 at
   // market.
   uint32 slice = 10;
+  // The order's record is no longer available, so the order cannot be
+  // looked up and order_id is 0. The order's status and amounts above still
+  // stand.
+  bool order_unavailable = 11;
 }
 
 // SwapLeg is one market of a Swap's route and its settled totals.
@@ -414,7 +433,7 @@ message SwapProgress {
   // Slices that traded source amount and are over.
   uint32 completed_slices = 1;
   // Slices of the schedule: 1 at market, duration_ms over slice_interval_ms
-  // rounded up for a TWAP; zero until execution is planned.
+  // rounded down for a TWAP. Zero until execution is planned.
   uint32 total_slices = 2;
   // When a TWAP's schedule started, its first slot; unset at market and
   // until the TWAP is planned.
@@ -426,10 +445,14 @@ message SwapProgress {
   // then.
   google.protobuf.Timestamp deadline = 4;
   // A TWAP's slices in index order, at most 50, including future slices.
-  // Empty at market.
+  // A TWAP of 50 slices or fewer lists them all. Longer TWAPs list slices
+  // 0 through 49 until a later slice has executed_at set, then the 50
+  // consecutive slices ending at the highest index with executed_at set.
+  // Skipped slots without executed_at never move the window, including
+  // when the Swap ends. Empty at market.
   repeated SwapSlice slices = 5;
-  // True when the TWAP has more than 50 slices; only the first 50 are
-  // listed, and completed_slices still counts them all.
+  // True when the TWAP has more than 50 slices; only 50 of them are listed,
+  // and completed_slices still counts them all.
   bool slices_truncated = 6;
 }
 
@@ -437,11 +460,11 @@ message SwapProgress {
 // only.
 message Swap {
   // Swap ID.
-  fixed64 swap_id = 1;
+  fixed64 swap_id = 1 [(polyester.api.id_kind) = ID_KIND_SWAP];
   // Idempotency key the Swap was created with.
   string idempotency_key = 2;
   // Sub-account public ID funding the Swap; 0 for the root account.
-  fixed64 subaccount_id = 3;
+  fixed64 subaccount_id = 3 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
   // Asset spent.
   uint32 source_asset_id = 4;
   // Asset received.
@@ -466,7 +489,10 @@ message Swap {
   polyester.type.v1.U128 unspent_amount_e18 = 12;
   // Destination amount received after fees, in 18-decimal units.
   polyester.type.v1.U128 received_amount_e18 = 13;
-  // The Swap's spot orders, in placement order.
+  // The Swap's spot orders, in placement order, at most 50. A Swap that
+  // placed more lists its 50 most recent, with orders_truncated set;
+  // ListSwapOrders pages through all of them. The Swap's amounts, legs and
+  // progress always count every order.
   repeated SwapOrder orders = 15;
   // When the Swap was created.
   google.protobuf.Timestamp created_at = 16;
@@ -488,6 +514,16 @@ message Swap {
   // nothing was left to stop leaves the Swap's outcome as it would have been
   // (for example COMPLETED), with this set.
   google.protobuf.Timestamp cancel_requested_at = 22;
+  // True when the Swap placed more than 50 orders; orders lists only the 50
+  // most recent.
+  bool orders_truncated = 23;
+  // Positive version of this Swap. Every change to a field raises it. For
+  // the same swap_id, a higher version is newer and equal versions have
+  // identical fields. Later changes to market step sizes or asset scales
+  // leave an ended Swap's outcome unchanged. Versions may skip numbers.
+  uint64 version = 24;
+  // Activity that owns this Swap. Yield conversions and emergency fund sales are read-only.
+  polyester.type.v1.SwapPurpose purpose = 25;
 }
 
 // QuoteSwapRequest asks for a quote of terms.
@@ -513,7 +549,8 @@ message CreateSwapRequest {
   // Client-chosen key, unique per caller, that makes creation idempotent: the
   // same key and request return the same Swap; another request with the same
   // key is IDEMPOTENCY_CONFLICT. Keys starting "aw:" are reserved for
-  // auto-withdraw's conversions and refused (INVALID_ARGUMENT).
+  // auto-withdraw's conversions: an otherwise valid request with one is
+  // refused with IDEMPOTENCY_KEY_RESERVED (INVALID_ARGUMENT).
   string idempotency_key = 1 [(buf.validate.field).string.pattern = "^[A-Za-z0-9._:-]{1,128}$"];
   // Terms to execute.
   SwapTerms terms = 2 [(buf.validate.field).required = true];
@@ -524,6 +561,11 @@ message CreateSwapRequest {
   // on the account. An order the exchange first accepts after its window
   // (only under severe delay) may pay a later scheduled fee; if that takes a
   // fill below the minimum rate, the Swap fails closed with MINIMUM_NOT_MET.
+  // It must be at least the route's minimum output: what fills the smallest
+  // order each market of the route accepts, at least one unit. The minimum
+  // can move with prices. A smaller value fails with
+  // MIN_AMOUNT_OUT_BELOW_ROUTE_MINIMUM, which carries the minimum when it is
+  // exact (ErrorDetail.route_minimum_amount_out_e18).
   polyester.type.v1.U128 min_amount_out_e18 = 3 [(buf.validate.field).required = true];
   // The accepted quote's expires_at. The Swap is refused with QUOTE_EXPIRED
   // once it has passed.
@@ -542,7 +584,7 @@ message GetSwapRequest {
   oneof selector {
     option (buf.validate.oneof).required = true;
     // Swap ID.
-    fixed64 swap_id = 1 [(buf.validate.field).fixed64.gt = 0];
+    fixed64 swap_id = 1 [(polyester.api.id_kind) = ID_KIND_SWAP, (buf.validate.field).fixed64.gt = 0];
     // Idempotency key the Swap was created with.
     string idempotency_key = 2 [(buf.validate.field).string.pattern = "^[A-Za-z0-9._:-]{1,128}$"];
   }
@@ -557,7 +599,7 @@ message GetSwapResponse {
 // CancelSwapRequest cancels one of the caller's Swaps.
 message CancelSwapRequest {
   // Swap ID.
-  fixed64 swap_id = 1 [(buf.validate.field).fixed64.gt = 0];
+  fixed64 swap_id = 1 [(polyester.api.id_kind) = ID_KIND_SWAP, (buf.validate.field).fixed64.gt = 0];
 }
 
 // CancelSwapResponse is the Swap as the cancel left it.
@@ -576,6 +618,7 @@ message ListSwapsRequest {
   // Swaps funded by the caller's root account are listed, or those of the
   // sub-account an API key is bound to.
   fixed64 subaccount_id = 1 [
+    (polyester.api.id_kind) = ID_KIND_ACCOUNT,
     (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
     (buf.validate.field).fixed64.gt = 0
   ];
@@ -600,6 +643,28 @@ message ListSwapsResponse {
   string next_page_token = 2;
 }
 
+// ListSwapOrdersRequest lists the spot orders of one of the caller's Swaps,
+// newest first.
+message ListSwapOrdersRequest {
+  // Swap ID.
+  fixed64 swap_id = 1 [(polyester.api.id_kind) = ID_KIND_SWAP, (buf.validate.field).fixed64.gt = 0];
+  // Maximum number of orders to return: 0 means 50, at most 200.
+  uint32 limit = 2 [(buf.validate.field).uint32.lte = 200];
+  // Opaque, exclusive, keyset-backed cursor from a previous response's
+  // next_page_token. It is bound to the caller and swap_id; reuse it only
+  // with the same swap_id. Empty for the first page.
+  string page_token = 3 [(buf.validate.field).string.max_len = 256];
+}
+
+// ListSwapOrdersResponse returns one page of a Swap's orders, newest first.
+message ListSwapOrdersResponse {
+  // Orders most recently placed first: by slice, then leg, then placement
+  // within the leg, all descending. Each is as GetSwap lists it.
+  repeated SwapOrder orders = 1;
+  // Cursor for the next, older page. Empty when no more orders exist.
+  string next_page_token = 2;
+}
+
 // ErrorCode identifies a Swap API error.
 enum ErrorCode {
   // No code.
@@ -608,12 +673,18 @@ enum ErrorCode {
   // directly or through USDT or USDC.
   ROUTE_UNSUPPORTED = 1;
   // The amount is outside the market's current limits. The error carries the
-  // limits (min_amount_e18, max_amount_e18) when known.
+  // limits (min_amount_e18, max_amount_e18) when known; min_amount_e18 never
+  // exceeds max_amount_e18. A min_amount_out_e18 below the route's minimum
+  // output fails with MIN_AMOUNT_OUT_BELOW_ROUTE_MINIMUM instead, and a TWAP
+  // with more slices than current depth takes fails with
+  // SLICE_COUNT_EXCEEDS_DEPTH.
   AMOUNT_OUT_OF_RANGE = 2;
   // No price is currently available for the route; retry later.
   QUOTE_UNAVAILABLE = 3;
   // Current order-book depth cannot deliver min_amount_out_e18 (or the
-  // requested slippage): request a new quote.
+  // requested slippage): request a new quote. A TWAP is refused with this code
+  // whenever the same request at market is, since its slices are priced at
+  // the whole amount's market price.
   PROTECTION_UNACHIEVABLE = 4;
   // quote_expires_at has passed: request a new quote.
   QUOTE_EXPIRED = 5;
@@ -640,9 +711,59 @@ enum ErrorCode {
   // The Swap ended before it was canceled; the error carries its swap_id.
   // Read it with GetSwap.
   SWAP_ALREADY_FINAL = 14;
-  // The Swap converts an auto-withdraw payout and ends only with its
-  // auto-withdraw run.
+  // The holder cannot cancel an automatic withdrawal conversion, lending
+  // yield conversion or emergency fund disposal sale.
   SWAP_NOT_CANCELABLE = 15;
+  // The funding account has reached its open Swap limit.
+  OPEN_SWAP_LIMIT = 16;
+  // The sub-account's policy does not allow spot trading on a market of the
+  // route: it lacks TRADE_SPOT (Spot Trading Write), or limits spot trading
+  // to an allowlist of markets that does not include it. A Swap's orders are
+  // spot orders, and SWAP alone does not allow them: enable TRADE_SPOT on the
+  // sub-account's policy for every market of the route. When the calling API
+  // key's policy refuses any market of the route, the refusal is
+  // API_KEY_SPOT_TRADING_NOT_PERMITTED instead.
+  SUBACCOUNT_SPOT_TRADING_NOT_PERMITTED = 17;
+  // The calling API key's policy does not allow spot trading on a market of
+  // the route: it lacks TRADE_SPOT (Spot Trading Write), or limits spot
+  // trading to an allowlist of markets that does not include it. SWAP alone
+  // does not allow a Swap's orders: enable TRADE_SPOT on the API key's policy
+  // for every market of the route. Named whatever the sub-account's policy
+  // allows.
+  API_KEY_SPOT_TRADING_NOT_PERMITTED = 18;
+  // CreateSwap's min_amount_out_e18 is below the route's minimum output, so
+  // no amount can be swapped with it. When the minimum is exact, the error
+  // carries the smallest min_amount_out_e18 the route currently accepts
+  // (route_minimum_amount_out_e18); repeat the request with at least that
+  // value. It carries none for a TWAP of more than one slice, whose minimum
+  // also depends on how its slices split the amount. When the same request at
+  // market is refused because current depth cannot deliver
+  // min_amount_out_e18, it fails with PROTECTION_UNACHIEVABLE instead, a TWAP
+  // included, unless another intermediate asset of the route is refused only
+  // for this minimum. When an intermediate asset of the route takes the
+  // min_amount_out_e18, its refusal answers instead: PROTECTION_UNACHIEVABLE,
+  // or AMOUNT_OUT_OF_RANGE with limits.
+  MIN_AMOUNT_OUT_BELOW_ROUTE_MINIMUM = 19;
+  // The request failed because of an unexpected server error and changed
+  // nothing: no Swap was created, reserved or canceled. Unlike
+  // SERVICE_UNAVAILABLE, it is not an outage that retrying resolves.
+  INTERNAL_ERROR = 20;
+  // CreateSwap's idempotency_key starts with "aw:", a prefix reserved for
+  // auto-withdraw's conversions, in a request that is otherwise valid: a
+  // request that also breaks a field rule is refused with its field
+  // violations instead. Nothing is read or created: use a key with another
+  // prefix.
+  IDEMPOTENCY_KEY_RESERVED = 21;
+  // The TWAP has more slices than current order-book depth takes. Every slice
+  // must be a valid order of at least min_slice_amount_e18, so the schedule
+  // needs its slice count times that amount, more than the largest amount
+  // current depth absorbs (max_amount_e18): no amount quotes on this
+  // schedule. The error carries max_slices, a slice count to try for the
+  // amount, capped at max_amount_e18: quote again with at most that many
+  // slices, and with at most max_amount_e18. Below two, quote a market Swap
+  // instead, which is priced against the market's own minimum and answers
+  // AMOUNT_OUT_OF_RANGE with limits when the amount is outside them.
+  SLICE_COUNT_EXCEEDS_DEPTH = 22;
 }
 
 // ErrorDetail is attached to Swap errors as an error detail of type
@@ -652,15 +773,68 @@ message ErrorDetail {
   ErrorCode code = 1;
   // IDEMPOTENCY_CONFLICT and SWAP_ALREADY_FINAL only: the Swap bound to the
   // idempotency key, or the Swap that ended.
-  fixed64 swap_id = 2;
+  fixed64 swap_id = 2 [(polyester.api.id_kind) = ID_KIND_SWAP];
   // AMOUNT_OUT_OF_RANGE only: the smallest amount that currently quotes, in
   // 18-decimal units of the source asset. Guidance, not a guarantee.
   polyester.type.v1.U128 min_amount_e18 = 3;
-  // AMOUNT_OUT_OF_RANGE only: the largest amount current depth absorbs in one
-  // order within the market's maximum order quantity, in 18-decimal units of
-  // the source asset. A buy above it would buy more than the maximum order
-  // quantity, so it is refused rather than partly executed.
+  // AMOUNT_OUT_OF_RANGE and SLICE_COUNT_EXCEEDS_DEPTH only: the largest
+  // amount current depth absorbs in one order within the market's maximum
+  // order quantity, in 18-decimal units of the source asset. A buy above it
+  // would buy more than the maximum order quantity, so it is refused rather
+  // than partly executed.
   polyester.type.v1.U128 max_amount_e18 = 4;
+  // OPEN_SWAP_LIMIT only: maximum number of concurrent open Swaps.
+  uint32 max_open_swaps = 5;
+  // AMOUNT_OUT_OF_RANGE for a TWAP of two or more slices, and
+  // SLICE_COUNT_EXCEEDS_DEPTH, only: the smallest amount each slice takes on
+  // the route that set min_amount_e18 (SLICE_COUNT_EXCEEDS_DEPTH: on the
+  // route that set max_slices), under this request's terms, in 18-decimal
+  // units of the source asset. Always set with SLICE_COUNT_EXCEEDS_DEPTH. With
+  // AMOUNT_OUT_OF_RANGE, set only when the amount is below min_amount_e18 and
+  // that route's slices set that minimum: min_amount_e18 is then the slice
+  // count times this amount, more than a Swap of the whole amount at market
+  // needs on that route. Unset for every other AMOUNT_OUT_OF_RANGE: when
+  // min_amount_e18 is what the whole amount needs at market, or the amount
+  // is above max_amount_e18.
+  //
+  // The amount divided by this amount, rounded down, is a slice count to try
+  // in a new quote, not a ceiling. It describes the route that set
+  // min_amount_e18 only: a Swap without a direct market can route through
+  // other assets, and another route may accept more slices of the same
+  // amount. It also applies to schedules of two or more slices only. A
+  // one-slice TWAP or a market Swap is priced as one order against the
+  // market's own minimum, not this one: when the division gives fewer than
+  // two, quote a one-slice TWAP or a market Swap before concluding that a
+  // larger amount is needed.
+  //
+  // The value holds for this request's terms only. With min_amount_out_e18
+  // (CreateSwap), the protection each slice is held to is derived from the
+  // requested amount and that minimum output, so another amount or minimum
+  // output can move the slice minimum either way. Quote again after changing
+  // the amount, the schedule or the protection; never treat the value as
+  // exact for another request.
+  polyester.type.v1.U128 min_slice_amount_e18 = 6;
+  // MIN_AMOUNT_OUT_BELOW_ROUTE_MINIMUM only: the smallest min_amount_out_e18
+  // the route currently accepts, in 18-decimal units of the destination
+  // asset: what fills the smallest order each market of the route accepts,
+  // at least one unit. It can move with prices; show it as guidance, not a
+  // guarantee. The amount can still be outside the market's limits at this
+  // value (AMOUNT_OUT_OF_RANGE). Unset for other codes and for a TWAP of
+  // more than one slice.
+  polyester.type.v1.U128 route_minimum_amount_out_e18 = 7;
+  // SLICE_COUNT_EXCEEDS_DEPTH only: a slice count to try in a new quote, not
+  // a guarantee. It depends on the amount: the requested amount, capped at
+  // max_amount_e18, divided by min_slice_amount_e18, rounded down, so another
+  // amount gives another count. It is fewer than the requested schedule's
+  // slices. A new quote in that many slices can still be refused, for example
+  // PROTECTION_UNACHIEVABLE, since every slice is held to the whole amount's
+  // rate. 0 means the amount is below one slice's minimum, and 1 that it
+  // fills one slice only: quote a market Swap instead, which answers
+  // AMOUNT_OUT_OF_RANGE with limits when the amount is below the market's
+  // minimum. Like min_slice_amount_e18, it describes one route and this
+  // request's terms only: quote again after changing the amount, the
+  // schedule or the protection.
+  uint32 max_slices = 8;
 }
 
 // SwapService converts one asset of an account's Trading balance into another
@@ -679,14 +853,18 @@ message ErrorDetail {
 // Requests are authenticated with a session token or a signed API key. The
 // caller needs the SWAP permission on the account: the trading roles grant it
 // on sub-accounts, and API keys and sub-account policies must include the SWAP
-// action. A Swap's orders also remain subject to the sub-account's spot
-// trading policy.
+// action. A Swap's orders are spot orders, so they also need spot trading:
+// the sub-account's policy and a calling API key's policy must include
+// TRADE_SPOT for every market of the route; SWAP alone does not allow them.
+// QuoteSwap and CreateSwap refuse a Swap either policy would refuse.
 //
 // Follow a Swap with GetSwap until is_terminal is true; a market Swap usually
 // completes within seconds, a TWAP by its deadline. CancelSwap stops a Swap
 // that has not ended: no further slice starts, and what already traded
 // stays traded. ListSwaps finds an account's Swaps again, those that have
-// not ended among them.
+// not ended among them. Every Swap these return carries a version: keep
+// the copy with the higher one. A Swap lists its 50 most recent orders;
+// ListSwapOrders reads the rest.
 service SwapService {
   option (polyester.api.docs_group) = "trading";
 
@@ -694,17 +872,35 @@ service SwapService {
   // taker fee. Nothing is reserved.
   //
   // Errors:
-  // - INVALID_ARGUMENT: malformed request, AMOUNT_OUT_OF_RANGE or
-  //   INVALID_SUBACCOUNT_ID.
+  // - INVALID_ARGUMENT: malformed request, AMOUNT_OUT_OF_RANGE,
+  //   SLICE_COUNT_EXCEEDS_DEPTH or INVALID_SUBACCOUNT_ID.
   // - FAILED_PRECONDITION: ROUTE_UNSUPPORTED, DIRECTION_UNSUPPORTED,
   //   PROTECTION_UNACHIEVABLE or SUBACCOUNT_INACTIVE.
   // - NOT_FOUND: SUBACCOUNT_NOT_FOUND.
-  // - PERMISSION_DENIED: SWAP_NOT_PERMITTED.
+  // - PERMISSION_DENIED: SWAP_NOT_PERMITTED; or, when the route's markets
+  //   are not all allowed spot trading (TRADE_SPOT), API_KEY_SPOT_TRADING_NOT_PERMITTED
+  //   (the calling API key's policy, named first) or
+  //   SUBACCOUNT_SPOT_TRADING_NOT_PERMITTED (the sub-account's policy).
   // - UNAVAILABLE: QUOTE_UNAVAILABLE or SERVICE_UNAVAILABLE; retry later.
+  // - INTERNAL: INTERNAL_ERROR.
   // - UNAUTHENTICATED: missing or invalid credentials.
   rpc QuoteSwap(QuoteSwapRequest) returns (QuoteSwapResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "ROUTE_UNSUPPORTED";
+    option (polyester.api.error_codes) = "AMOUNT_OUT_OF_RANGE";
+    option (polyester.api.error_codes) = "QUOTE_UNAVAILABLE";
+    option (polyester.api.error_codes) = "PROTECTION_UNACHIEVABLE";
+    option (polyester.api.error_codes) = "INVALID_SUBACCOUNT_ID";
+    option (polyester.api.error_codes) = "SUBACCOUNT_NOT_FOUND";
+    option (polyester.api.error_codes) = "SUBACCOUNT_INACTIVE";
+    option (polyester.api.error_codes) = "SWAP_NOT_PERMITTED";
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
+    option (polyester.api.error_codes) = "DIRECTION_UNSUPPORTED";
+    option (polyester.api.error_codes) = "SUBACCOUNT_SPOT_TRADING_NOT_PERMITTED";
+    option (polyester.api.error_codes) = "API_KEY_SPOT_TRADING_NOT_PERMITTED";
+    option (polyester.api.error_codes) = "INTERNAL_ERROR";
+    option (polyester.api.error_codes) = "SLICE_COUNT_EXCEEDS_DEPTH";
     option (gnostic.openapi.v3.operation) = {
       summary: "Quote Swap"
       description: "Price a Swap of the account's Trading balance without reserving anything."
@@ -720,20 +916,52 @@ service SwapService {
   // by repeating the request unchanged.
   //
   // Errors:
-  // - INVALID_ARGUMENT: malformed request, AMOUNT_OUT_OF_RANGE or
-  //   INVALID_SUBACCOUNT_ID.
+  // - INVALID_ARGUMENT: malformed request, AMOUNT_OUT_OF_RANGE,
+  //   SLICE_COUNT_EXCEEDS_DEPTH, MIN_AMOUNT_OUT_BELOW_ROUTE_MINIMUM,
+  //   INVALID_SUBACCOUNT_ID or, for an
+  //   otherwise valid request, IDEMPOTENCY_KEY_RESERVED (a key starting
+  //   "aw:").
   // - FAILED_PRECONDITION: ROUTE_UNSUPPORTED, DIRECTION_UNSUPPORTED,
   //   PROTECTION_UNACHIEVABLE, QUOTE_EXPIRED or SUBACCOUNT_INACTIVE; nothing is
   //   created.
   // - ALREADY_EXISTS: IDEMPOTENCY_CONFLICT; the original Swap stands.
+  // - RESOURCE_EXHAUSTED: OPEN_SWAP_LIMIT. Each funding account may have
+  //   50 open Swaps, including market Swaps, TWAPs and auto-withdraw
+  //   conversions. Retry the same key once a Swap ends, refreshing an
+  //   expired quote. A previously accepted key still returns its Swap.
   // - NOT_FOUND: SUBACCOUNT_NOT_FOUND.
-  // - PERMISSION_DENIED: SWAP_NOT_PERMITTED.
-  // - UNAVAILABLE, DEADLINE_EXCEEDED: QUOTE_UNAVAILABLE, SERVICE_UNAVAILABLE
-  //   or an unknown outcome; retry the same request.
+  // - PERMISSION_DENIED: SWAP_NOT_PERMITTED; or, when the route's markets
+  //   are not all allowed spot trading (TRADE_SPOT), API_KEY_SPOT_TRADING_NOT_PERMITTED
+  //   (the calling API key's policy, named first) or
+  //   SUBACCOUNT_SPOT_TRADING_NOT_PERMITTED (the sub-account's policy);
+  //   nothing is created.
+  // - UNAVAILABLE: QUOTE_UNAVAILABLE or SERVICE_UNAVAILABLE; retry the same
+  //   request.
+  // - DEADLINE_EXCEEDED: the outcome may be unknown; retry the same request.
+  // - INTERNAL: INTERNAL_ERROR; nothing is created.
   // - UNAUTHENTICATED: missing or invalid credentials.
   rpc CreateSwap(CreateSwapRequest) returns (CreateSwapResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "ROUTE_UNSUPPORTED";
+    option (polyester.api.error_codes) = "AMOUNT_OUT_OF_RANGE";
+    option (polyester.api.error_codes) = "QUOTE_UNAVAILABLE";
+    option (polyester.api.error_codes) = "PROTECTION_UNACHIEVABLE";
+    option (polyester.api.error_codes) = "QUOTE_EXPIRED";
+    option (polyester.api.error_codes) = "IDEMPOTENCY_CONFLICT";
+    option (polyester.api.error_codes) = "INVALID_SUBACCOUNT_ID";
+    option (polyester.api.error_codes) = "SUBACCOUNT_NOT_FOUND";
+    option (polyester.api.error_codes) = "SUBACCOUNT_INACTIVE";
+    option (polyester.api.error_codes) = "SWAP_NOT_PERMITTED";
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
+    option (polyester.api.error_codes) = "DIRECTION_UNSUPPORTED";
+    option (polyester.api.error_codes) = "OPEN_SWAP_LIMIT";
+    option (polyester.api.error_codes) = "SUBACCOUNT_SPOT_TRADING_NOT_PERMITTED";
+    option (polyester.api.error_codes) = "API_KEY_SPOT_TRADING_NOT_PERMITTED";
+    option (polyester.api.error_codes) = "MIN_AMOUNT_OUT_BELOW_ROUTE_MINIMUM";
+    option (polyester.api.error_codes) = "INTERNAL_ERROR";
+    option (polyester.api.error_codes) = "IDEMPOTENCY_KEY_RESERVED";
+    option (polyester.api.error_codes) = "SLICE_COUNT_EXCEEDS_DEPTH";
     option (gnostic.openapi.v3.operation) = {
       summary: "Create Swap"
       description: "Create and execute a Swap of the account's Trading balance, or return the Swap of an idempotency key."
@@ -741,19 +969,26 @@ service SwapService {
     };
   }
 
-  // GetSwap returns one of the caller's Swaps by swap_id or idempotency key.
+  // GetSwap reads every purpose by swap_id. An idempotency key selects USER.
   // It needs the SWAP permission on the Swap's funding account; the Swaps of
   // a sub-account that is not active can still be read.
   //
   // Errors:
   // - INVALID_ARGUMENT: malformed selector.
-  // - NOT_FOUND: SWAP_NOT_FOUND.
+  // - NOT_FOUND: SWAP_NOT_FOUND, or SUBACCOUNT_NOT_FOUND if the funding
+  //   sub-account no longer exists.
   // - PERMISSION_DENIED: SWAP_NOT_PERMITTED.
   // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry later.
+  // - INTERNAL: INTERNAL_ERROR.
   // - UNAUTHENTICATED: missing or invalid credentials.
   rpc GetSwap(GetSwapRequest) returns (GetSwapResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "SWAP_NOT_FOUND";
+    option (polyester.api.error_codes) = "SUBACCOUNT_NOT_FOUND";
+    option (polyester.api.error_codes) = "SWAP_NOT_PERMITTED";
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
+    option (polyester.api.error_codes) = "INTERNAL_ERROR";
     option (gnostic.openapi.v3.operation) = {
       summary: "Get Swap"
       description: "Get one Swap by identifier or by idempotency key."
@@ -792,17 +1027,26 @@ service SwapService {
   //
   // Errors:
   // - INVALID_ARGUMENT: malformed request.
-  // - NOT_FOUND: SWAP_NOT_FOUND.
+  // - NOT_FOUND: SWAP_NOT_FOUND, or SUBACCOUNT_NOT_FOUND if the funding
+  //   sub-account no longer exists.
   // - FAILED_PRECONDITION: SWAP_ALREADY_FINAL when the Swap ended with no
-  //   cancel recorded (also after its deadline); SWAP_NOT_CANCELABLE for an
-  //   auto-withdraw conversion.
+  //   cancel recorded (also after its deadline); SWAP_NOT_CANCELABLE for a
+  //   conversion managed by automatic withdrawal, yield routing or emergency fund disposal.
   // - PERMISSION_DENIED: SWAP_NOT_PERMITTED.
-  // - UNAVAILABLE, DEADLINE_EXCEEDED: SERVICE_UNAVAILABLE or an unknown
-  //   outcome; retry the same request.
+  // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry the same request.
+  // - DEADLINE_EXCEEDED: the outcome may be unknown; retry the same request.
+  // - INTERNAL: INTERNAL_ERROR; nothing is canceled.
   // - UNAUTHENTICATED: missing or invalid credentials.
   rpc CancelSwap(CancelSwapRequest) returns (CancelSwapResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "SWAP_NOT_FOUND";
+    option (polyester.api.error_codes) = "SUBACCOUNT_NOT_FOUND";
+    option (polyester.api.error_codes) = "SWAP_NOT_PERMITTED";
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
+    option (polyester.api.error_codes) = "SWAP_ALREADY_FINAL";
+    option (polyester.api.error_codes) = "SWAP_NOT_CANCELABLE";
+    option (polyester.api.error_codes) = "INTERNAL_ERROR";
     option (gnostic.openapi.v3.operation) = {
       summary: "Cancel Swap"
       description: "Cancel a Swap that has not ended: no further slice starts, and what already traded stays traded."
@@ -830,13 +1074,52 @@ service SwapService {
   // - NOT_FOUND: SUBACCOUNT_NOT_FOUND.
   // - PERMISSION_DENIED: SWAP_NOT_PERMITTED.
   // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry later.
+  // - INTERNAL: INTERNAL_ERROR.
   // - UNAUTHENTICATED: missing or invalid credentials.
   rpc ListSwaps(ListSwapsRequest) returns (ListSwapsResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "INVALID_SUBACCOUNT_ID";
+    option (polyester.api.error_codes) = "SUBACCOUNT_NOT_FOUND";
+    option (polyester.api.error_codes) = "SWAP_NOT_PERMITTED";
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
+    option (polyester.api.error_codes) = "INTERNAL_ERROR";
     option (gnostic.openapi.v3.operation) = {
       summary: "List Swaps"
       description: "List the Swaps funded by one account, newest first, optionally only those that have not ended."
+      tags: "Swap"
+    };
+  }
+
+  // ListSwapOrders lists every spot order of one of the caller's Swaps,
+  // newest first, in pages: a Swap itself lists only its 50 most recent. It
+  // needs what GetSwap needs: the SWAP permission on the Swap's funding
+  // account, and it reads the Swaps of a sub-account that is not active too.
+  // Each page continues strictly after the last order of the page before
+  // it, so a listing never repeats an order and never skips one placed
+  // before it started; an order placed while a listing is under way appears
+  // only when listing starts again. Orders are as they are when their page
+  // is read.
+  //
+  // Errors:
+  // - INVALID_ARGUMENT: malformed request or page_token.
+  // - NOT_FOUND: SWAP_NOT_FOUND, or SUBACCOUNT_NOT_FOUND if the funding
+  //   sub-account no longer exists.
+  // - PERMISSION_DENIED: SWAP_NOT_PERMITTED.
+  // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry later.
+  // - INTERNAL: INTERNAL_ERROR.
+  // - UNAUTHENTICATED: missing or invalid credentials.
+  rpc ListSwapOrders(ListSwapOrdersRequest) returns (ListSwapOrdersResponse) {
+    option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "SWAP_NOT_FOUND";
+    option (polyester.api.error_codes) = "SUBACCOUNT_NOT_FOUND";
+    option (polyester.api.error_codes) = "SWAP_NOT_PERMITTED";
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
+    option (polyester.api.error_codes) = "INTERNAL_ERROR";
+    option (gnostic.openapi.v3.operation) = {
+      summary: "List Swap Orders"
+      description: "List every spot order of one Swap, newest first, in pages."
       tags: "Swap"
     };
   }

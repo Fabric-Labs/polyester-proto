@@ -13,7 +13,7 @@ option (gnostic.openapi.v3.document) = {
   tags: [
     {
       name: "QuickSwap Explorer"
-      description: "Public, read-only view of completed QuickSwaps across every broker, and their aggregate statistics."
+      description: "Public, read-only access to completed QuickSwaps, their aggregate statistics and referral code status."
     }
   ]
 };
@@ -43,7 +43,8 @@ message ExplorerDeposit {
 message ExplorerWithdrawal {
   // Destination-network transaction that paid the output, in the network's
   // canonical text form, as GetQuickSwap reports it in Withdrawal.tx_hash.
-  // Like there, it can be corrected for up to 24 hours after completed_at.
+  // Like there, it can be corrected for 24 hours after the completion was
+  // recorded, never less than 24 hours after completed_at.
   string tx_hash = 1;
   // Address the output was paid to, in the destination network's canonical
   // text form (for example lowercase hex on EVM networks), without a
@@ -53,13 +54,20 @@ message ExplorerWithdrawal {
 
 // ExplorerQuickSwap is the public view of one completed QuickSwap. Besides
 // its assets, amounts and markets, it carries the transactions and
-// addresses of its deposit and destination payout. It never carries a
-// destination tag or memo, a return or refund address or transaction, the
-// broker, a fee, an idempotency key or the quote. Fields may be added;
-// clients ignore the ones they do not know.
+// addresses of its deposit and destination payout, and the network fees
+// withheld from them. It never carries a destination tag or memo, a return
+// or refund address or transaction, the broker, a service, broker,
+// affiliate or referral fee, an idempotency key or the quote. Fields may be
+// added; clients ignore the ones they do not know.
+//
+// Each amount and USD value states its basis. The deposit's USD value is
+// after the deposit network fee: source_amount less deposit_network_fee.
+// The delivery's USD value is before the withdrawal network fee, of the
+// amount destination_valued_amount states: pair destination_value_usd with
+// it, not with destination_amount.
 message ExplorerQuickSwap {
   // Public QuickSwap identifier.
-  fixed64 swap_id = 1;
+  fixed64 swap_id = 1 [(polyester.api.id_kind) = ID_KIND_QUICK_SWAP];
   // When the QuickSwap completed: its destination payout was final.
   google.protobuf.Timestamp completed_at = 2;
   // Source asset and network, as an AssetChainVariant.zipped_asset_id from
@@ -69,10 +77,10 @@ message ExplorerQuickSwap {
   // from GET /v1/chain/deposit-withdraw/config.
   uint32 destination_zipped_asset_id = 4;
   // Amount deposited, in source token units, before the deposit network
-  // fee.
+  // fee: what reached the deposit address.
   TokenAmount source_amount = 5;
   // Amount delivered to the destination, in destination token units, after
-  // the withdrawal network fee.
+  // the withdrawal network fee: what the destination address received.
   TokenAmount destination_amount = 6;
   // Markets traded, in route order: one for a direct route, two for a route
   // through an intermediate asset, none for a bridge, which moves one asset
@@ -84,17 +92,45 @@ message ExplorerQuickSwap {
   // The finalized payouts to the destination, oldest first: one in
   // practice. destination_amount is their total.
   repeated ExplorerWithdrawal withdrawals = 9;
-  // USD value of the deposit taken into execution, fixed when it was taken
-  // in, as QuickSwap.deposited_value_usd: in base units of 18 decimals,
-  // rounded down, never repriced. Unset when it has none: not valued by a
-  // current price in time, or from before USD values existed; never zero
-  // for unknown.
+  // USD value of the deposit taken into execution, after the deposit
+  // network fee (source_amount less deposit_network_fee, in source token
+  // units rounded down), fixed when it was taken in, as
+  // QuickSwap.deposited_value_usd: in base units of 18 decimals, rounded
+  // down, never repriced. Unset when it has none: not
+  // valued by a current price in time, or from before USD values existed;
+  // never zero for unknown.
   TokenAmount source_value_usd = 10;
-  // USD value of what the destination was paid, fixed when its payout was
-  // requested, as QuickSwap.delivered_value_usd. Like source_value_usd, it
-  // is unset when it has none, and can be set a few minutes after
-  // completed_at.
+  // USD value of the destination payout before the withdrawal network fee,
+  // as QuickSwap.delivered_value_usd: the value of the payout amount at the
+  // time the value was recorded, which destination_valued_amount states.
+  // Like source_value_usd, it is unset when it has none, never repriced,
+  // and can be set a few minutes after completed_at.
   TokenAmount destination_value_usd = 11;
+  // Network fee withheld from the deposit on the source network when it
+  // was taken in, in source token units, as Deposit.network_fee of the
+  // deposit listed in deposits: source_amount less this fee is the amount
+  // source_value_usd values, rounded down to the token's smallest unit.
+  // Zero when none was charged; unset when it was not recorded.
+  TokenAmount deposit_network_fee = 12;
+  // Network fee withheld from the destination payout on the destination
+  // network, in destination token units: the total of Withdrawal.network_fee
+  // over the payouts destination_amount totals, so destination_amount plus
+  // this fee is what those payouts withdrew. Zero when none was charged;
+  // unset when a payout's fee was not recorded.
+  TokenAmount withdrawal_network_fee = 13;
+  // Amount destination_value_usd values, in destination token units,
+  // rounded down: the destination payout amount before the withdrawal
+  // network fee at the time the USD value was recorded. Usually
+  // destination_amount plus withdrawal_network_fee, up to that rounding. It
+  // differs only when the payout did not pay and was sent again for another
+  // amount after the value was recorded, as destination_value_usd is never
+  // repriced; a payout sent again before then is valued at its new amount.
+  // Unset when destination_value_usd is, and when the amount it valued was
+  // not recorded, as for QuickSwaps valued before this field existed. The
+  // amount destination_value_usd values is then unknown: do not pair that
+  // value with destination_amount plus withdrawal_network_fee or any other
+  // amount, and do not derive a fee from it.
+  TokenAmount destination_valued_amount = 14;
 }
 
 // ListCompletedQuickSwapsRequest lists completed QuickSwaps of every broker,
@@ -197,7 +233,7 @@ message ListCompletedQuickSwapsResponse {
 message GetCompletedQuickSwapRequest {
   // Public QuickSwap identifier. 0, which no QuickSwap has, is
   // SWAP_NOT_FOUND like any other identifier no completed QuickSwap has.
-  fixed64 swap_id = 1;
+  fixed64 swap_id = 1 [(polyester.api.id_kind) = ID_KIND_QUICK_SWAP];
 }
 
 // GetCompletedQuickSwapResponse returns one completed QuickSwap.
@@ -249,10 +285,10 @@ enum QuickSwapStatsBucketSize {
 // nothing in this period.
 //
 // USD values are decimal strings of base units of 18 decimals, rounded down,
-// and fixed when each amount happened: a deposit when it was taken into
-// execution, a delivery when its payout was requested and a fee when it was
-// charged. Each is valued once, within minutes, and never repriced, so a
-// past period keeps its value. An amount without a USD value is left out of
+// and fixed when each amount is eligible: a deposit when it is taken into
+// execution, a delivery when its payout withdrawal is requested and a fee
+// when the charge is recorded. Each is valued once, within minutes, and
+// never repriced. An amount without a USD value is left out of
 // the USD sums and counted in unvalued_count or fees_unvalued_count: a
 // count equal to the amounts counted means none was valued.
 message QuickSwapStatsTotals {
@@ -263,9 +299,12 @@ message QuickSwapStatsTotals {
   // destination_volume_usd: not valued by a current price in time, or from
   // before USD values existed.
   uint32 unvalued_count = 2;
-  // USD value of the deposited amounts that have one.
+  // USD value of the deposited amounts that have one, after the deposit
+  // network fee, as ExplorerQuickSwap.source_value_usd.
   string source_volume_usd = 3;
-  // USD value of the delivered amounts that have one.
+  // USD value of the delivered amounts that have one, before the withdrawal
+  // network fee, each at the payout amount when its value was recorded, as
+  // ExplorerQuickSwap.destination_value_usd.
   string destination_volume_usd = 4;
   // USD value of the fees that have one.
   string fees_usd = 5;
@@ -383,6 +422,35 @@ message GetQuickSwapStatsResponse {
   google.protobuf.Timestamp as_of = 12;
 }
 
+// ReferralCodeStatus says whether a referral link can refer a visitor now.
+enum ReferralCodeStatus {
+  // No answer. Never returned.
+  CODE_STATUS_UNSPECIFIED = 0;
+  // The code can refer a visitor, even if the partner has replaced it.
+  CODE_STATUS_VALID = 1;
+  // No referral partner has held this code.
+  CODE_STATUS_UNKNOWN = 2;
+  // The code is empty or does not follow the referral code format.
+  CODE_STATUS_INVALID_FORMAT = 3;
+  // The partner cannot currently receive credit for a new referral.
+  CODE_STATUS_PARTNER_NOT_ACTIVE = 4;
+}
+
+// GetReferralCodeStatusRequest checks one code from a referral link.
+message GetReferralCodeStatusRequest {
+  // Input is case-insensitive and limited to 64 bytes. After trimming
+  // surrounding whitespace and lowercasing, a valid code has 4 to 16
+  // ASCII characters (a-z, 0-9 and single hyphens) and starts and ends
+  // with a letter or digit.
+  string code = 1 [(buf.validate.field).string.max_bytes = 64];
+}
+
+// GetReferralCodeStatusResponse reports only the code's current usability.
+message GetReferralCodeStatusResponse {
+  // Only CODE_STATUS_VALID means a visitor can be referred with this code.
+  ReferralCodeStatus status = 1;
+}
+
 // QuickSwapExplorerService is the public, read-only view of QuickSwaps, over
 // ConnectRPC and REST. It needs no credentials and lists QuickSwaps of every
 // broker, Polyester's own QuickSwap app included.
@@ -390,10 +458,11 @@ message GetQuickSwapStatsResponse {
 // Only completed QuickSwaps are shown, listed or read by swap_id: one in
 // progress, refunded, returned or expired never is. Each shows its assets
 // and networks, the amounts deposited and delivered with their USD values
-// fixed when they happened, the markets traded, and the transactions and
-// addresses of its deposit and destination payout, as public on their
-// networks. It shows no memo or destination tag, no return or refund
-// address and nothing about the broker (see ExplorerQuickSwap).
+// fixed when they happened, the network fees withheld from the deposit and
+// the payout, the markets traded, and the transactions and addresses of its
+// deposit and destination payout, as public on their networks. It shows no
+// memo or destination tag, no return or refund address and nothing about
+// the broker or its fees (see ExplorerQuickSwap).
 //
 // GetQuickSwapStats aggregates the same completed QuickSwaps over a window:
 // totals with exact amounts per asset, a time series of counts and USD
@@ -401,6 +470,8 @@ message GetQuickSwapStatsResponse {
 //
 // QuickSwaps created before the Explorer launched are listed, but never
 // match an asset filter and are not counted in statistics.
+//
+// GetReferralCodeStatus checks a referral link over ConnectRPC.
 //
 // Calls are rate limited per client address: over the limit a call fails
 // with RESOURCE_EXHAUSTED and a Retry-After header.
@@ -448,6 +519,8 @@ service QuickSwapExplorerService {
   // GetQuickSwapStats returns the activity of completed QuickSwaps of every
   // broker over a window: its totals and the previous window's, a time
   // series and every route's totals.
+  // Both windows count only QuickSwaps created after the most recent reset.
+  // Resets apply to Devnet only. Mainnet is never reset.
   //
   // Each window's outcome is shared for about a minute: an error too is
   // returned for up to a minute before the statistics are read again.
@@ -455,13 +528,32 @@ service QuickSwapExplorerService {
   // Errors:
   // - INVALID_ARGUMENT: no window, or an unknown one.
   // - INTERNAL: STATS_INCOMPLETE when a completed QuickSwap in the window
-  //   lacks its deposited or delivered amount; the error names its swap_id.
+  //   lacks its deposited or delivered amount, or reports an asset's amount
+  //   in decimals other than the window's other QuickSwaps in that asset; the
+  //   error names its swap_id.
   rpc GetQuickSwapStats(GetQuickSwapStatsRequest) returns (GetQuickSwapStatsResponse) {
     option (polyester.api.public) = true;
     option (polyester.api.error_codes) = "STATS_INCOMPLETE";
     option (gnostic.openapi.v3.operation) = {
       summary: "Get QuickSwap statistics"
       description: "Get totals, a time series and per-route totals of completed QuickSwaps of every broker over a window."
+      tags: "QuickSwap Explorer"
+    };
+  }
+
+  // GetReferralCodeStatus checks whether a code can refer a visitor before
+  // the app saves it. This check needs no quote and reserves nothing.
+  // A QuickSwap checks the code again when it is created.
+  //
+  // Errors:
+  // - INVALID_ARGUMENT: code longer than 64 bytes, or REFERRAL_NOT_SUPPORTED
+  //   when no referral program is active.
+  rpc GetReferralCodeStatus(GetReferralCodeStatusRequest) returns (GetReferralCodeStatusResponse) {
+    option (polyester.api.public) = true;
+    option (polyester.api.error_codes) = "REFERRAL_NOT_SUPPORTED";
+    option (gnostic.openapi.v3.operation) = {
+      summary: "Check a referral link"
+      description: "Check whether a referral code can refer a visitor now, without requesting a quote."
       tags: "QuickSwap Explorer"
     };
   }

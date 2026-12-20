@@ -63,9 +63,15 @@ enum ProfitAndLossNotice {
   // No USD price was available for some deposits, withdrawals or transfers,
   // so the day's net flow and the returns that need it are omitted.
   PROFIT_AND_LOSS_NOTICE_FLOW_UNVALUED = 6;
-  // Fewer than 7 daily returns are available in the period, so the Sharpe
-  // ratio is omitted. return_days says how many there are.
+  // Fewer than 14 usable daily returns are available for the Sharpe ratio.
+  // The ratio is omitted; sharpe_days gives its sample size.
   PROFIT_AND_LOSS_NOTICE_SHARPE_INSUFFICIENT_DAYS = 7;
+  // Order history does not cover the period. Closed-sell figures are omitted.
+  PROFIT_AND_LOSS_NOTICE_CLOSED_TRADE_COVERAGE_UNAVAILABLE = 8;
+  // Closed-sell figures are awaiting their first publication.
+  PROFIT_AND_LOSS_NOTICE_CLOSED_TRADES_PENDING_PUBLICATION = 9;
+  // The Sharpe ratio is undefined because the account's daily returns did not vary.
+  PROFIT_AND_LOSS_NOTICE_SHARPE_ZERO_VARIANCE = 10;
 }
 
 // MarketProfitAndLoss is the realized side of one spot market in a period.
@@ -106,12 +112,13 @@ message HoldingProfitAndLoss {
   // Average entry price in USD per unit: cost_usd divided by the quantity with
   // a known cost. Omitted when no quantity has a known cost.
   optional string entry_price_usd = 5;
-  // Current USD price per unit used for unrealized PnL. Omitted when not
-  // available.
+  // Current USD price per unit at mark_time, including for holdings with
+  // unknown cost. Multiply by position_quantity to value the whole holding.
+  // Omitted when the price is unavailable.
   optional string mark_price_usd = 6;
   // Unrealized PnL in USD: the quantity with a known cost valued at
   // mark_price_usd, minus cost_usd. Signed base-10 decimal string. Omitted
-  // when mark_price_usd is.
+  // when the mark is unavailable or no quantity has a known cost.
   optional string unrealized_pnl_usd = 7;
 }
 
@@ -119,10 +126,11 @@ message HoldingProfitAndLoss {
 message ProductProfitAndLoss {
   // Product.
   ProfitAndLossProduct product = 1;
-  // Realized PnL in USD of the product's trades in the period, after fees.
-  // Signed base-10 decimal string.
+  // Realized PnL in USD of the product's trades and dust conversions in the
+  // period, after fees. Signed base-10 decimal string.
   string realized_pnl_usd = 2;
-  // Fees paid net of rebates in USD. Signed base-10 decimal string.
+  // Fees paid net of rebates in USD, dust conversion fees included. Signed
+  // base-10 decimal string.
   string fees_usd = 3;
   // Traded volume in USD. Non-negative base-10 decimal string.
   string volume_usd = 4;
@@ -134,7 +142,7 @@ message GetProfitAndLossRequest {
   // API key reads the main account together with every subaccount it owns,
   // and a subaccount API key reads its own subaccount. A main-account API key
   // may name a subaccount its main account owns.
-  optional fixed64 subaccount_id = 1 [(buf.validate.field).fixed64.gt = 0];
+  optional fixed64 subaccount_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT, (buf.validate.field).fixed64.gt = 0];
   // Period to report.
   ProfitAndLossWindow window = 2 [
     (buf.validate.field).required = true,
@@ -163,8 +171,8 @@ message GetProfitAndLossResponse {
   // withdrawals and transfers neutral. Signed base-10 decimal string.
   // Omitted when a price it needs is not available.
   optional string pnl_usd = 4;
-  // Realized PnL in USD of the period's trades, after fees. Signed base-10
-  // decimal string.
+  // Realized PnL in USD of the period's trades and dust conversions, after
+  // fees. Signed base-10 decimal string.
   string realized_pnl_usd = 5;
   // Change in unrealized PnL in USD from the period's start to now, net of
   // transfers in and out. Signed base-10 decimal string. Omitted when a
@@ -173,15 +181,16 @@ message GetProfitAndLossResponse {
   // Unrealized PnL in USD of the holdings now. Signed base-10 decimal
   // string. Omitted when a price it needs is not available.
   optional string unrealized_pnl_usd = 7;
-  // Fees paid in the period net of rebates, in USD. Signed base-10 decimal
-  // string.
+  // Fees paid in the period net of rebates, in USD, dust conversion fees
+  // included. Signed base-10 decimal string.
   string fees_usd = 8;
   // Traded volume in the period, in USD. Non-negative base-10 decimal
   // string.
   string volume_usd = 9;
   // PnL by product.
   repeated ProductProfitAndLoss products = 10;
-  // Realized PnL by market, ordered by symbol_id.
+  // Realized PnL by market, ordered by symbol_id. A dust conversion is in no
+  // market.
   repeated MarketProfitAndLoss markets = 11;
   // Assets held now, ordered by asset_id.
   repeated HoldingProfitAndLoss holdings = 12;
@@ -198,15 +207,15 @@ message DailyProfitAndLoss {
   // neutral. Signed base-10 decimal string. Omitted when a price it needs is
   // not available.
   optional string pnl_usd = 2;
-  // Realized PnL in USD of the day's trades, after fees. Signed base-10
-  // decimal string.
+  // Realized PnL in USD of the day's trades and dust conversions, after
+  // fees. Signed base-10 decimal string.
   string realized_pnl_usd = 3;
   // Unrealized PnL in USD of the holdings at the day's close. Signed base-10
   // decimal string. Omitted when a price it needs is not available, as for
   // today before it closes.
   optional string unrealized_pnl_at_close_usd = 4;
-  // Fees paid in the day net of rebates, in USD. Signed base-10 decimal
-  // string.
+  // Fees paid in the day net of rebates, in USD, dust conversion fees
+  // included. Signed base-10 decimal string.
   string fees_usd = 5;
   // Traded volume in the day, in USD. Non-negative base-10 decimal string.
   string volume_usd = 6;
@@ -228,21 +237,44 @@ message DailyProfitAndLoss {
   // Net external flows of the day in USD: deposits and transfers in, minus
   // withdrawals and transfers out, each valued at the USD price when it
   // settled. Transfers between the main account and its own subaccounts
-  // count for a single subaccount and cancel out for the main account.
-  // Signed base-10 decimal string. Omitted when a price it needs is not
-  // available.
+  // count for a single subaccount and cancel out for the main account. A
+  // dust conversion is not a flow. Signed base-10 decimal string. Omitted
+  // when a price it needs is not available.
   optional string net_flow_usd = 11;
+  // Closed sells with known cost and a USD value, including break-even sells.
+  optional uint64 closed_trade_count = 12;
+  // Closed sells with strictly positive profit after their share of fees.
+  optional uint64 winning_trade_count = 13;
+  // Completed sells for which every unit had unknown cost.
+  optional uint64 untracked_closed_trade_count = 14;
+  // Completed sells whose earlier orders precede available order history.
+  optional uint64 pre_coverage_closed_trade_count = 15;
+  // Completed known-cost sells for which a USD price was unavailable.
+  optional uint64 unvalued_closed_trade_count = 16;
+  // Winning sells as a percentage of closed_trade_count. Decimal string, absent when the count is zero or unavailable.
+  optional string win_rate_pct = 17;
+  // Largest percentage decline in the flow-adjusted return since the first
+  // requested day, through this UTC close. Omitted before a final close,
+  // before funding, or when equity or net flow is unavailable in the period.
+  optional string max_drawdown_pct = 18;
+  // Annualized Sharpe ratio at this final close, using the trailing 30 UTC
+  // days from start_time onward. See GetTradingStatisticsResponse.sharpe.
+  optional string sharpe = 19;
+  // Usable daily returns in this close's Sharpe sample (0 to 30).
+  uint32 sharpe_days = 20;
 }
 
 // ListDailyProfitAndLossRequest selects the account and days.
 message ListDailyProfitAndLossRequest {
   // Optional public subaccount ID, selected as for
   // GetProfitAndLossRequest.subaccount_id.
-  optional fixed64 subaccount_id = 1 [(buf.validate.field).fixed64.gt = 0];
+  optional fixed64 subaccount_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT, (buf.validate.field).fixed64.gt = 0];
   // First day (UTC), inclusive: 00:00 UTC of a day.
   google.protobuf.Timestamp start_time = 2 [(buf.validate.field).required = true];
   // Day after the last one (UTC), exclusive: 00:00 UTC of a day, at most 366
-  // days after start_time.
+  // days after start_time. Days after the current UTC day are not listed: a
+  // range that runs past today ends with today, and a range that starts after
+  // today returns no days.
   google.protobuf.Timestamp end_time = 3 [(buf.validate.field).required = true];
   // Maximum days to return; 0 means 31. At most 366.
   uint32 limit = 4 [(buf.validate.field).uint32.lte = 366];
@@ -253,27 +285,47 @@ message ListDailyProfitAndLossRequest {
 }
 
 // ListDailyProfitAndLossResponse is a page of days, oldest first. Every day
-// of the range is listed, days without activity included.
+// of the range through the current UTC day is listed, days without activity
+// included. Days after the current UTC day are not listed.
 message ListDailyProfitAndLossResponse {
   // Days, oldest first.
   repeated DailyProfitAndLoss days = 1;
   // Opaque cursor for the next page. Empty when no more results exist.
   string next_page_token = 2 [(buf.validate.field).string.max_len = 512];
-  // When the figures were last published (UTC). Trades and transfers settled
-  // shortly before may not be included yet.
+  // Time through which the inputs of the latest PnL publication were observed
+  // (UTC). A sell closing can advance it after settlement and transfers are
+  // verified, even when amounts stay the same. A burst can share one update.
+  // Unchanged input positions keep the same timestamp for a history-only update.
   google.protobuf.Timestamp as_of = 3;
+  // Time through which inputs for the closed sells were observed (UTC). Present
+  // exactly when closed counts are present, at or before as_of. Compare both
+  // timestamps: sells closed between them can affect realized PnL and win rate
+  // differently.
+  google.protobuf.Timestamp closed_trades_as_of = 4;
+}
+
+// TradingStatisticsRange selects UTC days for one run of a trading strategy.
+message TradingStatisticsRange {
+  // First UTC day, inclusive, at 00:00 UTC. Must be today or earlier.
+  google.protobuf.Timestamp start_time = 1 [(buf.validate.field).required = true];
+  // First UTC day to leave out, at 00:00 UTC and after start_time.
+  // Omit to include the latest published day. A later end is capped there.
+  google.protobuf.Timestamp end_time = 2;
 }
 
 // GetTradingStatisticsRequest selects the account and period.
 message GetTradingStatisticsRequest {
   // Optional public subaccount ID, selected as for
   // GetProfitAndLossRequest.subaccount_id.
-  optional fixed64 subaccount_id = 1 [(buf.validate.field).fixed64.gt = 0];
-  // Period to report.
-  ProfitAndLossWindow window = 2 [
-    (buf.validate.field).required = true,
-    (buf.validate.field).enum.defined_only = true
-  ];
+  optional fixed64 subaccount_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT, (buf.validate.field).fixed64.gt = 0];
+  // Exactly one fixed window or explicit UTC interval is required.
+  oneof period {
+    option (buf.validate.oneof).required = true;
+    // Fixed period ending on the latest day.
+    ProfitAndLossWindow window = 2 [(buf.validate.field).enum = {defined_only: true, not_in: [0]}];
+    // Explicit interval for both trading activity and daily returns.
+    TradingStatisticsRange range = 5;
+  }
   // Optional product filter; PROFIT_AND_LOSS_PRODUCT_UNSPECIFIED means every
   // product.
   ProfitAndLossProduct product = 3 [(buf.validate.field).enum.defined_only = true];
@@ -286,17 +338,20 @@ message GetTradingStatisticsRequest {
 message GetTradingStatisticsResponse {
   // Start of the period (UTC), inclusive.
   google.protobuf.Timestamp window_start = 1;
-  // When the figures were last published (UTC). Trades settled shortly
-  // before may not be included yet.
+  // Time through which the inputs of the latest PnL publication were observed
+  // (UTC). A sell closing can advance it after settlement and transfers are
+  // verified, even when amounts stay the same. A burst can share one update.
+  // Unchanged input positions keep the same timestamp for a history-only update.
   google.protobuf.Timestamp as_of = 2;
   // Fills of the account in the period.
   uint64 trade_count = 3;
   // Traded volume in USD. Non-negative base-10 decimal string.
   string volume_usd = 4;
-  // Fees paid net of rebates in USD. Signed base-10 decimal string.
+  // Fees paid net of rebates in USD. Signed base-10 decimal string. Without
+  // a market filter, dust conversion fees are included.
   string fees_usd = 5;
   // Realized PnL in USD of the period's trades, after fees. Signed base-10
-  // decimal string.
+  // decimal string. Without a market filter, dust conversions are included.
   string realized_pnl_usd = 6;
   // What the figures leave out, if anything.
   repeated ProfitAndLossNotice notices = 7;
@@ -315,15 +370,44 @@ message GetTradingStatisticsResponse {
   // at day closes. Non-negative base-10 decimal string. Omitted as
   // return_pct is.
   optional string max_drawdown_pct = 9;
-  // Annualized Sharpe ratio of the daily returns: their mean divided by
-  // their sample standard deviation, times the square root of 365, with no
-  // risk-free rate. Signed base-10 decimal string. Omitted with notice
-  // SHARPE_INSUFFICIENT_DAYS for fewer than 7 daily returns; omitted also
-  // when the returns do not vary, or as return_pct is.
+  // Annualized Sharpe ratio for the trailing 30 UTC days ending at the last
+  // final close. Explicit ranges exclude days before start_time. The ratio
+  // is the mean daily return divided by the sample standard deviation,
+  // multiplied by the square root of 365 (zero risk-free rate). Signed
+  // decimal string. Fewer than 14 usable returns give SHARPE_INSUFFICIENT_DAYS.
+  // A complete sample of at least 14 returns with zero deviation gives
+  // SHARPE_ZERO_VARIANCE. Missing equity or flow and TODAY also omit the ratio.
   optional string sharpe = 10;
-  // Daily returns the return figures are based on: the closed days of their
-  // period from the account's first deposit on. Today never counts.
+  // Daily returns used for the requested period's return and drawdown.
   uint32 return_days = 11;
+  // Closed sells with known cost and a USD value, including break-even sells.
+  optional uint64 closed_trade_count = 12;
+  // Closed sells with strictly positive profit after their share of fees.
+  optional uint64 winning_trade_count = 13;
+  // Completed sells for which every unit had unknown cost.
+  optional uint64 untracked_closed_trade_count = 14;
+  // Completed sells whose earlier orders precede available order history.
+  optional uint64 pre_coverage_closed_trade_count = 15;
+  // Completed known-cost sells for which a USD price was unavailable.
+  optional uint64 unvalued_closed_trade_count = 16;
+  // Winning sells as a percentage of closed_trade_count. Decimal string, absent when the count is zero or unavailable.
+  optional string win_rate_pct = 17;
+  // Highest realized profit after fees among qualifying sells. Signed decimal USD, absent when there were none.
+  optional string best_closed_trade_pnl_usd = 18;
+  // Lowest realized profit after fees among qualifying sells. Signed decimal USD, absent when there were none.
+  optional string worst_closed_trade_pnl_usd = 19;
+  // Time through which inputs for the closed sells were observed (UTC). Present
+  // exactly when closed counts are present, at or before as_of. Compare both
+  // timestamps: sells closed between them can affect realized PnL and win rate
+  // differently.
+  google.protobuf.Timestamp closed_trades_as_of = 20;
+  // Earliest covered time for the requested market when the interval starts
+  // before coverage. Absent for every-market reads or an unknown start.
+  google.protobuf.Timestamp coverage_start_time = 21;
+  // Usable returns in the Sharpe sample (0 to 30). Funded days with zero
+  // return count. Days before first funding do not. For TODAY the sample is
+  // not computed and the count is zero.
+  uint32 sharpe_days = 22;
 }
 
 // ProfitAndLossService reports the profit and loss of the main account or one
@@ -333,7 +417,13 @@ message GetTradingStatisticsResponse {
 // Every trade is valued with the USD price at its execution time. Deposits,
 // withdrawals and transfers are never PnL: deposited coins have no known
 // cost, and a transfer between the main account and its subaccounts carries
-// its cost along.
+// its cost along. A dust conversion is a sale of the converted balances.
+// Its proceeds are the asset received plus the conversion's fee, valued at
+// the received asset's USD price when the conversion completed and shared
+// among the converted balances in proportion to their quoted values. Each
+// balance realizes its share minus its average cost, the fee is a realized
+// expense like a trade's, and the asset received has a known cost, its USD
+// value.
 //
 // Figures follow settled trades and transfers within seconds; as_of says when
 // they were last published. Every read needs the READ_PNL action, which every subaccount role and
@@ -384,7 +474,8 @@ service ProfitAndLossService {
   // ratio of its closed days.
   //
   // Errors:
-  // - INVALID_ARGUMENT: the window or subaccount is invalid.
+  // - INVALID_ARGUMENT: the period selector is missing, the UTC interval
+  //   has invalid boundaries, or the window or subaccount is invalid.
   // - PERMISSION_DENIED, NOT_FOUND: the account cannot be read.
   // - UNAVAILABLE: retry the same request.
   rpc GetTradingStatistics(GetTradingStatisticsRequest) returns (GetTradingStatisticsResponse) {

@@ -31,7 +31,7 @@ message GetFlowResponse {
 // GetFlowByIdRequest selects one lifecycle flow by its public flow id.
 message GetFlowByIdRequest {
   // Public, URL-safe lifecycle identifier returned by list/search responses.
-  string flow_id = 1 [(buf.validate.field).string = {
+  string flow_id = 1 [(polyester.api.id_kind) = ID_KIND_FLOW, (buf.validate.field).string = {
     min_len: 6
     max_len: 64
     pattern: "^flow_[1-9A-HJ-NP-Za-km-z]+$"
@@ -68,7 +68,10 @@ message ListFlowsByTxRequest {
   uint32 limit = 3 [(buf.validate.field).uint32.lte = 500];
 
   // Opaque keyset cursor returned by a previous response. The cursor is
-  // exclusive and bound to the transaction hash and lookup mode.
+  // exclusive and bound to the transaction hash and lookup mode. Omit it, or
+  // send it empty, for the first page. A token that cannot continue this
+  // request, a blank one or one longer than 512 characters included, fails
+  // with invalid_argument (ERROR_CODE_PAGE_TOKEN_INVALID).
   string page_token = 4 [(buf.validate.field).string.max_len = 512];
 }
 
@@ -132,6 +135,11 @@ enum FlowParticipation {
 // ListFlowsRequest filters and paginates lifecycle flow summaries.
 message ListFlowsRequest {
   option (buf.validate.message).cel = {
+    id: "chain_lifecycle.list_flows_ordered_time_range"
+    message: "start_ms must be <= end_ms when both are set"
+    expression: "!has(this.start_ms) || !has(this.end_ms) || this.end_ms == 0u || this.start_ms <= this.end_ms"
+  };
+  option (buf.validate.message).cel = {
     id: "chain_lifecycle.list_flows_participation_selector"
     message: "participation requires smart_account_address"
     expression: "this.participation == 0 || has(this.smart_account_address)"
@@ -144,12 +152,27 @@ message ListFlowsRequest {
   // Sort direction for the selected ordering timestamp.
   Sort sort = 2 [(buf.validate.field).enum.defined_only = true];
 
-  // Optional product flow kind filter. Unspecified includes all kinds.
-  FlowKind flow_kind = 3 [(buf.validate.field).enum.defined_only = true];
+  // Match any listed kind. An empty list includes every kind.
+  repeated FlowKind flow_kinds = 3 [(buf.validate.field).repeated = {
+    max_items: 100
+    items: {
+      enum: {
+        defined_only: true
+        not_in: [0]
+      }
+    }
+  }];
 
-  // Optional lifecycle state filter. Unspecified includes all states permitted
-  // by the selected scope.
-  FlowState flow_state = 4 [(buf.validate.field).enum.defined_only = true];
+  // Match any listed state within scope. An empty list includes every state in scope.
+  repeated FlowState flow_states = 4 [(buf.validate.field).repeated = {
+    max_items: 100
+    items: {
+      enum: {
+        defined_only: true
+        not_in: [0]
+      }
+    }
+  }];
 
   // Optional transaction reference filter. Matches source or latest activity
   // transaction identifiers across supported chains.
@@ -200,8 +223,17 @@ message ListFlowsRequest {
   // Opaque keyset cursor returned by a previous response. The cursor is
   // exclusive and bound to the request it was returned for: the account
   // selector, participation, every filter including scope, sort direction,
-  // and ordering timestamp. Send it with that same request; only `limit` may
-  // change. A cursor sent with any other request is rejected as invalid.
+  // and ordering timestamp. The order and repetition of kinds or states do
+  // not affect the cursor. The page limit may change between requests.
+  // Send each next_page_token back until it comes back empty. In last-activity
+  // order with start_ms omitted the pages lead through the whole flow
+  // history; otherwise they stay inside the time range of the first page,
+  // and to read further back you call again with an older range. The end is
+  // the first page's, so an omitted end_ms stays the time of the first page.
+  // Omit it, or send it empty, for the first page. A token that cannot continue this
+  // request, a blank one or one longer than 512 characters included, or one
+  // sent with another time range, fails with invalid_argument
+  // (ERROR_CODE_PAGE_TOKEN_INVALID).
   string page_token = 12 [(buf.validate.field).string.max_len = 512];
 
   // Timestamp used for ordering and pagination. Defaults to last activity.
@@ -213,6 +245,21 @@ message ListFlowsRequest {
   // `PARTICIPATION_RECIPIENT` only the transfers it receives from another
   // account. Requires `smart_account_address`.
   FlowParticipation participation = 14 [(buf.validate.field).enum.defined_only = true];
+
+  // Inclusive lower bound on the ordering timestamp (`order_by`), in
+  // milliseconds since epoch (UTC). Omit or 0 for no lower bound in
+  // last-activity order: the list then covers the whole flow history up to
+  // the end, and page_token leads through all of it. In started-at order,
+  // omit or 0 for 7 days before the end. When set, the range from start to
+  // end is at most 31 days; a longer one is refused with
+  // ERROR_CODE_TIME_RANGE_TOO_LONG. Every filter reads within the range.
+  optional uint64 start_ms = 15;
+
+  // Inclusive upper bound on the ordering timestamp (`order_by`), in
+  // milliseconds since epoch (UTC). Omit or 0 for now, or for start_ms when
+  // it is later than the server's clock, which may run behind yours. Must not
+  // be earlier than start_ms when both are set.
+  optional uint64 end_ms = 16;
 }
 
 // ListFlowsResponse returns one page of flow summaries.
@@ -221,17 +268,23 @@ message ListFlowsResponse {
   // direction is controlled by the request `sort` field.
   repeated FlowSummaryView flows = 1;
 
-  // Opaque cursor for the next page. Empty when no more results exist.
+  // Opaque cursor for the next page. Empty when no more results exist: only
+  // an empty token ends the list.
   string next_page_token = 2 [(buf.validate.field).string.max_len = 512];
 }
 
 // ListAccountFlowsRequest filters and paginates the authenticated account's
 // lifecycle flow summaries.
 message ListAccountFlowsRequest {
+  option (buf.validate.message).cel = {
+    id: "chain_lifecycle.list_account_flows_ordered_time_range"
+    message: "start_ms must be <= end_ms when both are set"
+    expression: "!has(this.start_ms) || !has(this.end_ms) || this.end_ms == 0u || this.start_ms <= this.end_ms"
+  };
   // Optional public subaccount ID. When omitted, subaccount-scoped API keys
   // use their bound subaccount; other callers use their authenticated root
   // account. The list covers that one account only.
-  optional fixed64 subaccount_id = 1;
+  optional fixed64 subaccount_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
 
   // Maximum number of flows to return. Defaults to 100 when omitted; maximum is
   // 500.
@@ -240,12 +293,27 @@ message ListAccountFlowsRequest {
   // Sort direction for the selected ordering timestamp.
   Sort sort = 3 [(buf.validate.field).enum.defined_only = true];
 
-  // Optional product flow kind filter. Unspecified includes all kinds.
-  FlowKind flow_kind = 4 [(buf.validate.field).enum.defined_only = true];
+  // Match any listed kind. An empty list includes every kind.
+  repeated FlowKind flow_kinds = 4 [(buf.validate.field).repeated = {
+    max_items: 100
+    items: {
+      enum: {
+        defined_only: true
+        not_in: [0]
+      }
+    }
+  }];
 
-  // Optional lifecycle state filter. Unspecified includes all states permitted
-  // by the selected scope.
-  FlowState flow_state = 5 [(buf.validate.field).enum.defined_only = true];
+  // Match any listed state within scope. An empty list includes every state in scope.
+  repeated FlowState flow_states = 5 [(buf.validate.field).repeated = {
+    max_items: 100
+    items: {
+      enum: {
+        defined_only: true
+        not_in: [0]
+      }
+    }
+  }];
 
   // Optional transaction reference filter. Matches source or latest activity
   // transaction identifiers across supported chains.
@@ -287,9 +355,18 @@ message ListAccountFlowsRequest {
   // Opaque keyset cursor returned by a previous response. The cursor is
   // exclusive and bound to the authenticated account and the request it was
   // returned for: the subaccount, participation, every filter including
-  // scope, sort direction, and ordering timestamp. Send it with that same
-  // request; only `limit` may change. A cursor sent with any other request or
-  // by another account is rejected as invalid.
+  // scope, sort direction, and ordering timestamp. The order and repetition
+  // of kinds or states do not affect the cursor. The page limit may change
+  // between requests. Another account cannot use the cursor.
+  // Send each next_page_token back until it comes back empty. In last-activity
+  // order with start_ms omitted the pages lead through the whole flow
+  // history; otherwise they stay inside the time range of the first page,
+  // and to read further back you call again with an older range. The end is
+  // the first page's, so an omitted end_ms stays the time of the first page.
+  // Omit it, or send it empty, for the first page. A token that cannot continue this
+  // request, a blank one or one longer than 512 characters included, or one
+  // sent with another time range, fails with invalid_argument
+  // (ERROR_CODE_PAGE_TOKEN_INVALID).
   string page_token = 11 [(buf.validate.field).string.max_len = 512];
 
   // Timestamp used for ordering and pagination. Defaults to last activity.
@@ -300,6 +377,21 @@ message ListAccountFlowsRequest {
   // flows it owns, and `PARTICIPATION_RECIPIENT` only the transfers it
   // receives from another account.
   FlowParticipation participation = 13 [(buf.validate.field).enum.defined_only = true];
+
+  // Inclusive lower bound on the ordering timestamp (`order_by`), in
+  // milliseconds since epoch (UTC). Omit or 0 for no lower bound in
+  // last-activity order: the list then covers the whole flow history up to
+  // the end, and page_token leads through all of it. In started-at order,
+  // omit or 0 for 7 days before the end. When set, the range from start to
+  // end is at most 31 days; a longer one is refused with
+  // ERROR_CODE_TIME_RANGE_TOO_LONG. Every filter reads within the range.
+  optional uint64 start_ms = 14;
+
+  // Inclusive upper bound on the ordering timestamp (`order_by`), in
+  // milliseconds since epoch (UTC). Omit or 0 for now, or for start_ms when
+  // it is later than the server's clock, which may run behind yours. Must not
+  // be earlier than start_ms when both are set.
+  optional uint64 end_ms = 15;
 }
 
 // ListAccountFlowsResponse returns one page of the account's flow summaries.
@@ -308,8 +400,31 @@ message ListAccountFlowsResponse {
   // direction is controlled by the request `sort` field.
   repeated FlowSummaryView flows = 1;
 
-  // Opaque cursor for the next page. Empty when no more results exist.
+  // Opaque cursor for the next page. Empty when no more results exist: only
+  // an empty token ends the list.
   string next_page_token = 2 [(buf.validate.field).string.max_len = 512];
+}
+
+// ErrorCode enumerates stable machine-readable error codes for the lifecycle
+// read API. They mirror the REST problem+json "code" field for parity between
+// REST and ConnectRPC clients.
+enum ErrorCode {
+  // Error code was not provided.
+  ERROR_CODE_UNSPECIFIED = 0;
+  // The time range of a list request is longer than 31 days. Nothing was
+  // read. Ask for at most 31 days per call, or omit the start in
+  // last-activity order to page through the whole history.
+  ERROR_CODE_TIME_RANGE_TOO_LONG = 1;
+  // The page_token cannot continue this request: it is malformed, was issued
+  // for another request, or carries another time range than the request's.
+  // Nothing was read. Request the first page again without a page_token.
+  ERROR_CODE_PAGE_TOKEN_INVALID = 2;
+}
+
+// ErrorDetail is attached to ConnectRPC errors for structured error handling.
+message ErrorDetail {
+  // Stable error code matching the REST problem+json "code" field.
+  ErrorCode code = 1;
 }
 
 // GetAccountFlowRequest selects one lifecycle flow of the authenticated
@@ -318,10 +433,10 @@ message GetAccountFlowRequest {
   // Optional public subaccount ID. When omitted, subaccount-scoped API keys
   // use their bound subaccount; other callers use their authenticated root
   // account.
-  optional fixed64 subaccount_id = 1;
+  optional fixed64 subaccount_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
 
   // Public, URL-safe lifecycle identifier returned by list responses.
-  string flow_id = 2 [(buf.validate.field).string = {
+  string flow_id = 2 [(polyester.api.id_kind) = ID_KIND_FLOW, (buf.validate.field).string = {
     min_len: 6
     max_len: 64
     pattern: "^flow_[1-9A-HJ-NP-Za-km-z]+$"
@@ -338,7 +453,7 @@ message GetAccountFlowResponse {
 // FlowTxMatchView is one lifecycle flow matched by a transaction-hash search.
 message FlowTxMatchView {
   // Public, URL-safe lifecycle identifier for display, URLs, and user search.
-  string flow_id = 1;
+  string flow_id = 1 [(polyester.api.id_kind) = ID_KIND_FLOW];
 
   // Product flow family.
   FlowKind flow_kind = 3;
@@ -398,6 +513,11 @@ message FlowTxMatchView {
 
   // Specific reason details when a notable outcome has a catalog entry.
   chain.zipper.v1.ZipperReasonDetails zipper_reason = 21;
+
+  // Zipper request ID as an unsigned base-10 integer with no leading zeros.
+  // Absent until the request is known, or for a flow without a Zipper request.
+  // "0" identifies request zero.
+  optional string zipper_request_id = 22;
 }
 
 // ListFlowsByTxResponse returns a page of lifecycle flows that reference one
@@ -468,7 +588,7 @@ message FlowSummaryView {
   ];
 
   // Public, URL-safe lifecycle identifier for display, URLs, and user search.
-  string flow_id = 33;
+  string flow_id = 33 [(polyester.api.id_kind) = ID_KIND_FLOW];
 
   // Product flow family.
   FlowKind flow_kind = 4;
@@ -529,9 +649,11 @@ message FlowSummaryView {
   LifecycleSource latest_lifecycle_source = 16;
 
   // Product-facing reason for failed, dropped, or otherwise notable flows.
+  // Example: Omitted when `current_step` is `FLOW_STEP_SOURCE`.
   LifecycleReason lifecycle_reason = 17;
 
   // Specific reason details when a notable outcome has a catalog entry.
+  // Example: Omitted when `current_step` is `FLOW_STEP_SOURCE`.
   chain.zipper.v1.ZipperReasonDetails zipper_reason = 35;
 
   // First observed business timestamp in milliseconds since epoch (UTC).
@@ -540,13 +662,14 @@ message FlowSummaryView {
   // Last summary update timestamp in milliseconds since epoch (UTC).
   uint64 updated_at_unix_ms = 19;
 
-  // Terminal timestamp in milliseconds since epoch (UTC), or zero while open.
+  // Terminal timestamp in milliseconds since epoch (UTC).
+  // Zero when `is_terminal` is false.
   uint64 terminal_at_unix_ms = 20;
 
   // Timestamp used for list ordering in milliseconds since epoch (UTC).
   uint64 last_activity_at_unix_ms = 21;
 
-  // True when the flow is still progressing.
+  // True when `is_terminal` is false.
   bool is_open = 22;
 
   // True when the flow reached a final state.
@@ -581,6 +704,11 @@ message FlowSummaryView {
   // ListFlows without an account selector, GetFlowById, ListFlowsByTx, and
   // realtime updates.
   FlowParticipation participation = 37;
+
+  // Zipper request ID as an unsigned base-10 integer with no leading zeros.
+  // Absent until the request is known, or for a flow without a Zipper request.
+  // "0" identifies request zero.
+  optional string zipper_request_id = 38;
 }
 
 // FlowSummaryProgressView describes progress within the current visible step.
@@ -774,7 +902,7 @@ message FlowStepActivityView {
   polyester.type.v1.U128 amount_e18 = 14;
 
   // Ledger transfer identifier for ledger-sourced settlement activities.
-  string ledger_transfer_id = 15;
+  string ledger_transfer_id = 15 [(polyester.api.id_kind) = ID_KIND_TRANSFER];
 }
 
 // FlowTimelineStatus describes how a progress timeline item relates to the
@@ -840,6 +968,7 @@ service LifecycleReadService {
   // flows that carry a chain transaction.
   rpc GetFlowById(GetFlowByIdRequest) returns (GetFlowResponse) {
     option (polyester.api.public) = true;
+    option (polyester.api.error_codes) = "INVALID_REQUEST";
     option (google.api.http) = {get: "/v1/chain/flows/{flow_id}"};
     option (gnostic.openapi.v3.operation) = {
       summary: "Get Flow By Id"
@@ -851,9 +980,16 @@ service LifecycleReadService {
   // ListFlows lists lifecycle flows with optional filters and keyset
   // pagination. It lists only flows that carry a chain transaction,
   // `source_tx_hash`, and identifies accounts by smart account address. An
-  // account lists all of its own flows with ListAccountFlows.
+  // account lists all of its own flows with ListAccountFlows. In
+  // last-activity order without a start the list covers the whole flow
+  // history, and its page tokens lead through all of it. With a start the
+  // range is at most 31 days and its page tokens stay inside it; started-at
+  // order without a start reads the last 7 days.
   rpc ListFlows(ListFlowsRequest) returns (ListFlowsResponse) {
     option (polyester.api.public) = true;
+    option (polyester.api.error_codes) = "TIME_RANGE_TOO_LONG";
+    option (polyester.api.error_codes) = "PAGE_TOKEN_INVALID";
+    option (polyester.api.error_codes) = "INVALID_REQUEST";
     option (google.api.http) = {get: "/v1/chain/flows"};
     option (gnostic.openapi.v3.operation) = {
       summary: "List Flows"
@@ -866,6 +1002,8 @@ service LifecycleReadService {
   // finds only flows that carry a chain transaction, `source_tx_hash`.
   rpc ListFlowsByTx(ListFlowsByTxRequest) returns (ListFlowsByTxResponse) {
     option (polyester.api.public) = true;
+    option (polyester.api.error_codes) = "PAGE_TOKEN_INVALID";
+    option (polyester.api.error_codes) = "INVALID_REQUEST";
     option (google.api.http) = {get: "/v1/chain/flows/by-tx/{tx_hash}/matches"};
     option (gnostic.openapi.v3.operation) = {
       summary: "List Flows By Tx"
@@ -877,10 +1015,17 @@ service LifecycleReadService {
   // ListAccountFlows lists the authenticated account's lifecycle flows with
   // optional filters and keyset pagination: the flows it owns and the
   // transfers it receives, including those without a chain transaction. API
-  // keys need the READ_FUNDING_FLOWS policy action.
+  // keys need the READ_FUNDING_FLOWS policy action. In last-activity order
+  // without a start the list covers the whole flow history, and its page
+  // tokens lead through all of it. With a start the range is at most 31 days
+  // and its page tokens stay inside it; started-at order without a start
+  // reads the last 7 days.
   rpc ListAccountFlows(ListAccountFlowsRequest) returns (ListAccountFlowsResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "TIME_RANGE_TOO_LONG";
+    option (polyester.api.error_codes) = "PAGE_TOKEN_INVALID";
+    option (polyester.api.error_codes) = "INVALID_REQUEST";
     option (google.api.http) = {get: "/v1/chain/account-flows"};
     option (gnostic.openapi.v3.operation) = {
       summary: "List Account Flows"
@@ -896,6 +1041,7 @@ service LifecycleReadService {
   rpc GetAccountFlow(GetAccountFlowRequest) returns (GetAccountFlowResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "INVALID_REQUEST";
     option (google.api.http) = {get: "/v1/chain/account-flows/{flow_id}"};
     option (gnostic.openapi.v3.operation) = {
       summary: "Get Account Flow"

@@ -4,6 +4,7 @@ package auth.v1;
 
 import "auth/v1/account_scope.proto";
 import "auth/v1/mfa.proto";
+import "auth/v1/sessions.proto";
 import "buf/validate/validate.proto";
 import "gnostic/openapi/v3/annotations.proto";
 import "google/api/annotations.proto";
@@ -105,6 +106,14 @@ message LoginWithWalletRequest {
     (buf.validate.field).string = {min_len: 1, max_bytes: 4096},
     (google.api.field_behavior) = REQUIRED
   ];
+  // Optional identifier of this browser profile or app install: 32 lowercase
+  // hexadecimal characters (128 bits) from a cryptographically secure random
+  // source, generated once and kept in the device's local storage. Sessions
+  // signed in with the same value are listed as one device by ListSessions.
+  // It is a display grouping reported by the device: it never authenticates
+  // and is never shown back. Generate a new value when local storage is
+  // cleared. Empty or all zeros means the session is not grouped.
+  string installation_id = 9 [(buf.validate.field).string.pattern = "^([a-f0-9]{32})?$"];
 }
 
 // LoginWithWalletResponse returns a session token for the authenticated root
@@ -116,7 +125,7 @@ message LoginWithWalletResponse {
   google.protobuf.Timestamp expires_at = 2;
 
   // Root account the token is bound to (opaque ID).
-  fixed64 account_id = 10;
+  fixed64 account_id = 10 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
   // Optional current username for the root account (empty if not set).
   string username = 13;
   // Session assurance details for the issued access token.
@@ -130,11 +139,11 @@ message MeRequest {}
 // MeResponse describes the authenticated caller and current session context.
 message MeResponse {
   // Root account identifier (opaque ID).
-  fixed64 account_id = 1;
+  fixed64 account_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
   // Stable public identifier of the API key that authenticated this request,
   // formatted as "ak_" followed by 32 lowercase hexadecimal characters.
   // Absent when the request was not authenticated with an API key.
-  optional string api_key_id = 10 [(buf.validate.field).string.pattern = "^ak_[a-f0-9]{32}$"];
+  optional string api_key_id = 10 [(polyester.api.id_kind) = ID_KIND_API_KEY, (buf.validate.field).string.pattern = "^ak_[a-f0-9]{32}$"];
   // Optional current username for the root account (empty if not set).
   string username = 11;
   // Root smart-account EVM address, formatted as 0x plus 40 hex characters.
@@ -149,7 +158,7 @@ message MeResponse {
   // api_key_scope is SCOPE_SUBACCOUNT. The key's private realtime channels
   // and account reads name this sub-account, for example
   // private:ledger:balances:<subaccount_id>.
-  optional fixed64 subaccount_id = 14;
+  optional fixed64 subaccount_id = 14 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
   // Session assurance details for the presented access token, if any.
   SessionInfo session = 20;
 }
@@ -259,13 +268,20 @@ enum AuthErrorCode {
   // The API key request signature does not verify against the request, or the key is unknown.
   // The REST problem code is SIGNATURE_INVALID.
   AUTH_SIGNATURE_INVALID = 48;
-  // The API key request timestamp is malformed, more than 1 second ahead of the server
-  // clock, or older than the request's receive window (X-API-RECV-WINDOW, 5 seconds when
-  // omitted) when the request arrived. The request was not processed. The detail's
-  // timestamp_window carries the server time and the window the timestamp was checked
-  // against; the REST problem carries the same as its timestampWindow member. Sync the
-  // clock, for example with the server time from GET /v1/time or this refusal, then sign
-  // the request again with a fresh timestamp. The REST problem code is TIMESTAMP_SKEW.
+  // The request timestamp (X-API-TIMESTAMP) is malformed, more than 1 second ahead of
+  // the server clock, or older than the request's receive window (X-API-RECV-WINDOW, 5
+  // seconds when omitted) when the request arrived. A request signed with an API key always
+  // sends the timestamp; a request with a session token may send it to set a deadline. The
+  // request was not processed, and the credential is still valid. The detail's
+  // timestamp_window carries the clock reading and the window the timestamp was checked
+  // against; the REST problem carries the same as its timestampWindow member. The rule is
+  // exact in its fields: a timestamp is accepted from server_time_ms minus recv_window_ms
+  // to server_time_ms plus max_future_ms, both inclusive, and a well-formed timestamp was
+  // refused because it lies outside that. Sync the clock, for example with the server time
+  // from GET /v1/time or this refusal, then send the request again with a fresh timestamp,
+  // signed again for an API key: a timestamp equal to server_time_ms is accepted until
+  // recv_window_ms later. A client that set the timestamp as a deadline treats the request
+  // as expired instead. The REST problem code is TIMESTAMP_SKEW, with HTTP 401.
   AUTH_TIMESTAMP_SKEW = 49;
   // The API key request lacks its timestamp or signature header, or a signed
   // WebSocket login lacks a valid X-API-NONCE. The REST problem code is
@@ -286,9 +302,10 @@ enum AuthErrorCode {
   // submitted account address cannot be registered with it. Wallets are not moved between
   // accounts. Log in with the account address this wallet already uses.
   AUTH_WALLET_ALREADY_LINKED = 55;
-  // The API key request's X-API-RECV-WINDOW header is not a single whole number of
-  // milliseconds from 1 to 60000. The request was not processed. The REST problem code is
-  // RECV_WINDOW_INVALID.
+  // The request's X-API-RECV-WINDOW header is not a single whole number of milliseconds
+  // from 1 to 60000, or a request with a session token sent it without X-API-TIMESTAMP.
+  // The request was not processed, and the credential is still valid. The REST problem
+  // code is RECV_WINDOW_INVALID, with HTTP 401.
   AUTH_RECV_WINDOW_INVALID = 56;
   // Too many of this API key's signed requests are still within their receive windows,
   // or too many of every key's, for another to be accepted. The request was not
@@ -378,6 +395,39 @@ enum AuthErrorCode {
   // sub-account carrying it. HTTP 409,
   // AUTH_SUBACCOUNT_IDEMPOTENCY_CONFLICT.
   AUTH_SUBACCOUNT_IDEMPOTENCY_CONFLICT = 77;
+  // The sub-account was a trading bot's, whose access has ended: it still
+  // takes no human API key. Use a key of the main account, which acts for
+  // its sub-accounts. While a bot holds the sub-account, the answer is
+  // AUTH_STRATEGY_BOT_MANAGED instead. HTTP 412,
+  // AUTH_STRATEGY_BOT_SUBACCOUNT_KEY_REFUSED.
+  AUTH_STRATEGY_BOT_SUBACCOUNT_KEY_REFUSED = 78;
+  // The step-up proof was already used by a completed operation and cannot
+  // authorize another. Discard it and complete a fresh step-up, then retry
+  // with the new proof. HTTP 403, AUTH_STEP_UP_PROOF_CONSUMED.
+  AUTH_STEP_UP_PROOF_CONSUMED = 79;
+  // The interactive session has ended: it was signed out or ended from
+  // another session. Terminal: discard its credentials and sign in again;
+  // never retry the request with them. Nothing was done. HTTP 401,
+  // AUTH_SESSION_ENDED.
+  AUTH_SESSION_ENDED = 80;
+  // The EndSessions idempotency_key was already used for a different request
+  // (another scope or target_id) by this session. Use a new key. HTTP 409,
+  // AUTH_SESSION_IDEMPOTENCY_CONFLICT.
+  AUTH_SESSION_IDEMPOTENCY_CONFLICT = 81;
+  // Session management is not available to the calling session, because it
+  // signed in before sessions were recorded. Nothing was done, and the
+  // session stays signed in. Sign in again to manage sessions; retrying with
+  // the same session fails the same way. Answered with the ConnectRPC code
+  // `failed_precondition` (HTTP 400), AUTH_SESSION_CONTROLS_UNAVAILABLE.
+  AUTH_SESSION_CONTROLS_UNAVAILABLE = 82;
+  // The change would grant TRADE_MARGIN, which only the main account's owner
+  // grants, in a signed-in session: add it to a sub-account policy or an API
+  // key policy, change a policy that holds it, or attach one that holds it to
+  // a sub-account or an API key. A sub-account member, an admin API key or a
+  // connected app cannot. Only a standard API key's policy holds it: never an
+  // assistant, admin or strategy bot key's, whoever asks. Nothing was
+  // changed. HTTP 403, AUTH_OWNER_GRANT_REQUIRED.
+  AUTH_OWNER_GRANT_REQUIRED = 83;
 }
 
 // AuthErrorDetail describes an authentication or account-domain failure.
@@ -395,14 +445,17 @@ message AuthErrorDetail {
   TimestampWindow timestamp_window = 4;
 }
 
-// TimestampWindow is the window in which the server accepts the timestamp of
-// a request signed with an API key: from server_time_ms minus recv_window_ms
-// to server_time_ms plus max_future_ms, both inclusive. Compare
-// server_time_ms with the clock that signed the request to correct its
-// offset.
+// TimestampWindow is the window in which the server accepts a request's
+// X-API-TIMESTAMP, which a request signed with an API key always sends and a
+// request with a session token may send: from server_time_ms minus
+// recv_window_ms to server_time_ms plus max_future_ms, both inclusive. Compare
+// server_time_ms with the clock that set the timestamp to correct its offset.
 message TimestampWindow {
-  // Server time when the request was refused, in milliseconds since the Unix
-  // epoch (UTC).
+  // The server clock reading the timestamp was checked against, in
+  // milliseconds since the Unix epoch (UTC), rounded down: the reading that
+  // decided the refusal, not the time the answer was written. A signed
+  // trading WebSocket login is checked a second time when its single-use
+  // nonce is recorded; when that check refuses it, this is its reading.
   int64 server_time_ms = 1;
   // Receive window the timestamp was checked against, in milliseconds: the
   // request's X-API-RECV-WINDOW, from 1 to 60000, or 5000 when the header is
@@ -469,6 +522,49 @@ service AuthService {
       description: "Explicitly accept the terms that apply to the caller's root account. Requires an interactive JWT. Repeated requests succeed."
       tags: "Auth Service"
     };
+  }
+
+  // List the caller's active signed-in sessions, grouped by device, for
+  // reviewing where the account is signed in. Requires an interactive session;
+  // API keys and connected apps are refused. Not available in every
+  // environment: where session management is off, the call answers
+  // `unimplemented` and the session stays signed in, so hide session
+  // controls. Errors: AUTH_INVALID_REQUEST for a page_token of another
+  // account or session, AUTH_SESSION_KIND_NOT_ALLOWED, AUTH_SESSION_ENDED,
+  // AUTH_SESSION_CONTROLS_UNAVAILABLE, AUTH_TEMPORARILY_UNAVAILABLE.
+  rpc ListSessions(ListSessionsRequest) returns (ListSessionsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (polyester.api.authentication_methods) = SESSION_TOKEN;
+  }
+
+  // Sign out the calling session. Its credentials stop working; API keys,
+  // connected apps and the account's other sessions are not affected.
+  // Signing out a session that already ended answers `AUTH_SESSION_ENDED`.
+  // Needs no MFA. Not available in every environment: where session
+  // management is off, the call answers `unimplemented`, nothing is ended
+  // and the session stays signed in, so hide session controls. Errors: AUTH_SESSION_KIND_NOT_ALLOWED,
+  // AUTH_SESSION_ENDED, AUTH_SESSION_CONTROLS_UNAVAILABLE,
+  // AUTH_TEMPORARILY_UNAVAILABLE.
+  rpc SignOut(SignOutRequest) returns (SignOutResponse) {
+    option idempotency_level = IDEMPOTENT;
+    option (polyester.api.authentication_methods) = SESSION_TOKEN;
+  }
+
+  // End one session, every session of one device, every other session, or
+  // every session of the account. API keys and connected apps are not
+  // affected. When the account has an MFA factor, MFA must have been
+  // completed in the last 30 minutes. A session or device of another account
+  // is not found. Ending a session that already ended succeeds and ends
+  // nothing new. Not available in every environment: where session
+  // management is off, the call answers `unimplemented`, nothing is ended
+  // and the session stays signed in, so hide session controls. Errors:
+  // AUTH_INVALID_REQUEST, AUTH_SESSION_KIND_NOT_ALLOWED,
+  // AUTH_MFA_ELEVATION_REQUIRED, AUTH_RESOURCE_NOT_FOUND, AUTH_SESSION_ENDED,
+  // AUTH_SESSION_IDEMPOTENCY_CONFLICT, AUTH_SESSION_CONTROLS_UNAVAILABLE,
+  // AUTH_TEMPORARILY_UNAVAILABLE.
+  rpc EndSessions(EndSessionsRequest) returns (EndSessionsResponse) {
+    option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.mfa_requirement) = MFA_CONDITIONAL;
   }
 
   // Return the caller's current auth context.

@@ -5,6 +5,7 @@ package chain.withdraw.v1;
 import "buf/validate/validate.proto";
 import "google/protobuf/timestamp.proto";
 import "polyester/api/options.proto";
+import "polyester/type/v1/auto_withdraw_funds_location.proto";
 import "polyester/type/v1/u128.proto";
 import "swap/v1/swap.proto";
 
@@ -79,10 +80,10 @@ message AutoWithdrawSchedule {
   }];
 }
 
-// AutoWithdrawDestination pays one asset, in kind, to one external-chain
-// address.
-message AutoWithdrawDestination {
-  // Ledger asset paid. At most one destination per asset.
+// AutoWithdrawTarget is where one destination of a rule pays: one asset, in
+// kind, to one external-chain address.
+message AutoWithdrawTarget {
+  // Ledger asset paid. At most one destination per asset in a rule.
   uint32 asset_id = 1 [(buf.validate.field).uint32.gt = 0];
   // Polyester chain id of the destination network: ChainConfig.chain_id
   // from GetDepositWithdrawConfig, not the network's native chain id
@@ -95,24 +96,114 @@ message AutoWithdrawDestination {
     min_len: 1
     max_len: 385
   }];
+}
+
+// AutoWithdrawSweepDestination pays the balance of one asset above what the
+// rule keeps, between a minimum and a maximum per run. Amounts are in
+// 18-decimal asset units.
+message AutoWithdrawSweepDestination {
+  // Where the destination pays.
+  AutoWithdrawTarget target = 1 [(buf.validate.field).required = true];
   // A run pays this asset only when the payable amount reaches this
-  // minimum, in 18-decimal asset units, and the rule's min_usd_value_e18;
-  // otherwise the balance stays on the account for a later run. Must be at
-  // least min_floor_e18 when the rule is set.
-  polyester.type.v1.U128 min_amount_e18 = 4 [(buf.validate.field).required = true];
-  // The most one run pays this asset, in 18-decimal asset units; at least
-  // min_amount_e18. A larger balance pays this ceiling and the rest stays on
-  // the account.
-  polyester.type.v1.U128 max_amount_e18 = 5 [(buf.validate.field).required = true];
-  // Returned in responses only; ignored in requests. The least amount one
-  // payout to this destination can pay now, in 18-decimal asset units: the
-  // route's withdrawal minimum, and more than its current network fee. It
-  // follows the network fee, so it can change between reads. A run pays at
-  // least this floor and min_amount_e18, and a new rule needs a
-  // min_amount_e18 of at least the floor. Unset when the route or its network
-  // fee is not known now; a new rule for that destination is then refused
-  // with FEE_UNAVAILABLE or a route code.
-  polyester.type.v1.U128 min_floor_e18 = 6;
+  // minimum and the rule's min_usd_value_e18; otherwise the balance stays on
+  // the account for a later run. Must be at least min_floor_e18 when the
+  // rule is set.
+  polyester.type.v1.U128 min_amount_e18 = 2 [(buf.validate.field).required = true];
+  // The most one run pays this asset; at least min_amount_e18. A larger
+  // balance pays this ceiling and the rest stays on the account.
+  polyester.type.v1.U128 max_amount_e18 = 3 [(buf.validate.field).required = true];
+  // Auto-withdraw sends only what is above this amount when it calculates
+  // the payout; unset or zero keeps nothing. The account's other activity
+  // between the calculation and the payout, such as trades, withdrawals and
+  // fees, can leave less on the account.
+  polyester.type.v1.U128 keep_at_least_e18 = 4;
+  // Returned in responses only. The least amount one
+  // payout to this destination can pay now: the route's withdrawal minimum,
+  // and more than its current network fee. It follows the network fee, so
+  // it can change between reads. A run pays at least this floor and
+  // min_amount_e18, and a new rule needs a min_amount_e18 of at least the
+  // floor. Unset when the route or its network fee is not known now; a new
+  // rule for that destination is then refused with FEE_UNAVAILABLE or a
+  // route code.
+  polyester.type.v1.U128 min_floor_e18 = 5;
+}
+
+// AutoWithdrawSweepPayout pays each destination's balance above what it
+// keeps, up to its maximum. The network fee is taken out of each payout.
+message AutoWithdrawSweepPayout {
+  // One destination per paid asset, 1 to 32, ordered by asset_id in
+  // responses.
+  repeated AutoWithdrawSweepDestination destinations = 1 [(buf.validate.field).repeated = {
+    min_items: 1
+    max_items: 32
+  }];
+  // Least USD value one payout pays, in 18-decimal USD units; unset or zero
+  // for no USD minimum. Each run values each asset's payable amount at the
+  // current index price. A smaller amount stays on the account for a later
+  // run, and the asset is skipped with reason price_unavailable when no
+  // current price is available. A payout never goes below its destination's
+  // min_amount_e18 or the route's withdrawal minimum.
+  polyester.type.v1.U128 min_usd_value_e18 = 2;
+}
+
+// AutoWithdrawFixedPayout pays each destination its requested amount in kind.
+message AutoWithdrawFixedPayout {
+  // One destination per asset, ordered by asset_id in responses.
+  repeated AutoWithdrawFixedDestination destinations = 1 [(buf.validate.field).repeated = {
+    min_items: 1
+    max_items: 32
+  }];
+}
+
+// AutoWithdrawFixedDestination requests a net amount in 18-decimal asset units.
+message AutoWithdrawFixedDestination {
+  // Whitelisted destination of this asset.
+  AutoWithdrawTarget target = 1 [(buf.validate.field).required = true];
+  // The recipient gets exactly this positive amount, never less. If the
+  // fee falls between signing and execution, the recipient can receive up
+  // to one network fee more. The account pays the fee on top. A balance
+  // that cannot cover the full amount and fee skips this payout.
+  polyester.type.v1.U128 amount_e18 = 2 [(buf.validate.field).required = true];
+  // Output only. Current network fee added to the requested amount, in
+  // 18-decimal asset units. Unset when the fee is unavailable.
+  polyester.type.v1.U128 network_fee_e18 = 3;
+}
+
+// AutoWithdrawConversionSource sets how much of one asset a run may sell.
+message AutoWithdrawConversionSource {
+  // Source asset ID. Each source is listed once and differs from the payout asset.
+  uint32 asset_id = 1 [(buf.validate.field).uint32.gt = 0];
+  // When the run is sized, only the balance above this amount can be sold.
+  // In 18-decimal source asset units. Unset keeps nothing.
+  polyester.type.v1.U128 keep_at_least_e18 = 2;
+  // Maximum sold when the run is sized, in 18-decimal source asset units.
+  // Unset means no cap. Zero sells nothing.
+  polyester.type.v1.U128 max_per_run_e18 = 3;
+}
+
+// AutoWithdrawRuleConversion converts the listed assets into one payout
+// asset, through Swaps placed from the account, before a run pays. Only a
+// sweep rule converts, and its one destination pays the payout asset. An
+// asset the conversion does not list is never converted: it stays on the
+// account.
+message AutoWithdrawRuleConversion {
+  // Ledger asset the listed assets are converted into, and the asset of the
+  // rule's one destination.
+  uint32 payout_asset_id = 1 [(buf.validate.field).uint32.gt = 0];
+  // Ledger assets converted, 1 to 32, each at most once and never the
+  // payout asset; ordered by asset ID in responses.
+  repeated AutoWithdrawConversionSource sources = 2 [(buf.validate.field).repeated.max_items = 32];
+  // Duration of a conversion that runs as TWAP, in milliseconds, 60000 to
+  // 3600000; zero means 300000. A conversion runs as TWAP when its USD value
+  // exceeds 10,000 or its quoted price impact exceeds 0.5%, otherwise at
+  // market.
+  uint64 twap_duration_ms = 3 [
+    (buf.validate.field).uint64 = {
+      gte: 60000
+      lte: 3600000
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
 }
 
 // AutoWithdrawPause reports why a rule stopped running on its own.
@@ -121,7 +212,7 @@ message AutoWithdrawPause {
   uint32 asset_id = 1;
   // Machine-readable reason: destination_not_whitelisted when the
   // destination left the account's external withdraw whitelist,
-  // destination_invalid when it is no longer a valid destination, or
+  // destination_invalid when it is no longer a valid destination,
   // authority_revoked when the person who set the rule may no longer change
   // it or withdraw from the account. On a broker vault the rule pauses with
   // authority_revoked as soon as its author's broker role changes in any
@@ -133,89 +224,115 @@ message AutoWithdrawPause {
   google.protobuf.Timestamp paused_at = 3;
 }
 
-// AutoWithdrawRule is one version of an account's auto-withdraw rule. Each
-// change, pause or resume creates the next version; only the latest version
-// runs, and a run in progress keeps the version it started with but pays
-// nothing further once that version is no longer the latest.
+// AutoWithdrawRule is one version of one of an account's auto-withdraw
+// rules. Each change, pause or resume creates the rule's next version; only
+// the latest version runs, and a run in progress keeps the version it
+// started with but pays nothing further once that version is no longer the
+// latest. An account holds up to eight live rules. Rules may pay the same asset.
 message AutoWithdrawRule {
+  // Public rule ID, the same for every version of the rule and never reused.
+  fixed64 rule_id = 1 [(polyester.api.id_kind) = ID_KIND_AUTO_WITHDRAW_RULE];
   // Public subaccount ID the rule belongs to; zero for the root account.
-  fixed64 subaccount_id = 1;
+  fixed64 subaccount_id = 2 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
   // Rule version, starting at 1.
-  uint32 version = 2;
+  uint32 version = 3;
+  // The rule's label; empty when it has none.
+  string name = 4;
   // Whether the rule runs. A paused version (enabled false) keeps its
   // schedule and destinations, so it resumes to the same destinations. The
   // rule runs only while enabled and without a pause.
-  bool enabled = 3;
+  bool enabled = 5;
   // When the rule runs.
-  AutoWithdrawSchedule schedule = 4;
-  // One destination per paid asset, ordered by asset_id. Empty only on a
-  // version that was disabled before pausing kept destinations.
-  repeated AutoWithdrawDestination destinations = 5;
-  // When this version was created.
-  google.protobuf.Timestamp created_at = 6;
-  // Set when the rule paused itself; resuming it or setting a new rule
+  AutoWithdrawSchedule schedule = 6;
+  // How the rule's payouts are sized.
+  oneof payout {
+    // Pays each destination's balance above what it keeps.
+    AutoWithdrawSweepPayout sweep = 7;
+    // Pays each destination a fixed amount in kind.
+    AutoWithdrawFixedPayout fixed = 8;
+  }
+  // Set on a rule that converts assets into one payout asset before it
+  // pays; unset pays every asset in kind.
+  AutoWithdrawRuleConversion conversion = 9;
+  // Set when the rule paused itself; resuming it or setting a new version
   // clears it.
-  AutoWithdrawPause pause = 7;
-  // Least USD value one payout of the rule pays, in 18-decimal USD units;
-  // zero means no USD minimum.
-  polyester.type.v1.U128 min_usd_value_e18 = 8;
+  AutoWithdrawPause pause = 10;
+  // When the rule was first created: its original creation time, the same
+  // on every version. A change, pause or resume never moves it; updated_at
+  // is the time of the current version.
+  google.protobuf.Timestamp created_at = 11;
   // Public account ID of the person who created this version.
-  fixed64 created_by_account_id = 9;
-  // Ledger asset every other asset with a balance is converted into, through
-  // a Swap placed from the account, before the run pays it; zero pays every
-  // asset in kind. When set, destinations has exactly one entry, for this
-  // asset.
-  uint32 payout_asset_id = 10;
-  // Duration of a conversion that runs as TWAP, in milliseconds, 60000 to
-  // 3600000; zero means 300000. A conversion runs as TWAP when its USD value
-  // exceeds 10,000 or its quoted price impact exceeds 0.5%, otherwise at
-  // market.
-  uint64 conversion_twap_duration_ms = 11;
+  fixed64 created_by_account_id = 12 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
+  // When the current version was created: the rule's latest change, pause
+  // or resume. Equal to created_at on version 1.
+  google.protobuf.Timestamp updated_at = 13;
 }
 
-// SetAutoWithdrawRuleRequest creates or replaces the rule of the root
-// account or one subaccount.
-message SetAutoWithdrawRuleRequest {
+// ListAutoWithdrawRulesRequest reads the rules of the root account or one
+// subaccount.
+message ListAutoWithdrawRulesRequest {
   // Public subaccount ID; omit for the root account.
-  fixed64 subaccount_id = 1;
-  // The version the change replaces: 0 when the account has no rule yet,
-  // otherwise its latest version. A mismatch is rejected so concurrent
+  fixed64 subaccount_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
+}
+
+// ListAutoWithdrawRulesResponse returns the latest version of each rule of
+// the account that is not deleted, oldest rule first. The list is complete:
+// an account holds up to eight live rules.
+message ListAutoWithdrawRulesResponse {
+  // The rules, oldest first; empty when the account has none.
+  repeated AutoWithdrawRule rules = 1;
+}
+
+// GetAutoWithdrawRuleRequest reads the latest version of one rule.
+message GetAutoWithdrawRuleRequest {
+  // Public rule ID.
+  fixed64 rule_id = 1 [
+    (polyester.api.id_kind) = ID_KIND_AUTO_WITHDRAW_RULE,
+    (buf.validate.field).required = true
+  ];
+}
+
+// GetAutoWithdrawRuleResponse returns the rule's latest version.
+message GetAutoWithdrawRuleResponse {
+  // The latest version.
+  AutoWithdrawRule rule = 1;
+}
+
+// SetAutoWithdrawRuleRequest creates a rule, or replaces the latest version
+// of one with a new version.
+message SetAutoWithdrawRuleRequest {
+  // Public subaccount ID the rule belongs to; omit for the root account.
+  // When rule_id is set, it may be omitted; when set, it must be the rule's
+  // account.
+  fixed64 subaccount_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
+  // Public rule ID of the rule replaced; omit to create a rule.
+  fixed64 rule_id = 2 [(polyester.api.id_kind) = ID_KIND_AUTO_WITHDRAW_RULE];
+  // The version the change replaces: the rule's latest version when rule_id
+  // is set, and 0 to create a rule. A mismatch is rejected so concurrent
   // changes never overwrite each other.
-  uint32 expected_version = 2;
+  uint32 expected_version = 3;
+  // The rule's label, up to 64 characters. A nonempty label needs a visible
+  // character and cannot start or end with whitespace or contain bidi controls.
+  // Join controls and variation selectors are allowed in visible text.
+  string name = 4;
   // When the rule runs.
-  AutoWithdrawSchedule schedule = 3 [(buf.validate.field).required = true];
-  // Destinations, one per asset, 1 to 32.
-  repeated AutoWithdrawDestination destinations = 4 [(buf.validate.field).repeated = {
-    min_items: 1
-    max_items: 32
-  }];
-  // Least USD value one payout pays, in 18-decimal USD units; unset or zero
-  // for no USD minimum. Each run values each asset's payable amount at the
-  // current index price. A smaller amount stays on the account for a later
-  // run, and the asset is skipped with reason price_unavailable when no
-  // current price is available. A payout never goes below its destination's
-  // min_amount_e18 or the route's withdrawal minimum.
-  polyester.type.v1.U128 min_usd_value_e18 = 5;
-  // Ledger asset every other asset with a balance is converted into, through
-  // a Swap placed from the account, before the run pays it; zero pays every
-  // asset in kind. When set, destinations has exactly one entry, for this
-  // asset. Creating or resuming a rule with a payout asset also needs the
-  // permission to swap on the account; on a broker vault that is the
+  AutoWithdrawSchedule schedule = 5 [(buf.validate.field).required = true];
+  // Exactly one payout mode is required. JSON containing both modes is
+  // refused. With binary protobuf, the last member on the wire wins.
+  oneof payout {
+    // Pays each destination's balance above what it keeps.
+    AutoWithdrawSweepPayout sweep = 6;
+    // Pays a fixed amount in kind. Omit conversion for this mode.
+    AutoWithdrawFixedPayout fixed = 7;
+  }
+  // Converts the listed assets into one payout asset before each run pays;
+  // omit to pay every asset in kind. The rule's one destination must pay the
+  // payout asset. Creating or resuming a rule with a conversion also needs
+  // the permission to swap on the account; on a broker vault that is the
   // permission to manage its payouts (the Owner and Finance roles). Pausing
   // it does not, and a run whose author lost it leaves the assets in kind
   // (policy_denied).
-  uint32 payout_asset_id = 6;
-  // Duration of a conversion that runs as TWAP, in milliseconds, 60000 to
-  // 3600000; zero means 300000. A conversion runs as TWAP when its USD value
-  // exceeds 10,000 or its quoted price impact exceeds 0.5%, otherwise at
-  // market.
-  uint64 conversion_twap_duration_ms = 7 [
-    (buf.validate.field).uint64 = {
-      gte: 60000
-      lte: 3600000
-    },
-    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
-  ];
+  AutoWithdrawRuleConversion conversion = 8;
 }
 
 // SetAutoWithdrawRuleResponse returns the new rule version.
@@ -224,16 +341,19 @@ message SetAutoWithdrawRuleResponse {
   AutoWithdrawRule rule = 1;
 }
 
-// SetAutoWithdrawRuleEnabledRequest pauses or resumes the rule of the root
-// account or one subaccount, keeping its schedule and destinations.
+// SetAutoWithdrawRuleEnabledRequest pauses or resumes one rule, keeping its
+// schedule and destinations.
 message SetAutoWithdrawRuleEnabledRequest {
-  // Public subaccount ID; omit for the root account.
-  fixed64 subaccount_id = 1;
-  // The account's latest rule version. A mismatch is rejected so concurrent
-  // changes never overwrite each other.
+  // Public rule ID.
+  fixed64 rule_id = 1 [
+    (polyester.api.id_kind) = ID_KIND_AUTO_WITHDRAW_RULE,
+    (buf.validate.field).required = true
+  ];
+  // The rule's latest version. A mismatch is rejected so concurrent changes
+  // never overwrite each other.
   uint32 expected_version = 2 [(buf.validate.field).uint32.gt = 0];
-  // false pauses the rule; true resumes it.
-  bool enabled = 3;
+  // Required. False pauses the rule; true resumes it.
+  optional bool enabled = 3 [(buf.validate.field).required = true];
 }
 
 // SetAutoWithdrawRuleEnabledResponse returns the rule's latest version.
@@ -243,17 +363,20 @@ message SetAutoWithdrawRuleEnabledResponse {
   AutoWithdrawRule rule = 1;
 }
 
-// GetAutoWithdrawRuleRequest reads the latest rule version.
-message GetAutoWithdrawRuleRequest {
-  // Public subaccount ID; omit for the root account.
-  fixed64 subaccount_id = 1;
+// DeleteAutoWithdrawRuleRequest deletes one rule.
+message DeleteAutoWithdrawRuleRequest {
+  // Public rule ID.
+  fixed64 rule_id = 1 [
+    (polyester.api.id_kind) = ID_KIND_AUTO_WITHDRAW_RULE,
+    (buf.validate.field).required = true
+  ];
+  // The rule's latest version. A mismatch is rejected so concurrent changes
+  // never overwrite each other.
+  uint32 expected_version = 2 [(buf.validate.field).uint32.gt = 0];
 }
 
-// GetAutoWithdrawRuleResponse returns the latest rule version.
-message GetAutoWithdrawRuleResponse {
-  // The latest version; unset when the account never had a rule.
-  AutoWithdrawRule rule = 1;
-}
+// DeleteAutoWithdrawRuleResponse confirms the deletion.
+message DeleteAutoWithdrawRuleResponse {}
 
 // AutoWithdrawRunState is where one auto-withdraw run stands.
 enum AutoWithdrawRunState {
@@ -269,7 +392,9 @@ enum AutoWithdrawRunState {
   // (STEP_FAILED).
   RUN_PARTIALLY_FAILED = 4;
   // Every attempted payout failed. Each failed step says where its funds are
-  // (STEP_FAILED).
+  // (STEP_FAILED). With reason conversion_failed, nothing was paid because a
+  // conversion into the payout asset failed: the conversion's status and
+  // reason say why, and its amount stays on the account.
   RUN_FAILED = 5;
   // Nothing was paid: every asset was below its minimum, no current price
   // valued it, or the rule was no longer current.
@@ -316,14 +441,20 @@ message AutoWithdrawStep {
   // The account's available balance of the asset when the run started, in
   // 18-decimal asset units.
   polyester.type.v1.U128 available_e18 = 4;
-  // What the step pays, in 18-decimal asset units: the available balance
-  // up to the ceiling, rounded down to whole on-chain units. Zero when
-  // skipped. The remainder stays on the account.
+  // Gross debit in 18-decimal asset units. A fixed payout includes the
+  // requested amount and its fee. A sweep pays the balance above its
+  // keep_at_least_e18 up to its ceiling, rounded down to whole on-chain units.
   polyester.type.v1.U128 amount_e18 = 5;
   // Where the payout stands.
   AutoWithdrawStepState state = 6;
   // Machine-readable reason for a skipped or failed step, such as
-  // below_minimum, price_unavailable (the rule has a USD minimum and no
+  // below_minimum, below_reserve (the available balance was not above the
+  // destination's keep_at_least_e18 when the payout was calculated; the
+  // funds stay), insufficient_balance (less was available when the payout
+  // was made than when it was calculated, so nothing was paid; the next run
+  // calculates again), account_liquidating (the account was being liquidated
+  // when the payout was made, so nothing was paid; the rule keeps running and
+  // the next run calculates again), price_unavailable (the rule has a USD minimum and no
   // current price valued the asset; the funds stay for a later run),
   // rule_superseded, destination_not_whitelisted, destination_cooling_down
   // (a broker vault's destination added to its external withdraw whitelist
@@ -332,10 +463,12 @@ message AutoWithdrawStep {
   // its withdrawal_status SUSPENDED in the deposit and withdraw config shows;
   // the funds stay for a later run), supply_unavailable (the destination
   // route's supply_status in the deposit and withdraw config is MISSING or
-  // STALE; the funds stay for a later run), authority_revoked,
-  // gateway_capacity_insufficient (the funds stay for a later run),
-  // withdrawals_disabled (the environment does not allow withdrawals; the
-  // funds stay on the account), withdrawal_released or withdrawal_failed;
+  // STALE; the funds stay for a later run), authority_revoked, gateway_capacity_insufficient (the funds
+  // stay for a later run), withdrawals_disabled (the environment does not
+  // allow withdrawals; the funds stay on the account),
+  // mandate_format_outdated (the rule was authorized in an earlier rule
+  // format; nothing was paid), converted_below_minimum, balance_no_longer_available,
+  // conversion_credit_pending, withdrawal_released or withdrawal_failed;
   // empty otherwise.
   string reason = 7;
   // Withdraw intent identifier once the withdrawal is accepted; follows the
@@ -359,9 +492,16 @@ message AutoWithdrawStep {
   // is final, when it was skipped or failed before it reached Zipper, and
   // when the fee was not reported.
   polyester.type.v1.U128 network_fee_e18 = 11;
+  // Requested net amount of a fixed step, in 18-decimal asset units.
+  // Unset for a sweep.
+  polyester.type.v1.U128 fixed_amount_e18 = 12;
+  // Where the funds of a failed step are, the location its
+  // AUTO_WITHDRAW_PAYOUT_FAILED notification reports; unset unless state is
+  // STEP_FAILED.
+  polyester.type.v1.AutoWithdrawFundsLocation funds_location = 13;
 }
 
-// AutoWithdrawRun is one scheduled run of an account's rule.
+// AutoWithdrawRun is one scheduled run of one of an account's rules.
 message AutoWithdrawRun {
   // The account's run number, increasing by one per run.
   uint64 run_seq = 1;
@@ -372,18 +512,44 @@ message AutoWithdrawRun {
   // Where the run stands.
   AutoWithdrawRunState state = 4;
   // Machine-readable reason for a skipped run: nothing_to_pay,
-  // price_unavailable (an asset was not paid because no current price valued
-  // it) or rule_superseded; empty otherwise.
+  // price_unavailable, rule_superseded, converted_below_minimum (settled
+  // conversions yielded less than the minimum), balance_no_longer_available
+  // (the available balance fell below a payable amount) or
+  // conversion_credit_pending (the balance read had yet to include all credits); for a failed run that paid nothing because a
+  // conversion failed, conversion_failed; empty otherwise.
+  // Empty when `state` is `RUN_PLANNED`.
   string reason = 5;
   // One step per destination of the rule version, ordered by asset_id.
-  // Empty while the run is planned.
+  // Empty when `state` is `RUN_PLANNED`.
   repeated AutoWithdrawStep steps = 6;
   // When the run started.
   google.protobuf.Timestamp created_at = 7;
-  // When the run ended; unset while it is in progress.
+  // When the run ended.
+  // Omitted when `state` is `RUN_PLANNED` or `RUN_CONVERTING` or `RUN_PAYING`.
   google.protobuf.Timestamp finished_at = 8;
   // Conversions into the rule's payout asset, ordered by source_asset_id; empty for an in-kind rule.
+  // Empty when `state` is `RUN_PLANNED`.
   repeated AutoWithdrawConversion conversions = 9;
+  // Public run ID.
+  fixed64 run_id = 10 [(polyester.api.id_kind) = ID_KIND_AUTO_WITHDRAW_RUN];
+  // Public ID of the rule the run executes. A deleted rule's ID keeps
+  // naming its runs.
+  fixed64 rule_id = 11 [(polyester.api.id_kind) = ID_KIND_AUTO_WITHDRAW_RULE];
+  // The rule's label on the version the run executes (rule_version); empty
+  // when that version had none. Renaming or deleting the rule later never
+  // changes it.
+  string rule_name = 12;
+}
+
+// AutoWithdrawConversionWaitReason explains a conversion waiting to proceed.
+enum AutoWithdrawConversionWaitReason {
+  // No wait reason is reported.
+  WAIT_REASON_UNSPECIFIED = 0;
+  // The funding account has reached its open Swap limit. The conversion
+  // retries until a slot opens or its placement window closes. The window
+  // starts when the run sizes the conversion and lasts for the rule's TWAP
+  // duration (five minutes by default), even for a market conversion.
+  OPEN_SWAP_LIMIT = 1;
 }
 
 // AutoWithdrawConversion is one asset a run converts into its rule's payout
@@ -394,7 +560,7 @@ message AutoWithdrawConversion {
   // Amount the conversion spends.
   polyester.type.v1.U128 amount_e18 = 2;
   // The Swap (swap.v1 GetSwap); zero when the asset was not converted.
-  fixed64 swap_id = 3;
+  fixed64 swap_id = 3 [(polyester.api.id_kind) = ID_KIND_SWAP];
   // Market or TWAP; unset when the asset was not converted.
   swap.v1.Execution execution = 4;
   // Where the Swap stands; unset when the asset was not converted.
@@ -413,22 +579,169 @@ message AutoWithdrawConversion {
   // Per-leg spent, received and fee.
   repeated swap.v1.SwapLeg legs = 11;
   // Why the asset was not converted (route_unsupported, below_minimum,
-  // above_maximum, conversion_unavailable, price_unavailable,
+  // above_maximum, source_below_reserve, source_cap_zero, dust, conversion_unavailable,
+  // price_unavailable, conversion_not_planned, source_cap_exceeded, reserve_input_mismatch,
   // conversion_refused, rule_superseded or policy_denied); empty otherwise.
-  // Its balance stays on the account.
+  // conversion_unavailable means the conversion could not be quoted or
+  // placed within its window, for example because the market lacked enough
+  // depth to meet the slippage protection. The window starts when the run
+  // sizes the conversion and lasts for the rule's TWAP duration (five minutes
+  // by default), even for a market conversion. Its balance stays on the account.
   string skip_reason = 12;
+  // Why the conversion is waiting to place its Swap. Cleared after progress.
+  AutoWithdrawConversionWaitReason wait_reason = 13;
+  // Ledger asset the conversion converts into, which received_amount_e18 is
+  // in: the payout asset of the rule version the run executes. Set on every
+  // conversion, one that was not converted too.
+  uint32 payout_asset_id = 14;
+}
+
+// AutoWithdrawCheckOutcome describes what happened at a scheduled slot.
+enum AutoWithdrawCheckOutcome {
+  // Unset. Rejected in filters.
+  CHECK_OUTCOME_UNSPECIFIED = 0;
+  // The check found nothing payable.
+  NO_PAYOUT = 1;
+  // The check started a run.
+  RUN_STARTED = 2;
+  // An earlier run was open when the slot came due.
+  DEFERRED = 3;
+  // The slot passed without a check.
+  MISSED = 4;
+}
+
+// AutoWithdrawCheckAsset records one destination's decision inputs. Amounts are exact decimal integer strings scaled by 10^18. An empty optional amount means the comparison did not apply.
+message AutoWithdrawCheckAsset {
+  // Ledger asset ID.
+  uint32 asset_id = 1;
+  // Available asset amount.
+  string available_e18 = 2;
+  // Amount kept when calculating the payout.
+  string keep_at_least_e18 = 3;
+  // Candidate payout before minimums.
+  string candidate_e18 = 4;
+  // Effective asset minimum.
+  string minimum_e18 = 5;
+  // Fee on top of a fixed payout, when applicable.
+  string fee_e18 = 6;
+  // Fixed payout plus its fee, when applicable.
+  string required_gross_e18 = 7;
+  // Why the destination held its balance.
+  string hold_reason = 8;
+  // Candidate value in USD.
+  string value_usd_e18 = 9;
+  // Minimum USD value applied.
+  string threshold_usd_e18 = 10;
+}
+
+// AutoWithdrawCheckRead identifies the balance observation used by a check.
+message AutoWithdrawCheckRead {
+  // Trading balance epoch.
+  uint64 trading_epoch = 1;
+  // Trading balance sequence within the epoch.
+  uint64 trading_sequence = 2;
+  // UTC time when the balance read returned.
+  google.protobuf.Timestamp read_at = 3;
+}
+
+// AutoWithdrawCheck represents one scheduled slot or consecutive identical hourly outcomes on one UTC day.
+message AutoWithdrawCheck {
+  // Public rule ID.
+  fixed64 rule_id = 1 [(polyester.api.id_kind) = ID_KIND_AUTO_WITHDRAW_RULE];
+  // Rule version evaluated or due.
+  uint32 rule_version = 2;
+  // First scheduled slot, inclusive.
+  google.protobuf.Timestamp first_slot = 3;
+  // Last scheduled slot, inclusive.
+  google.protobuf.Timestamp last_slot = 4;
+  // Number of slots represented.
+  uint32 slot_count = 5;
+  // Recorded outcome. A deferred slot can acquire its decision later.
+  AutoWithdrawCheckOutcome outcome = 6;
+  // Shared hold reason, mixed for differing reasons, or the attribution reason of a missed slot.
+  string reason = 7;
+  // Public ID of the run this check started, when present.
+  fixed64 run_id = 8 [(polyester.api.id_kind) = ID_KIND_AUTO_WITHDRAW_RUN];
+  // Public ID of the earlier run that deferred this slot, when present.
+  fixed64 blocking_run_id = 9 [(polyester.api.id_kind) = ID_KIND_AUTO_WITHDRAW_RUN];
+  // Decision inputs ordered by asset ID, present for a no-payout check.
+  repeated AutoWithdrawCheckAsset destinations = 10;
+  // Aggregate conversion value as an exact decimal string in 18-decimal USD units.
+  string aggregate_usd_e18 = 11;
+  // Conversion minimum as an exact decimal string in 18-decimal USD units.
+  string aggregate_threshold_usd_e18 = 12;
+  // Time of the first evaluation, when evaluated.
+  google.protobuf.Timestamp first_checked_at = 13;
+  // Time of the last evaluation, when evaluated.
+  google.protobuf.Timestamp last_checked_at = 14;
+  // Balance observation of the first no-payout check.
+  AutoWithdrawCheckRead first_read = 15;
+  // Balance observation of the last no-payout check.
+  AutoWithdrawCheckRead last_read = 16;
+}
+
+// ListAutoWithdrawChecksRequest selects check history for the caller's root or subaccount.
+message ListAutoWithdrawChecksRequest {
+  // Public subaccount ID. Omit for the root account.
+  fixed64 subaccount_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
+  // Public rule ID, including a deleted rule. Omit for all rules.
+  optional fixed64 rule_id = 2 [(polyester.api.id_kind) = ID_KIND_AUTO_WITHDRAW_RULE];
+  // Match a payout or conversion asset of the rule version.
+  optional uint32 asset_id = 3;
+  // Set of outcomes. Omit for all outcomes.
+  repeated AutoWithdrawCheckOutcome outcomes = 4;
+  // Inclusive UTC slot bound. Defaults to the start of coverage and clamps to it.
+  google.protobuf.Timestamp start_time = 5;
+  // Exclusive UTC slot bound. Defaults to now. Future bounds are allowed.
+  google.protobuf.Timestamp end_time = 6;
+  // Maximum rows. Zero selects 20, maximum 100.
+  uint32 limit = 7 [(buf.validate.field).uint32.lte = 100];
+  // Exclusive opaque cursor. Keep the scope, filters and time bounds across pages.
+  string page_token = 8;
+}
+
+// ListAutoWithdrawChecksResponse returns whole rows with a slot in the resolved window.
+message ListAutoWithdrawChecksResponse {
+  // Ordered by first slot descending, then rule creation order newest first.
+  repeated AutoWithdrawCheck checks = 1;
+  // Cursor for the next page. Empty at the end.
+  string next_page_token = 2;
+  // Earliest covered slot in scope. Unset until capture starts.
+  google.protobuf.Timestamp coverage_start = 3;
+  // Resolved inclusive start for this traversal.
+  google.protobuf.Timestamp window_start = 4;
+  // Resolved exclusive end for this traversal.
+  google.protobuf.Timestamp window_end = 5;
+}
+
+// GetAutoWithdrawRunRequest selects a run by its public ID.
+message GetAutoWithdrawRunRequest {
+  // Public subaccount ID. Omit for the root account.
+  fixed64 subaccount_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
+  // Public auto-withdraw run ID.
+  fixed64 run_id = 2 [(polyester.api.id_kind) = ID_KIND_AUTO_WITHDRAW_RUN];
+}
+
+// GetAutoWithdrawRunResponse returns a single run.
+message GetAutoWithdrawRunResponse {
+  // Run of the selected account.
+  AutoWithdrawRun run = 1;
 }
 
 // ListAutoWithdrawRunsRequest pages through an account's runs, newest first.
 message ListAutoWithdrawRunsRequest {
   // Public subaccount ID; omit for the root account.
-  fixed64 subaccount_id = 1;
+  fixed64 subaccount_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
   // Maximum number of runs to return: 0 means 20, at most 100.
   uint32 limit = 2 [(buf.validate.field).uint32.lte = 100];
   // Opaque, exclusive, keyset-backed cursor from a previous response,
-  // bound to the caller's account or subaccount and the newest-first
-  // run_seq order. Empty for the first page.
+  // bound to the caller's account or subaccount, the rule_id filter and the
+  // newest-first run_seq order. Empty for the first page.
   string page_token = 3 [(buf.validate.field).string.max_len = 256];
+  // Public rule ID: only that rule's runs, including a deleted rule's; omit
+  // for every rule's runs. A rule of another account answers
+  // AUTO_WITHDRAW_RULE_NOT_FOUND.
+  fixed64 rule_id = 4 [(polyester.api.id_kind) = ID_KIND_AUTO_WITHDRAW_RULE];
 }
 
 // ListAutoWithdrawRunsResponse returns one page of runs, newest first.
@@ -439,11 +752,11 @@ message ListAutoWithdrawRunsResponse {
   string next_page_token = 2;
 }
 
-// PreviewAutoWithdrawRunRequest previews the next run of the rule of the
+// PreviewAutoWithdrawRunsRequest previews the next run of each rule of the
 // root account or one subaccount.
-message PreviewAutoWithdrawRunRequest {
+message PreviewAutoWithdrawRunsRequest {
   // Public subaccount ID; omit for the root account.
-  fixed64 subaccount_id = 1;
+  fixed64 subaccount_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
 }
 
 // AutoWithdrawPreviewStatus is whether the next run would pay, judged from
@@ -455,7 +768,8 @@ enum AutoWithdrawPreviewStatus {
   WILL_PAY = 1;
   // Nothing would pay: every asset with a destination is below its minimum
   // or the rule's USD minimum, has no current price for that minimum, or
-  // pays a broker vault's destination that is still cooling down. The
+  // pays a broker vault's destination that is still cooling down, or lacks
+  // sufficient current supply on its destination route. The
   // balance stays on the account for a later run.
   ROLLS_OVER = 2;
   // Nothing would pay, and every positive balance is in an asset the rule
@@ -464,8 +778,6 @@ enum AutoWithdrawPreviewStatus {
   // The rule is paused, by a person or by itself (see pause); no run starts
   // until it is resumed.
   PAUSED = 4;
-  // The account has no rule.
-  NO_RULE = 5;
 }
 
 // AutoWithdrawPreviewAsset is what the next run would do with one asset,
@@ -483,23 +795,33 @@ message AutoWithdrawPreviewAsset {
   // units.
   polyester.type.v1.U128 available_e18 = 4;
   // What the run would pay, in 18-decimal asset units: the available balance
-  // up to max_amount_e18, rounded down to whole on-chain units, or zero when
-  // it holds. The network fee is taken out of it on the way.
+  // above the destination's keep_at_least_e18, up to max_amount_e18, rounded
+  // down to whole on-chain units, or zero when it holds. The network fee is
+  // taken out of it on the way.
   polyester.type.v1.U128 payable_e18 = 5;
   // What would stay on the account, in 18-decimal asset units:
-  // available_e18 minus payable_e18.
+  // available_e18 less the sale for a conversion source, or less payable_e18 for a payout.
   polyester.type.v1.U128 held_back_e18 = 6;
-  // Why held_back_e18 stays, or why nothing pays: below_minimum (below
+  // Why held_back_e18 stays, or why nothing pays: below_reserve (the
+  // available balance is not above the destination's keep_at_least_e18, so
+  // nothing pays), below_minimum (what is above keep_at_least_e18 is below
   // minimum_e18 or the rule's min_usd_value_e18), price_unavailable (the
   // rule has a USD minimum and no current price values the asset),
   // no_destination (the rule pays no destination for the asset),
   // destination_cooling_down (a broker vault pays a destination only once
   // it has been on the vault's external withdraw whitelist for 24 hours;
-  // see payable_from), above_max (the balance above max_amount_e18 stays),
-  // dust (less than one whole on-chain unit stays) or, on a rule with a
+  // see payable_from), above_max (what is above keep_at_least_e18 exceeds
+  // max_amount_e18; the rest stays), keep_at_least (keep_at_least_e18 stays,
+  // with any part of a whole on-chain unit above it), dust (less than one
+  // whole on-chain unit stays, on a destination keeping nothing) or, on a
+  // rule with a
   // payout asset, converts (the asset is converted into the payout asset
   // instead; see conversion) or why it would not be converted (see
-  // conversion.skip_reason); empty when the whole balance pays.
+  // conversion.skip_reason). An otherwise payable destination holds its
+  // full balance for supply_missing (no supply sample for its route),
+  // supply_stale (the last sample is too old), or amount_exceeds_supply
+  // (the proposed payout exceeds current route supply). Empty when the
+  // whole balance pays. Execution checks supply again.
   string hold_reason = 7;
   // The least one payout of the asset pays, in 18-decimal asset units: the
   // destination's min_amount_e18, or its min_floor_e18 when that is higher
@@ -528,7 +850,7 @@ message AutoWithdrawPreviewAsset {
   // when that time is not known yet.
   google.protobuf.Timestamp payable_from = 13;
   // Set on an asset the rule converts into its payout asset: what converting
-  // its whole available balance is quoted to deliver now. Such an asset pays
+  // its sized sell amount is quoted to deliver now. Such an asset pays
   // nothing in kind (payable_e18 zero); its hold_reason is converts, or why
   // it would stay on the account.
   AutoWithdrawPreviewConversion conversion = 14;
@@ -554,40 +876,58 @@ message AutoWithdrawPreviewConversion {
   // route's minimum runs in fewer, longer slices, never fewer than two;
   // otherwise the asset is skipped with below_minimum.
   swap.v1.Execution execution = 5;
-  // Why the asset would not be converted now (route_unsupported, below_minimum, above_maximum, conversion_unavailable, price_unavailable); empty when it would. Its balance stays on the account.
+  // Why the asset would not be converted now (source_below_reserve,
+  // source_cap_zero, dust, route_unsupported, below_minimum, above_maximum,
+  // conversion_unavailable, price_unavailable). Empty when it would.
+  // conversion_unavailable means the conversion cannot be quoted now, for
+  // example because the market lacks enough depth to meet the slippage
+  // protection. Its balance stays on the account.
   string skip_reason = 6;
+  // Source amount the run would sell, in 18-decimal source asset units. Zero when skipped.
+  polyester.type.v1.U128 sell_amount_e18 = 7;
 }
 
-// PreviewAutoWithdrawRunResponse previews the next run.
-message PreviewAutoWithdrawRunResponse {
+// AutoWithdrawRulePreview previews the next run of one rule.
+message AutoWithdrawRulePreview {
+  // Public rule ID.
+  fixed64 rule_id = 1 [(polyester.api.id_kind) = ID_KIND_AUTO_WITHDRAW_RULE];
+  // The rule's latest version.
+  uint32 rule_version = 2;
   // Whether the next run would pay.
-  AutoWithdrawPreviewStatus status = 1;
+  AutoWithdrawPreviewStatus status = 3;
   // When the next run starts: its UTC slot, or, while a due slot waits for
   // the scheduler, that slot. For an hourly rule, the next hourly check.
-  // Unset when the account has no rule or the rule is paused.
-  google.protobuf.Timestamp next_run_at = 2;
-  // The latest rule version; zero when the account has no rule.
-  uint32 rule_version = 3;
+  // Unset when the rule is paused.
+  google.protobuf.Timestamp next_run_at = 4;
   // Set when the rule paused itself; a rule paused by a person has none.
-  AutoWithdrawPause pause = 4;
+  AutoWithdrawPause pause = 5;
   // The rule's least USD value of one payout, in 18-decimal USD units; zero
-  // means no USD minimum. Unset when the account has no rule.
-  polyester.type.v1.U128 min_usd_value_e18 = 5;
+  // means no USD minimum.
+  polyester.type.v1.U128 min_usd_value_e18 = 6;
   // One entry per destination of the rule, then per other asset with a
-  // positive balance, ordered by asset_id. Empty when the account has no
-  // rule or the rule is paused.
-  repeated AutoWithdrawPreviewAsset assets = 6;
-  // When the balances, prices and fees the preview used were read.
-  google.protobuf.Timestamp computed_at = 7;
+  // positive balance, ordered by asset_id. Empty when the rule is paused.
+  repeated AutoWithdrawPreviewAsset assets = 7;
 }
 
-// AutoWithdrawService manages scheduled in-kind auto-withdraw rules for a
-// root account or subaccount. A rule pays each asset's balance out on an
-// hourly, daily, weekly, biweekly or monthly UTC slot, through the normal
-// withdraw path, only to destinations on the account's external withdraw
-// whitelist. Changing or
-// resuming a rule requires a person with withdraw rights and a fresh
-// single-use MFA step-up, and pausing it requires such a person without a
+// PreviewAutoWithdrawRunsResponse previews the next run of each rule.
+message PreviewAutoWithdrawRunsResponse {
+  // One preview per rule that is not deleted, oldest rule first; empty when
+  // the account has no rule. Each preview sizes its rule from the balances
+  // now: when rules have different next runs, an earlier run may spend a
+  // balance first and leave less for a later one.
+  repeated AutoWithdrawRulePreview previews = 1;
+  // When the balances, prices and fees the previews used were read.
+  google.protobuf.Timestamp computed_at = 2;
+}
+
+// AutoWithdrawService manages scheduled auto-withdraw rules for a root
+// account or subaccount. A rule pays balances out on an hourly, daily,
+// weekly, biweekly or monthly UTC slot, through the normal withdraw path,
+// only to destinations on the account's external withdraw whitelist. An
+// account holds up to eight live rules. Its runs execute one at a time.
+// Creating, changing or resuming a rule
+// requires a person with withdraw rights and a fresh single-use MFA
+// step-up; pausing or deleting it requires such a person without a
 // step-up; API keys can read rules, runs and previews but never change
 // them. An API key reads only when its policy grants READ_AUTO_WITHDRAW (or
 // MANAGE_AUTO_WITHDRAW), and only its own account: a root-account key reads
@@ -595,38 +935,89 @@ message PreviewAutoWithdrawRunResponse {
 service AutoWithdrawService {
   option (polyester.api.docs_group) = "chain";
 
-  // Create the account's rule, or replace its latest version with a new
-  // one. Requires a session login with withdraw rights on the account and
-  // a fresh single-use step-up; every destination must be on the account's
-  // external withdraw whitelist.
+  // Create a rule, or replace the latest version of one with a new version.
+  // Requires a session login with withdraw rights on the account and a fresh
+  // single-use step-up; every destination must be on the account's external
+  // withdraw whitelist.
   //
-  // A refused destination answers a typed code whose ErrorDetail.field_path
-  // names the field, such as destinations[0].min_amount_e18:
+  // Without rule_id it creates a rule, at most once per step-up. A retry
+  // with the same step-up and content returns the rule while it exists.
+  // After the rule is deleted, the retry answers AUTH_STEP_UP_PROOF_CONSUMED.
+  // Creating a ninth live rule answers AUTO_WITHDRAW_RULE_LIMIT_REACHED,
+  // with ErrorDetail.max_rules = 8. With rule_id it writes the rule's next
+  // version; a deleted rule answers AUTO_WITHDRAW_RULE_DELETED, and a stale
+  // expected_version answers VERSION_CONFLICT.
+  //
+  // A refused field answers a typed code whose ErrorDetail.field_path names
+  // it, such as sweep.destinations[0].min_amount_e18:
+  // AUTO_WITHDRAW_RULE_NAME_INVALID, PAYOUT_MODE_REQUIRED (no payout set),
+  // DUPLICATE_DESTINATION_ASSET, SWEEP_MAX_BELOW_MIN,
   // EXTERNAL_DESTINATION_NOT_WHITELISTED, DESTINATION_INVALID (not a valid
   // address on its chain), ROUTE_UNSUPPORTED (no enabled withdrawal route
-  // pays the asset to that chain) or MIN_AMOUNT_BELOW_FLOOR (its
-  // ErrorDetail.min_floor_e18 is the floor). A stale expected_version
-  // answers VERSION_CONFLICT.
+  // pays the asset to that chain), MIN_AMOUNT_BELOW_FLOOR (its
+  // ErrorDetail.min_floor_e18 is the floor), CONVERSION_SOURCES_REQUIRED or
+  // CONVERSION_SOURCE_INVALID (a source repeated, or the payout asset). A
+  // rule with a conversion converts the account's assets through Swaps,
+  // whose orders are spot orders: on a subaccount whose policy does not
+  // include TRADE_SPOT it answers SPOT_TRADING_NOT_PERMITTED, since SWAP
+  // alone does not allow them.
   rpc SetAutoWithdrawRule(SetAutoWithdrawRuleRequest) returns (SetAutoWithdrawRuleResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.mfa_requirement) = MFA_FRESH_STEP_UP;
   }
 
-  // Pause or resume the account's rule, keeping its schedule and
-  // destinations. Requires a session login with withdraw rights on the
-  // account. Pausing needs no step-up. Resuming needs a fresh single-use
-  // step-up, checks again that every destination is still a valid
-  // destination on the account's external withdraw whitelist, and clears a
-  // pause the rule set itself; a refused destination answers the typed codes
-  // of SetAutoWithdrawRule, and the rule stays paused. A rule already in the
-  // requested state is returned unchanged. A stale expected_version answers
-  // VERSION_CONFLICT.
+  // Pause or resume a rule, keeping its schedule and destinations. Requires
+  // a session login with withdraw rights on the account. Pausing needs no
+  // step-up. Resuming needs a fresh single-use step-up, checks again that
+  // every destination is still a valid destination on the account's
+  // external withdraw whitelist, and clears a pause the rule set itself; a
+  // refused destination answers the typed codes of SetAutoWithdrawRule, and
+  // the rule stays paused. A rule with a conversion that lists no source
+  // asset answers CONVERSION_SOURCES_REQUIRED and stays paused: set it
+  // again with its sources. A rule already in the requested state is
+  // returned unchanged. A stale expected_version answers VERSION_CONFLICT,
+  // and a deleted rule AUTO_WITHDRAW_RULE_DELETED. Resuming a rule with a
+  // conversion on a subaccount whose policy does not include TRADE_SPOT
+  // answers SPOT_TRADING_NOT_PERMITTED, and the rule stays paused.
+  // A malformed rule_id answers AUTO_WITHDRAW_RULE_ID_INVALID, and a rule
+  // ID of no rule of the caller's accounts answers
+  // AUTO_WITHDRAW_RULE_NOT_FOUND.
   rpc SetAutoWithdrawRuleEnabled(SetAutoWithdrawRuleEnabledRequest) returns (SetAutoWithdrawRuleEnabledResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.mfa_requirement) = MFA_CONDITIONAL;
   }
 
-  // Read the account's latest rule version.
+  // Delete a rule. It stops paying at once: a run in progress pays nothing
+  // further. Requires a session login with withdraw rights on the account,
+  // and no step-up. A deleted rule's ID keeps naming its runs and its
+  // account activity, and a later write naming it answers
+  // AUTO_WITHDRAW_RULE_DELETED. A stale expected_version answers
+  // VERSION_CONFLICT.
+  // A malformed rule_id answers AUTO_WITHDRAW_RULE_ID_INVALID, and a rule
+  // ID of no rule of the caller's accounts answers
+  // AUTO_WITHDRAW_RULE_NOT_FOUND.
+  rpc DeleteAutoWithdrawRule(DeleteAutoWithdrawRuleRequest) returns (DeleteAutoWithdrawRuleResponse) {
+    option (polyester.api.authentication_methods) = SESSION_TOKEN;
+  }
+
+  // Read the latest version of each of the account's rules that is not
+  // deleted.
+  //
+  // An API key needs READ_AUTO_WITHDRAW in its policy and reads only its own
+  // account. Both refusals answer PERMISSION_DENIED: a key whose policy lacks
+  // the action gets "api key policy does not allow READ_AUTO_WITHDRAW", and a
+  // key that names an account other than its own, such as a root-account key
+  // naming a subaccount, gets "api key target scope mismatch".
+  rpc ListAutoWithdrawRules(ListAutoWithdrawRulesRequest) returns (ListAutoWithdrawRulesResponse) {
+    option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.authentication_methods) = API_KEY;
+  }
+
+  // Read the latest version of one rule. A deleted rule answers
+  // AUTO_WITHDRAW_RULE_DELETED.
+  // A malformed rule_id answers AUTO_WITHDRAW_RULE_ID_INVALID, and a rule
+  // ID of no rule of the caller's accounts answers
+  // AUTO_WITHDRAW_RULE_NOT_FOUND.
   //
   // An API key needs READ_AUTO_WITHDRAW in its policy and reads only its own
   // account. Both refusals answer PERMISSION_DENIED: a key whose policy lacks
@@ -638,7 +1029,8 @@ service AutoWithdrawService {
     option (polyester.api.authentication_methods) = API_KEY;
   }
 
-  // List the account's auto-withdraw runs with their payouts, newest first.
+  // List the account's auto-withdraw runs with their payouts, newest first,
+  // of every rule or of one.
   //
   // An API key needs READ_AUTO_WITHDRAW in its policy and reads only its own
   // account. Both refusals answer PERMISSION_DENIED: a key whose policy lacks
@@ -650,13 +1042,26 @@ service AutoWithdrawService {
     option (polyester.api.authentication_methods) = API_KEY;
   }
 
-  // Preview the account's next auto-withdraw run from its balances now:
-  // when it starts, whether it would pay, and per asset what it would pay,
-  // what would stay and why, its USD value and the expected network fee. It
-  // plans exactly as the run does; balances, prices and fees can change
-  // before the run starts. A price that is not current leaves the value
-  // unset instead of failing the read. When prices cannot be read at all,
-  // the values stay unset too, unless the rule has a USD minimum: prices
+  // List scheduled checks newest first, including retained balances, runs, deferrals and missed slots. API keys require READ_AUTO_WITHDRAW.
+  rpc ListAutoWithdrawChecks(ListAutoWithdrawChecksRequest) returns (ListAutoWithdrawChecksResponse) {
+    option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.authentication_methods) = API_KEY;
+  }
+
+  // Read a run of the selected account by its public ID. API keys require READ_AUTO_WITHDRAW.
+  // An ID without a visible run returns AUTO_WITHDRAW_RUN_NOT_FOUND.
+  rpc GetAutoWithdrawRun(GetAutoWithdrawRunRequest) returns (GetAutoWithdrawRunResponse) {
+    option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.authentication_methods) = API_KEY;
+  }
+
+  // Preview the next run of each of the account's rules from its balances
+  // now: when it starts, whether it would pay, and per asset what it would
+  // pay, what would stay and why, its USD value and the expected network
+  // fee. It plans exactly as the run does; balances, prices and fees can
+  // change before the run starts. A price that is not current leaves the
+  // value unset instead of failing the read. When prices cannot be read at
+  // all, the values stay unset too, unless a rule has a USD minimum: prices
   // then decide what pays, so the read answers UNAVAILABLE and can be
   // retried.
   //
@@ -665,7 +1070,7 @@ service AutoWithdrawService {
   // the action gets "api key policy does not allow READ_AUTO_WITHDRAW", and a
   // key that names an account other than its own, such as a root-account key
   // naming a subaccount, gets "api key target scope mismatch".
-  rpc PreviewAutoWithdrawRun(PreviewAutoWithdrawRunRequest) returns (PreviewAutoWithdrawRunResponse) {
+  rpc PreviewAutoWithdrawRuns(PreviewAutoWithdrawRunsRequest) returns (PreviewAutoWithdrawRunsResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
   }

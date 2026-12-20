@@ -3,7 +3,7 @@
     {
       "name": "tradews.v1.AckResponse",
       "kind": "message",
-      "doc": "AckResponse carries the command-specific public Orders API acknowledgement.",
+      "doc": "AckResponse carries the command-specific public API acknowledgement.",
       "message": {
         "oneofs": [
           {
@@ -18,7 +18,11 @@
               "batch_cancel_orders",
               "cancel_all_after",
               "create_oco",
-              "cancel_oco"
+              "cancel_oco",
+              "supply",
+              "withdraw",
+              "create_order_list",
+              "cancel_order_list"
             ]
           }
         ],
@@ -102,6 +106,38 @@
             "doc": "Accepted cancel-OCO response.",
             "protoRef": "triggers.v1.CancelOcoResponse",
             "oneof": "result"
+          },
+          {
+            "name": "supply",
+            "jsonName": "supply",
+            "number": 11,
+            "doc": "Taken supply: its lending_request_id. The outcome is read with the\n request lookup, not on this acknowledgement.",
+            "protoRef": "lending.v1.SupplyResponse",
+            "oneof": "result"
+          },
+          {
+            "name": "withdraw",
+            "jsonName": "withdraw",
+            "number": 12,
+            "doc": "Taken withdrawal: its lending_request_id. The outcome is read with the\n request lookup.",
+            "protoRef": "lending.v1.WithdrawResponse",
+            "oneof": "result"
+          },
+          {
+            "name": "create_order_list",
+            "jsonName": "createOrderList",
+            "number": 14,
+            "doc": "13 is held for cancel_withdrawal, which returns in a later release.\n List admission receipt.",
+            "protoRef": "orders.v1.CreateOrderListResponse",
+            "oneof": "result"
+          },
+          {
+            "name": "cancel_order_list",
+            "jsonName": "cancelOrderList",
+            "number": 15,
+            "doc": "Current list state after cancellation.",
+            "protoRef": "orders.v1.CancelOrderListResponse",
+            "oneof": "result"
           }
         ]
       }
@@ -109,7 +145,7 @@
     {
       "name": "tradews.v1.ClientFrame",
       "kind": "message",
-      "doc": "ClientFrame is the protobuf write-websocket envelope. Its payloads reuse the\n public Orders API request contracts so every transport shares one order model.",
+      "doc": "ClientFrame is the protobuf write-websocket envelope. Its payloads reuse the\n public Orders, Triggers and Lending API request contracts, so every\n transport shares one model.",
       "message": {
         "oneofs": [
           {
@@ -125,7 +161,11 @@
               "batch_cancel_orders",
               "cancel_all_after",
               "create_oco",
-              "cancel_oco"
+              "cancel_oco",
+              "supply",
+              "withdraw",
+              "create_order_list",
+              "cancel_order_list"
             ]
           }
         ],
@@ -151,7 +191,7 @@
             "name": "timestamp_ms",
             "jsonName": "timestampMs",
             "number": 3,
-            "doc": "Optional client time the command was sent, in milliseconds since the Unix\n epoch. When set, the command is processed only until timestamp_ms plus\n recv_window_ms: a command that arrives, or waits to be sent on for\n admission, past then is rejected with REQUEST_DEADLINE_EXCEEDED and\n changes nothing, but it has taken its seq, so the next command uses the\n next seq. A timestamp more than 1 second ahead of the server clock is\n rejected with BAD_REQUEST, without taking the seq. Zero sets no\n deadline. Ping ignores it.",
+            "doc": "Optional client time the command was sent, in milliseconds since the Unix\n epoch. The command's deadline is timestamp_ms plus recv_window_ms plus 1,\n and three rules apply to it. Each rejection changes nothing, and the\n command has taken its seq, so the next command uses the next seq.\n 1. REQUEST_DEADLINE_EXCEEDED: the command is processed only while the\n    clock that judges it reads before its deadline: the server clock when\n    it arrives and when it is sent on, then the exchange clock reading its\n    record carries. So it is processed through the millisecond\n    timestamp_ms plus recv_window_ms and rejected from the next one. No\n    retry of this deadline can pass: send a new command with a fresh\n    timestamp_ms.\n 2. REQUEST_TIMESTAMP_AHEAD at arrival: the command is rejected when\n    timestamp_ms is more than 1000 ms ahead of the server clock, whatever\n    recv_window_ms is. CommandReject.ts_ns is that clock's reading. With\n    now_ms that reading in whole milliseconds, rounded down, the command\n    was rejected because timestamp_ms minus now_ms is over 1000.\n 3. REQUEST_TIMESTAMP_AHEAD when recorded: the command is rejected when\n    its deadline is more than 61001 ms ahead of the exchange clock reading\n    its record would carry. CommandReject.ts_ns is that reading: the\n    command was rejected because its deadline minus now_ms is over 61001.\n    This clock and the server clock can read a few milliseconds apart, so\n    a command stamped close to 1000 ms ahead with a 60000 ms window can\n    pass rule 2 and be rejected here.\n A REQUEST_TIMESTAMP_AHEAD rejection does not say which of rules 2 and 3\n decided, and one computation serves both. Under either rule timestamp_ms\n minus now_ms is over 1000, and the same command passes the check that\n rejected it once that clock reads timestamp_ms minus 1000 or later:\n timestamp_ms minus 1000 minus now_ms milliseconds after the rejection.\n If an earlier attempt of the command has an unknown outcome, send it\n again with the same timestamp_ms and recv_window_ms, never a later\n deadline. Otherwise send the same command again, or a new command\n stamped with a clock corrected against system.v1.SystemService.GetTime.\n Never correct a clock with ts_ns: under rule 3 it is not the clock\n GetTime reads.\n Zero names no timestamp: the command then gets the deadline of one\n stamped at its arrival, to the millisecond, with a 5000 ms window, which\n bounds how long it can wait and gives no retry guarantee. Rule 2 does not\n apply to it, and rule 3 can reject it only while the exchange's own\n clocks read almost a minute apart: send it again. Ping ignores\n timestamp_ms.",
             "protoScalar": "int64",
             "jsonType": "string",
             "format": "int64"
@@ -163,7 +203,7 @@
             "doc": "Optional receive window in milliseconds, from 1 to 60000, applied to\n timestamp_ms. Zero uses 5000. Setting it without timestamp_ms is\n rejected with BAD_REQUEST.",
             "protoScalar": "uint32",
             "jsonType": "integer",
-            "format": "int32"
+            "format": "uint32"
           },
           {
             "name": "ping",
@@ -233,7 +273,7 @@
             "name": "cancel_all_after",
             "jsonName": "cancelAllAfter",
             "number": 18,
-            "doc": "Cancel-all-after command using the public Orders API request\n contract: arms, refreshes or disarms the account's dead-man switch,\n the same switch as the Orders API's CancelAllAfter, with the same\n symbol and side scope and the same timeout rule (0 disarms; 10 to 120\n seconds arms or refreshes). On expiry it cancels the account's open\n orders in scope, including orders that triggers placed, and no\n trigger. The switch belongs to the account, not to this connection:\n closing the connection neither disarms nor fires it. Refresh it well\n within the timeout, for example every 15 to 30 seconds with a\n 60-second timeout. Resending a request is safe: an arm restarts the\n timer from when it applies, and a disarm is idempotent. request_id is\n required, as on the Orders API; subaccount_id must be omitted.",
+            "doc": "Cancel-all-after command using the public Orders API request\n contract: arms, refreshes or disarms the account's dead-man switch,\n the same switch as the Orders API's CancelAllAfter, with the same\n symbol and side scope and the same timeout rule (0 disarms; 10 to 120\n seconds arms or refreshes). On expiry it cancels the account's open\n orders in scope, including orders that triggers placed. With\n include_triggers set, expiry also stops matching triggers created\n before the expiry time, even when the expiry is processed later.\n The switch belongs to the account, not to this connection:\n closing the connection neither disarms nor fires it. Refresh it well\n within the timeout, for example every 15 to 30 seconds with a\n 60-second timeout. Resending a request is safe: an arm restarts the\n timer from when it applies, and a disarm is idempotent. request_id is\n required, as on the Orders API; subaccount_id must be omitted.",
             "protoRef": "orders.v1.CancelAllAfterRequest",
             "oneof": "payload"
           },
@@ -251,6 +291,38 @@
             "number": 20,
             "doc": "Cancel-OCO command using the public Triggers API request contract:\n both legs end canceled.",
             "protoRef": "triggers.v1.CancelOcoRequest",
+            "oneof": "payload"
+          },
+          {
+            "name": "supply",
+            "jsonName": "supply",
+            "number": 21,
+            "doc": "Supply command using the public Lending API request contract: its\n request_id and not_after, and its answer and refusals, are the Lending\n API's. A copy sent again over this WebSocket or the Lending API under\n the same request_id and terms, until its not_after, is taken at most\n once and replays the first answer. The frame's timestamp rules apply\n as to every command; the request's own not_after bounds when it can be\n taken. Lending commands are answered in no set order with this\n connection's other commands, orders and other lending commands alike:\n a client that needs one taken before another command acts waits for\n its answer first.",
+            "protoRef": "lending.v1.SupplyRequest",
+            "oneof": "payload"
+          },
+          {
+            "name": "withdraw",
+            "jsonName": "withdraw",
+            "number": 22,
+            "doc": "Withdraw command using the public Lending API request contract, as\n supply is, and in no set order with other commands, as supply.",
+            "protoRef": "lending.v1.WithdrawRequest",
+            "oneof": "payload"
+          },
+          {
+            "name": "create_order_list",
+            "jsonName": "createOrderList",
+            "number": 24,
+            "doc": "23 is held for cancel_withdrawal, which returns in a later release.\n Admit two sequential limit orders.",
+            "protoRef": "orders.v1.CreateOrderListRequest",
+            "oneof": "payload"
+          },
+          {
+            "name": "cancel_order_list",
+            "jsonName": "cancelOrderList",
+            "number": 25,
+            "doc": "Fence activation and cancel any live member.",
+            "protoRef": "orders.v1.CancelOrderListRequest",
             "oneof": "payload"
           }
         ]
@@ -284,6 +356,22 @@
             "number": 3,
             "doc": "Structured error details, including retry guidance for rate-limit rejections.",
             "protoRef": "orders.v1.ErrorDetail"
+          },
+          {
+            "name": "ts_ns",
+            "jsonName": "tsNs",
+            "number": 4,
+            "doc": "Rejection time in nanoseconds since the Unix epoch (UTC). For\n REQUEST_TIMESTAMP_AHEAD it is the clock reading that decided the\n rejection, as ClientFrame.timestamp_ms describes.",
+            "protoScalar": "int64",
+            "jsonType": "string",
+            "format": "int64"
+          },
+          {
+            "name": "lending_error",
+            "jsonName": "lendingError",
+            "number": 5,
+            "doc": "A lending command's refusal, as the Lending API answers it: its code,\n and with POSITION_CHANGED the position's current revision. code then\n carries the same ErrorCode name. Absent for every other command.",
+            "protoRef": "lending.v1.ErrorDetail"
           }
         ]
       }

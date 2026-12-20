@@ -34,7 +34,7 @@ message GetBalancesRequest {
   // Optional public subaccount ID. When omitted, subaccount-scoped API keys
   // use their bound subaccount; other callers use their authenticated root
   // account.
-  optional fixed64 subaccount_id = 1;
+  optional fixed64 subaccount_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
 }
 
 // Fixed-size representation for balances (for Protobuf/WS clients).
@@ -51,6 +51,7 @@ message AssetBalance {
   polyester.type.v1.U128 reserved = 4;
   // Amount currently available for new trading activity at fixed 18-decimal
   // ledger scale. This value already accounts for active reservations.
+  // Example: Equal to `trading` minus `reserved`.
   polyester.type.v1.U128 available = 5;
   // Opaque monotonic revision for the funding value. Higher means newer; zero
   // means no funding state has been observed. Trading values have no
@@ -161,12 +162,20 @@ message BalanceUpdate {
   // funding_revision. The other kind's fields are unset.
   repeated AssetBalance balances = 5;
   // TRADING only. The Trading transfer legs this update applied, oldest
-  // first. Each sets asset_id, amount_e18, transfer_code, account_code,
-  // ts_us, ts_ns, balance_after_e18, is_debit and transfer_id; link_id,
-  // flow_id, source and destination are unset here and are published on the
-  // transfer stream and by ListTransfers. After a move, a transfer's legs
-  // can arrive again in the new epoch: (transfer_id, is_debit) identifies a
-  // leg.
+  // first, each once: in the update whose balances first count it. A trade's
+  // settlement changes trading only in an update that carries its legs, by
+  // exactly their amounts: credits add, debits subtract. An update can also
+  // restate balances as absolute values that count transfers without their
+  // legs, for example when service of the account resumes or a balance is
+  // corrected, so apply balances as absolute values. A leg this update
+  // counts before the balance after it is final has no balance_after_e18;
+  // the transfer stream and ListTransfers publish that balance. After a
+  // move, a transfer's legs can arrive again in the new epoch: (transfer_id,
+  // is_debit) identifies a leg.
+  // Each leg sets asset_id, amount_e18, transfer_code, account_code, ts_us,
+  // ts_ns, is_debit and transfer_id; link_id, flow_id, source and
+  // destination are unset here and are published on the transfer stream and
+  // by ListTransfers.
   repeated TransferRow transfers = 6;
   // TRADING only. Every Trading transfer of the account whose ts_ns is at or
   // below this value is applied in this update's balances, whether or not its
@@ -192,7 +201,7 @@ message GetBalanceHistoryRequest {
   // Optional public subaccount ID. When omitted, subaccount-scoped API keys
   // use their bound subaccount; other callers use their authenticated root
   // account.
-  optional fixed64 subaccount_id = 1;
+  optional fixed64 subaccount_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
   // History window to return. When unset/UNSPECIFIED, defaults to 1D.
   BalanceRange range = 2 [(buf.validate.field).enum.defined_only = true];
   // Optional public asset filter. When unset/0, returns all assets.
@@ -251,7 +260,7 @@ message AssetGrouping {
 message PortfolioAccountGrouping {
   // Public account or subaccount ID. Its encoded entity type distinguishes
   // the master account from an owned subaccount. Omitted for Remaining.
-  optional fixed64 account_id = 1;
+  optional fixed64 account_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
   // True when this series combines all non-selected owned subaccounts.
   bool remaining = 2;
 }
@@ -262,7 +271,7 @@ message GetEquityHistorySeriesRequest {
   // Optional public subaccount ID. When omitted, subaccount-scoped API keys
   // use their bound subaccount; other callers use their authenticated root
   // account.
-  optional fixed64 subaccount_id = 1;
+  optional fixed64 subaccount_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
   // History window to return. When unset/UNSPECIFIED, defaults to 1D.
   BalanceRange range = 2 [(buf.validate.field).enum.defined_only = true];
   // Optional subset of account buckets.
@@ -331,6 +340,7 @@ message GetPortfolioEquityHistorySeriesResponse {
   uint32 points = 6;
   // Master account first, followed by up to nine owned subaccounts ordered by
   // current equity descending, then Remaining when other subaccounts exist.
+  // Uses the `portfolio_account` grouping.
   repeated EquitySeries series = 7;
   // BTC-USDT close price at each timestamp, scaled by 1e9 (same as price_ticks).
   // Enables client-side conversion to BTC denomination without refetch.
@@ -340,7 +350,7 @@ message GetPortfolioEquityHistorySeriesResponse {
 // Current equity for one logical account in the root portfolio.
 message PortfolioAccountEquity {
   // Public master-account or subaccount ID.
-  fixed64 account_id = 1;
+  fixed64 account_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
   // Current equity in USDT scaled by 1e4 (4 decimals).
   sint64 equity_q = 2;
   // Up to three assets with the highest current equity value, ordered highest
@@ -389,7 +399,7 @@ message ListTransfersRequest {
   // Optional public subaccount ID. When omitted, subaccount-scoped API keys
   // use their bound subaccount; other callers use their authenticated root
   // account.
-  optional fixed64 subaccount_id = 1;
+  optional fixed64 subaccount_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
   // Maximum number of transfer rows to return. Defaults to 100 when omitted;
   // maximum is 1000.
   uint32 limit = 2 [(buf.validate.field).uint32.lte = 1000];
@@ -397,10 +407,15 @@ message ListTransfersRequest {
   // rows are returned oldest first.
   bool reversed = 3;
   // Optional lower transfer timestamp bound in microseconds since epoch (UTC),
-  // inclusive.
+  // inclusive. Omit or 0 for no lower bound: the list then covers the whole
+  // transfer history up to the upper bound, and page_token leads through all
+  // of it. When set, the range from lower to upper bound is at most 31 days; a
+  // longer one is refused with ERROR_CODE_TIME_RANGE_TOO_LONG.
   uint64 ts_min_us = 4;
   // Optional upper transfer timestamp bound in microseconds since epoch (UTC),
-  // inclusive. Omit for no upper bound; an explicit zero returns an empty page.
+  // inclusive. Omit for now, or for ts_min_us when it is later than the
+  // server's clock, which may run behind yours; an explicit zero returns an
+  // empty page.
   optional uint64 ts_max_us = 5;
   // Optional filter by transfer reason.
   ledger.v1.TransferCode transfer_code = 6 [(buf.validate.field).enum = {defined_only: true}];
@@ -408,7 +423,14 @@ message ListTransfersRequest {
   uint32 ledger = 7;
   // Opaque keyset cursor from a previous response. The cursor is exclusive and
   // bound to the authenticated account, sub-account scope, filters, timestamp
-  // bounds, and sort direction.
+  // bounds, and sort direction. Send each next_page_token back until it comes
+  // back empty: with ts_min_us omitted the pages lead through the whole
+  // transfer history, and with ts_min_us set they stay inside the range. The
+  // upper bound is the first page's, so an omitted ts_max_us stays the time
+  // of the first page. Omit page_token, or send it empty, for the first page.
+  // A token that cannot continue this request, a blank one or one longer
+  // than 512 characters included, fails with invalid_argument
+  // (ERROR_CODE_PAGE_TOKEN_INVALID).
   string page_token = 9 [(buf.validate.field).string.max_len = 512];
 }
 
@@ -438,7 +460,7 @@ message TransferSide {
   TransferSideKind kind = 1;
   // Public root account or subaccount ID when this side is safe to identify. Never
   // populated for private counterparties or non-user ledger accounts.
-  optional fixed64 account_id = 2;
+  optional fixed64 account_id = 2 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
   // Address for this side when known. For EXTERNAL_ADDRESS this is an
   // external-chain wallet address from lifecycle correlation; for identifiable
   // Polyester accounts this is a Polyester smart-account address.
@@ -463,14 +485,17 @@ message TransferRow {
   ledger.v1.AccountCode account_code = 4;
   // Transfer timestamp in microseconds since epoch (UTC).
   uint64 ts_us = 5;
-  // Post-transfer balance at fixed 18-decimal ledger scale.
+  // Post-transfer balance at fixed 18-decimal ledger scale. On the balance
+  // stream it is unset on a leg an update counts before that balance is
+  // final.
   polyester.type.v1.U128 balance_after_e18 = 9;
   // True when this row is the debit leg; false when it is the credit leg.
   bool is_debit = 10;
   // Correlation ID used to group related transfer legs. Zero when unavailable.
   uint64 link_id = 11;
-  // Public lifecycle flow ID when this transfer belongs to a chain lifecycle flow.
-  string flow_id = 12;
+  // Public lifecycle flow ID. REST omits this field when the transfer has no
+  // lifecycle flow, for example on trade settlements and system adjustments.
+  string flow_id = 12 [(polyester.api.id_kind) = ID_KIND_FLOW];
   // Debit side of the transfer. This relationship is debit-to-credit rather
   // than row-relative; use is_debit to determine whether this row is the debit leg.
   TransferSide source = 13;
@@ -480,7 +505,7 @@ message TransferRow {
   // Stable transfer identifier, an unsigned 128-bit integer as a decimal
   // string. Both legs of a transfer share it; with account_code and is_debit
   // it identifies this row.
-  string transfer_id = 15;
+  string transfer_id = 15 [(polyester.api.id_kind) = ID_KIND_TRANSFER];
   // Exact transfer timestamp in nanoseconds since epoch (UTC); ts_us is this
   // value divided by 1,000, rounded down. Compare it with a balance update's
   // trading_applied_through_ts_ns.
@@ -507,7 +532,9 @@ message TransferRowBatch {
 message ListTransfersResponse {
   // Transfer rows in requested order.
   repeated TransferRow transfers = 1;
-  // Opaque cursor for the next page. Empty when no more results exist.
+  // Opaque cursor for the next page. Empty when no more results exist: only
+  // an empty token ends the list. A page can hold fewer rows than limit and
+  // still be followed by another, and the last page can be empty.
   string next_page_token = 3 [(buf.validate.field).string.max_len = 512];
 }
 
@@ -556,6 +583,9 @@ service LedgerReadService {
 
   // List finalized transfer history for an account.
   // Supports optional subaccount, asset, inclusive time-bound, ordering, and cursor filters.
+  // Without a lower time bound the list covers the whole transfer history,
+  // and its page tokens lead through all of it. With one, the range is at
+  // most 31 days and its page tokens stay inside it.
   rpc ListTransfers(ListTransfersRequest) returns (ListTransfersResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
@@ -616,6 +646,14 @@ enum ErrorCode {
   // balances the account history holds; ErrorDetail.history_available_from
   // is that instant.
   ERROR_CODE_STATEMENT_HISTORY_UNAVAILABLE = 19;
+  // The time range of a list request is longer than 31 days. Nothing was
+  // read. Ask for at most 31 days per call, or omit the lower bound to page
+  // through the whole history.
+  ERROR_CODE_TIME_RANGE_TOO_LONG = 20;
+  // The page_token cannot continue this request: it is malformed, or was
+  // issued for another account scope. Request the first page again without
+  // a page_token.
+  ERROR_CODE_PAGE_TOKEN_INVALID = 21;
 }
 
 // ErrorDetail is attached to ConnectRPC errors for structured error handling.

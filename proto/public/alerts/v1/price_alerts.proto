@@ -29,7 +29,8 @@ enum ErrorCode {
   // The market is not listed.
   UNKNOWN_SYMBOL = 2;
   // The market has no current price of the requested price source, so the
-  // alert cannot record the price it starts from. Retry shortly.
+  // alert cannot record the price it starts from. Nothing changed; retry
+  // shortly.
   PRICE_UNAVAILABLE = 3;
   // The market has no index price; use LAST_PRICE.
   PRICE_SOURCE_UNSUPPORTED = 4;
@@ -47,7 +48,11 @@ enum ErrorCode {
   // The idempotency key was already used with a different request. The
   // original alert, or the original update, stands.
   IDEMPOTENCY_CONFLICT = 9;
-  // A required service is temporarily unavailable; retry the same request.
+  // A required service is temporarily unavailable. A ListAlerts call changed
+  // nothing: retry it. On CreateAlert, UpdateAlert or CancelAlert the outcome
+  // is unknown, since the change may have been applied: resend the same
+  // request with the same idempotency_key (CancelAlert is idempotent), or read
+  // the alerts back with ListAlerts.
   SERVICE_UNAVAILABLE = 10;
   // The API key is scoped to a subaccount. Price alerts belong to the root
   // account: use a session or an API key of the root account.
@@ -63,6 +68,13 @@ enum ErrorCode {
   // The alert asks for TELEGRAM, but Telegram delivery is not available in
   // this environment. Choose IN_APP only.
   TELEGRAM_UNAVAILABLE = 14;
+  // The caller already has an active alert of the same market, direction,
+  // price source and price, so nothing was created, or, for UpdateAlert,
+  // nothing changed: the update would have given the alert that condition (a
+  // new direction or price, or a TRIGGERED alert set again). ErrorDetail's
+  // existing_alert_id is that other alert: keep it, change it, or cancel one of
+  // the two.
+  ALERT_ALREADY_EXISTS = 15;
 }
 
 // ErrorDetail is attached to Price Alert API errors as an error detail of
@@ -70,6 +82,9 @@ enum ErrorCode {
 message ErrorDetail {
   // Stable error code.
   ErrorCode code = 1;
+  // The caller's active alert the request matches, for ALERT_ALREADY_EXISTS.
+  // Omitted for every other code.
+  fixed64 existing_alert_id = 2 [(polyester.api.id_kind) = ID_KIND_PRICE_ALERT];
 }
 
 // AlertDirection is the price crossing an alert waits for. Both directions
@@ -151,7 +166,7 @@ enum AlertChannel {
 // arrive late, or a feed that stops updating, never fire it.
 message PriceAlert {
   // Public alert ID.
-  fixed64 alert_id = 1;
+  fixed64 alert_id = 1 [(polyester.api.id_kind) = ID_KIND_PRICE_ALERT];
   // Numeric spot market identifier; resolve its symbol with GetSpotConfig.
   uint32 symbol_id = 2;
   // Price crossing the alert waits for.
@@ -172,7 +187,9 @@ message PriceAlert {
   // Where the alert is delivered when it fires, in ascending enum order.
   repeated AlertChannel channels = 9;
   // Revision of the alert, starting at 1. It increases with every change the
-  // caller makes; pass it as expected_revision to UpdateAlert.
+  // caller makes and when the alert fires, so an update decided before a fire
+  // is refused with REVISION_CONFLICT; pass it as expected_revision to
+  // UpdateAlert.
   uint64 revision = 10;
   // When the alert was created.
   google.protobuf.Timestamp created_at = 11;
@@ -271,7 +288,7 @@ message AlertUpdate {
 // UpdateAlertRequest changes an active or triggered alert of the caller.
 message UpdateAlertRequest {
   // Public alert ID.
-  fixed64 alert_id = 1 [(buf.validate.field).fixed64.gt = 0];
+  fixed64 alert_id = 1 [(polyester.api.id_kind) = ID_KIND_PRICE_ALERT, (buf.validate.field).fixed64.gt = 0];
   // New values of the fields update_mask names.
   AlertUpdate update = 2 [(buf.validate.field).required = true];
   // Fields of update to apply, by name: direction, price_ticks and channels.
@@ -302,7 +319,7 @@ message UpdateAlertResponse {
 // CancelAlertRequest cancels an active alert of the caller.
 message CancelAlertRequest {
   // Public alert ID.
-  fixed64 alert_id = 1 [(buf.validate.field).fixed64.gt = 0];
+  fixed64 alert_id = 1 [(polyester.api.id_kind) = ID_KIND_PRICE_ALERT, (buf.validate.field).fixed64.gt = 0];
 }
 
 // CancelAlertResponse returns the cancelled alert.
@@ -323,7 +340,10 @@ service PriceAlertService {
 
   // CreateAlert creates an active alert and records the current price of its
   // price source as its reference price. An alert whose condition already
-  // holds at that price waits for the price to cross back first.
+  // holds at that price waits for the price to cross back first. A request
+  // that matches one of the caller's active alerts on market, direction, price
+  // source and price creates nothing (ALERT_ALREADY_EXISTS); a repeat of a
+  // stored idempotency key still returns its own alert.
   //
   // Errors:
   // - INVALID_ARGUMENT: malformed request, or UNKNOWN_SYMBOL.
@@ -332,9 +352,12 @@ service PriceAlertService {
   //   (TELEGRAM requested where Telegram delivery is not available), or
   //   TELEGRAM_NOT_LINKED (TELEGRAM requested without a linked Telegram
   //   account).
-  // - ALREADY_EXISTS: IDEMPOTENCY_CONFLICT; the original alert stands.
-  // - UNAVAILABLE: PRICE_UNAVAILABLE or SERVICE_UNAVAILABLE; retry the same
-  //   request.
+  // - ALREADY_EXISTS: IDEMPOTENCY_CONFLICT; the original alert stands. Or
+  //   ALERT_ALREADY_EXISTS, with the matching active alert in the error
+  //   detail's existing_alert_id.
+  // - UNAVAILABLE: PRICE_UNAVAILABLE, nothing was created: retry. Or
+  //   SERVICE_UNAVAILABLE, the outcome is unknown: resend the same request with
+  //   the same idempotency_key, or read the alerts back.
   // - PERMISSION_DENIED: SUBACCOUNT_KEY_REFUSED, or AUTH_API_KEY_ACCESS_DENIED
   //   when the API key's policy does not grant MANAGE_PRICE_ALERTS.
   // - UNAUTHENTICATED: missing or invalid credentials.
@@ -378,17 +401,23 @@ service PriceAlertService {
   // An update that changes an alert whose channels then include TELEGRAM needs
   // Telegram delivery to be available and a linked Telegram account, so
   // without them, change such an alert's channels to IN_APP to change it
-  // further.
+  // further. An update that would give the alert the market, direction, price
+  // source and price of another of the caller's active alerts (a new direction
+  // or price, or a TRIGGERED alert set again) changes nothing
+  // (ALERT_ALREADY_EXISTS); a change of channels only is never refused so.
   //
   // Errors:
   // - INVALID_ARGUMENT: malformed request or update_mask.
   // - NOT_FOUND: ALERT_NOT_FOUND.
-  // - ALREADY_EXISTS: IDEMPOTENCY_CONFLICT.
+  // - ALREADY_EXISTS: IDEMPOTENCY_CONFLICT. Or ALERT_ALREADY_EXISTS, with the
+  //   other active alert in the error detail's existing_alert_id.
   // - ABORTED: REVISION_CONFLICT.
   // - FAILED_PRECONDITION: ALERT_CANCELLED, PRICE_SOURCE_UNSUPPORTED,
   //   ALERT_LIMIT_REACHED, ALERT_UPDATE_LIMIT_REACHED, TELEGRAM_UNAVAILABLE or
   //   TELEGRAM_NOT_LINKED.
-  // - UNAVAILABLE: PRICE_UNAVAILABLE or SERVICE_UNAVAILABLE; retry.
+  // - UNAVAILABLE: PRICE_UNAVAILABLE, nothing changed: retry. Or
+  //   SERVICE_UNAVAILABLE, the outcome is unknown: resend the same request with
+  //   the same idempotency_key, or read the alerts back.
   // - PERMISSION_DENIED: SUBACCOUNT_KEY_REFUSED, or AUTH_API_KEY_ACCESS_DENIED
   //   when the API key's policy does not grant MANAGE_PRICE_ALERTS.
   // - UNAUTHENTICATED: missing or invalid credentials.
@@ -409,7 +438,8 @@ service PriceAlertService {
   // - INVALID_ARGUMENT: malformed request.
   // - NOT_FOUND: ALERT_NOT_FOUND.
   // - FAILED_PRECONDITION: ALERT_TRIGGERED; the alert already fired.
-  // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry.
+  // - UNAVAILABLE: SERVICE_UNAVAILABLE, the outcome is unknown: resend the
+  //   request (cancelling is idempotent), or read the alerts back.
   // - PERMISSION_DENIED: SUBACCOUNT_KEY_REFUSED, or AUTH_API_KEY_ACCESS_DENIED
   //   when the API key's policy does not grant MANAGE_PRICE_ALERTS.
   // - UNAUTHENTICATED: missing or invalid credentials.

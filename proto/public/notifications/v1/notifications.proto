@@ -3,10 +3,18 @@ syntax = "proto3";
 package notifications.v1;
 
 import "alerts/v1/price_alerts.proto";
+import "auth/v1/subaccounts.proto";
 import "buf/validate/validate.proto";
 import "gnostic/openapi/v3/annotations.proto";
 import "google/protobuf/timestamp.proto";
+import "lending/v1/lending.proto";
+import "lending/v1/lending_explorer.proto";
+import "orders/v1/orders.proto";
 import "polyester/api/options.proto";
+import "polyester/type/v1/auto_withdraw_funds_location.proto";
+import "polyester/type/v1/u128.proto";
+import "strategies/v1/strategies.proto";
+import "swap/quickswap/v1/quickswap_broker.proto";
 
 option go_package = "github.com/Fabric-Labs/polyester-sdk-go/gen/notifications/v1;notificationsv1";
 // Document-level OpenAPI metadata for the Notification API.
@@ -64,6 +72,57 @@ enum NotificationType {
   // Category SECURITY; detail admin_key_action. If nobody on the account
   // made the change, revoke the admin key and review the account's API keys.
   ADMIN_KEY_ACTION = 5;
+  // An auto-withdraw payout completed on chain. Category AUTO_WITHDRAW;
+  // detail auto_withdraw.
+  AUTO_WITHDRAW_PAYOUT_SENT = 6;
+  // An auto-withdraw payout failed. Category AUTO_WITHDRAW; detail
+  // auto_withdraw, whose funds_location says where its funds are.
+  AUTO_WITHDRAW_PAYOUT_FAILED = 7;
+  // An auto-withdraw rule paused itself and pays nothing until it is
+  // resumed. Category AUTO_WITHDRAW; detail auto_withdraw, whose reason says
+  // why. A person who may manage the account's auto-withdraw rules resumes
+  // it with a fresh step-up, after fixing what paused it.
+  AUTO_WITHDRAW_RULE_PAUSED = 8;
+  // A fixed-amount auto-withdraw payout was skipped: the account's balance
+  // could not cover the amount, and nothing was paid. Category
+  // AUTO_WITHDRAW; detail auto_withdraw.
+  AUTO_WITHDRAW_PAYOUT_SKIPPED_INSUFFICIENT_BALANCE = 9;
+  // A bot's orders keep being refused or not sent. Category BOTS; detail
+  // bot. A bot gets at most one a day, the first once several orders in a
+  // row were refused or not sent, or one that no retry can fix was.
+  BOT_ORDERS_REFUSED = 10;
+  // A bot that was told its orders kept being refused placed an order the
+  // exchange accepted again. Category BOTS; detail bot.
+  BOT_ORDERS_RESUMED = 11;
+  // A bot paused. Category BOTS; detail bot. A pause after an environment
+  // reset is not notified: the reset is announced apart.
+  BOT_PAUSED = 12;
+  // A trading account can no longer add risk because its worst-case health
+  // fell below initial margin. Category LENDING; detail margin_restricted.
+  MARGIN_RESTRICTED = 13;
+  // A liquidation began after a confirmed maintenance margin breach.
+  // Category LENDING; detail liquidation_started.
+  LIQUIDATION_STARTED = 14;
+  // A liquidation closed. Category LENDING; detail liquidation_ended.
+  LIQUIDATION_ENDED = 15;
+  // Deposits and withdrawals paused while a lending pool covers a loss.
+  // Category LENDING; detail lending_pool_covering.
+  LENDING_POOL_COVERING = 16;
+  // Calls of a bot's code keep failing. Category BOTS; detail bot. A bot gets
+  // at most one a day, once 3 calls of its code failed since the first of
+  // them.
+  BOT_CALLS_FAILING = 17;
+  // A bot that was told its code kept failing runs without error again.
+  // Category BOTS; detail bot.
+  BOT_CALLS_RECOVERED = 18;
+  // A message a bot's own code sent its owner with bot.notify. Category BOTS;
+  // detail bot, whose message holds the bot's words and sent_at when the bot
+  // sent them. A bot sends at most one a call and ten in any hour, counted by
+  // sent_at; the others stay in its log, and the next one sent counts them in
+  // held_back_messages. created_at is when the notification was delivered,
+  // which can follow sent_at by a varying delay, so eleven created_at values
+  // can fall within an hour while no hour of sent_at holds more than ten.
+  BOT_MESSAGE = 19;
 }
 
 // NotificationCategory groups notification types for filtering and counts.
@@ -75,6 +134,13 @@ enum NotificationCategory {
   // Security of the account, such as actions approved from a linked
   // Telegram account.
   SECURITY = 2;
+  // Auto-withdraw payouts and rules of the account, its sub-accounts and the
+  // QuickSwap broker vaults the caller manages payouts of.
+  AUTO_WITHDRAW = 3;
+  // The caller's trading bots.
+  BOTS = 4;
+  // Lending pools and the account's margin and liquidations.
+  LENDING = 5;
 }
 
 // ReadState filters notifications by whether the caller has read them.
@@ -90,7 +156,7 @@ enum ReadState {
 // Notification is one notification of the caller.
 message Notification {
   // Public notification ID.
-  fixed64 notification_id = 1;
+  fixed64 notification_id = 1 [(polyester.api.id_kind) = ID_KIND_NOTIFICATION];
   // What the notification reports.
   NotificationType type = 2;
   // Category of the type.
@@ -119,13 +185,87 @@ message Notification {
     TelegramLinkNotice telegram_link = 13;
     // The admin API key's change.
     AdminKeyActionNotice admin_key_action = 14;
+    // The auto-withdraw payout or rule pause.
+    AutoWithdrawNotice auto_withdraw = 15;
+    // The bot it is about.
+    BotNotice bot = 16;
+    // The trading account became restricted.
+    MarginRestrictedNotice margin_restricted = 17;
+    // The liquidation opened.
+    LiquidationStartedNotice liquidation_started = 18;
+    // The liquidation closed.
+    LiquidationEndedNotice liquidation_ended = 19;
+    // The lending pool began covering a loss.
+    LendingPoolCoveringNotice lending_pool_covering = 20;
   }
+}
+
+// MarginRestrictedNotice reports when a trading account stopped being able
+// to add risk. Read the lending account for its current state.
+message MarginRestrictedNotice {
+  // Public ID of the affected trading account.
+  fixed64 trading_account_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT, (buf.validate.field).fixed64.gt = 0];
+  // When the account became restricted.
+  google.protobuf.Timestamp restricted_at = 2 [(buf.validate.field).required = true];
+  // Health factor with open orders valued at their worst outcomes, as a
+  // decimal ratio. Omitted when unavailable for the restriction time.
+  optional string worst_case_health_factor = 3 [(buf.validate.field).string = {
+    max_len: 64
+    pattern: "^[0-9]+([.][0-9]+)?$"
+  }];
+}
+
+// LiquidationStartedNotice reports the start of a liquidation.
+message LiquidationStartedNotice {
+  // Public ID of the affected trading account.
+  fixed64 trading_account_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT, (buf.validate.field).fixed64.gt = 0];
+  // Public ID of the liquidation receipt.
+  fixed64 receipt_id = 2 [(polyester.api.id_kind) = ID_KIND_LIQUIDATION_RECEIPT, (buf.validate.field).fixed64.gt = 0];
+  // When the liquidation began.
+  google.protobuf.Timestamp started_at = 3 [(buf.validate.field).required = true];
+  // Health factor at the start of liquidation, as a decimal ratio.
+  string health_factor = 4 [(buf.validate.field).string = {
+    max_len: 64
+    pattern: "^[0-9]+([.][0-9]+)?$"
+  }];
+}
+
+// LiquidationEndedNotice reports the outcome of a liquidation.
+message LiquidationEndedNotice {
+  // Public ID of the affected trading account.
+  fixed64 trading_account_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT, (buf.validate.field).fixed64.gt = 0];
+  // Public ID of the liquidation receipt.
+  fixed64 receipt_id = 2 [(polyester.api.id_kind) = ID_KIND_LIQUIDATION_RECEIPT, (buf.validate.field).fixed64.gt = 0];
+  // When the liquidation ended.
+  google.protobuf.Timestamp ended_at = 3 [(buf.validate.field).required = true];
+  // Why the liquidation ended, as stated on its receipt.
+  lending.v1.LiquidationEndReason end_reason = 4 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).enum.defined_only = true
+  ];
+}
+
+// LendingPoolCoveringNotice reports that a lending pool started covering a
+// loss. Read the pool for its current status.
+message LendingPoolCoveringNotice {
+  // Numeric ID of the pool's asset.
+  uint32 asset_id = 1 [(buf.validate.field).uint32.gt = 0];
+  // Which lending pool of the asset is covering the loss.
+  lending.v1.PoolKind pool_kind = 2 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).enum.defined_only = true
+  ];
+  // When the pool began covering the loss.
+  google.protobuf.Timestamp started_at = 3 [(buf.validate.field).required = true];
+  // Amount the pool still had to cover at that time, in pool asset units
+  // scaled by 10^18. This is the pending loss shown on the pool.
+  polyester.type.v1.U128 pending_loss_e18 = 4 [(buf.validate.field).required = true];
 }
 
 // PriceAlertNotice is a price alert that fired, as it was when it fired.
 message PriceAlertNotice {
   // Public alert ID, as the Price Alert API returns it.
-  fixed64 alert_id = 1;
+  fixed64 alert_id = 1 [(polyester.api.id_kind) = ID_KIND_PRICE_ALERT];
   // Numeric spot market identifier; resolve its symbol with GetSpotConfig.
   uint32 symbol_id = 2;
   // Price crossing the alert waited for.
@@ -165,6 +305,18 @@ enum TelegramApprovalAction {
   // Convert dust, balances too small to trade, into one asset within the
   // trading account.
   CONVERT_DUST = 10;
+  // Cancel a Swap placed by the account holder.
+  CANCEL_SWAP = 11;
+  // Stop a trading bot, keeping or cancelling its open orders as approved.
+  STOP_BOT = 12;
+  // Resume a paused trading bot, which trades again with its configuration
+  // and allocated funds.
+  RESUME_BOT = 13;
+  // Return a stopped trading bot's available balances to the main account.
+  RETURN_BOT_FUNDS = 14;
+  // Claim today's daily reward, paid to the main account or a sub-account it
+  // owns.
+  CLAIM_DAILY_REWARD = 15;
 }
 
 // NoticeField is one labelled value of a notice, for example "Market" and
@@ -181,20 +333,38 @@ message NoticeField {
     min_bytes: 1
     max_bytes: 256
   }];
+  // The value as typed data, set when the value is one amount of one asset:
+  // a quantity, or a price in the quote asset. value states the same amount
+  // as text. Omitted for any other value.
+  AssetAmount amount = 3;
+}
+
+// AssetAmount is an exact amount of one asset.
+message AssetAmount {
+  // The amount, an exact decimal string, for example "0.5": 1 to 64 bytes.
+  string value = 1 [(buf.validate.field).string = {
+    min_bytes: 1
+    max_bytes: 64
+  }];
+  // Asset code, for example "SOL": 1 to 32 bytes.
+  string asset = 2 [(buf.validate.field).string = {
+    min_bytes: 1
+    max_bytes: 32
+  }];
 }
 
 // TelegramApprovalNotice is an action approved from the Telegram account
 // linked to the caller's account, as the approval recorded it.
 message TelegramApprovalNotice {
   // The approval's ID, as the Assistant API returns it.
-  fixed64 approval_id = 1 [(buf.validate.field).fixed64.gt = 0];
+  fixed64 approval_id = 1 [(polyester.api.id_kind) = ID_KIND_APPROVAL, (buf.validate.field).fixed64.gt = 0];
   // What the approval approved.
   TelegramApprovalAction action = 2 [
     (buf.validate.field).required = true,
     (buf.validate.field).enum.defined_only = true
   ];
   // Public ID of the trading account (sub-account) the action acted on.
-  fixed64 account_id = 3 [(buf.validate.field).fixed64.gt = 0];
+  fixed64 account_id = 3 [(polyester.api.id_kind) = ID_KIND_ACCOUNT, (buf.validate.field).fixed64.gt = 0];
   // What approving did, written from the exact action: 1 to 512 bytes.
   string summary = 4 [(buf.validate.field).string = {
     min_bytes: 1
@@ -205,6 +375,93 @@ message TelegramApprovalNotice {
   repeated NoticeField parameters = 5 [(buf.validate.field).repeated.max_items = 16];
   // When the approval was given.
   google.protobuf.Timestamp approved_at = 6 [(buf.validate.field).required = true];
+  // Label of the trading account when the notification was recorded, at most
+  // 128 bytes; empty when it had none.
+  string account_label = 7 [(buf.validate.field).string.max_bytes = 128];
+  // Numeric spot market identifier of the action; 0 when it names no single
+  // market.
+  uint32 symbol_id = 8;
+  // Market symbol, for example "SOL-USDT", at most 32 bytes; empty when
+  // symbol_id is 0.
+  string symbol = 9 [(buf.validate.field).string.max_bytes = 32];
+  // What happened after the approval. Not set until the action ends. It is
+  // not part of the approval's record: read the notification again for it.
+  TelegramApprovalOutcome outcome = 10;
+}
+
+// TelegramApprovalResult is what happened to an action after it was approved.
+enum TelegramApprovalResult {
+  // Not set. Never returned.
+  RESULT_UNSPECIFIED = 0;
+  // The exchange accepted the action. For an order, the order exists; it may
+  // not have traded yet.
+  ACCEPTED = 1;
+  // The action placed several orders and the exchange accepted some and
+  // refused others; items says which.
+  PARTLY_ACCEPTED = 2;
+  // The exchange refused the action; nothing changed. items carries its
+  // reason.
+  REFUSED = 3;
+  // The action was never sent to the exchange; nothing changed.
+  // not_sent_reason says why.
+  NOT_SENT = 4;
+  // The action was sent and is not confirmed as approved: its outcome could
+  // not be confirmed, or the exchange answered it with an order ID whose
+  // order does not match what was approved. An order may exist; when the
+  // exchange answered with an ID, the item carries it.
+  UNCONFIRMED = 5;
+}
+
+// TelegramApprovalNotSentReason is why an approved action was never sent.
+enum TelegramApprovalNotSentReason {
+  // Not set: the outcome is not NOT_SENT.
+  REASON_UNSPECIFIED = 0;
+  // The approved request expired before it was sent. A new request and a
+  // new approval are needed to run the action.
+  EXPIRED_BEFORE_SEND = 1;
+  // PLACE_ORDER only: the order's send could not start in time, and the
+  // account holder then chose to stop tracking the order.
+  SEND_NOT_STARTED = 2;
+}
+
+// TelegramApprovalOutcomeItem is what happened to one order of an approved
+// action, or to the one request of an action that sends no order.
+message TelegramApprovalOutcomeItem {
+  // Client order ID the action sent for the order; empty when it sent none.
+  string client_order_id = 1;
+  // Public ID of the order: for a placement, the order the exchange answered
+  // the send with; for a cancellation, the order the approval cancels. 0 when
+  // there is none. For UNCONFIRMED it is not proven to be the approved order:
+  // read the order to see what the exchange holds under it.
+  fixed64 order_id = 2 [(polyester.api.id_kind) = ID_KIND_ORDER];
+  // Why it was refused: the exchange's refusal code, as the exchange
+  // answered, or NOT_SENT_UNLISTED_TRIGGER when the cancel of this order or
+  // trigger was not sent, because it would end a trigger the approval did not
+  // list, or because that could not be ruled out, or NOT_SENT_ALREADY_ENDED
+  // when the cancel of this order was not sent because the order had already
+  // ended, so there was nothing to cancel. A code of letters, digits and
+  // _.:- of at most 128 bytes; UNREADABLE_REFUSAL_CODE when the exchange's
+  // code was not one. Empty when it was not refused. An order the exchange
+  // acknowledged and then rejected keeps its order_id.
+  string reject_reason = 3;
+}
+
+// TelegramApprovalOutcome is what happened after an approval was given,
+// recorded once when the action ends.
+message TelegramApprovalOutcome {
+  // What happened.
+  TelegramApprovalResult result = 1;
+  // NOT_SENT only: why the action was never sent.
+  TelegramApprovalNotSentReason not_sent_reason = 2;
+  // One item per order the action sent, in the order it sent them; an
+  // action that sends no order has one item, for its one request. An item
+  // with a reject_reason was refused. ACCEPTED has no refused item;
+  // PARTLY_ACCEPTED has refused items and others; REFUSED has only refused
+  // items; UNCONFIRMED has at least one item that was not refused, whose
+  // outcome is not confirmed, and may have refused ones. Empty for NOT_SENT.
+  repeated TelegramApprovalOutcomeItem items = 3;
+  // When the outcome was recorded.
+  google.protobuf.Timestamp recorded_at = 4;
 }
 
 // BrokerAllowlistEvent is what happened to a broker vault payout address
@@ -237,9 +494,9 @@ message BrokerAllowlistNotice {
   // Broker name.
   string broker = 1;
   // Public sub-account ID of the vault.
-  fixed64 vault_account_id = 2;
+  fixed64 vault_account_id = 2 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
   // Public ID of the change, as ListVaultAllowlistChanges returns it.
-  fixed64 change_id = 3;
+  fixed64 change_id = 3 [(polyester.api.id_kind) = ID_KIND_ALLOWLIST_CHANGE];
   // What happened to the change.
   BrokerAllowlistEvent event = 4;
   // What the change does.
@@ -251,7 +508,37 @@ message BrokerAllowlistNotice {
   // The requesting member's name for an added address; empty when none.
   string label = 8;
   // Public account ID of the member who requested the change.
-  fixed64 requested_by_account_id = 9;
+  fixed64 requested_by_account_id = 9 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
+  // The vault's label when the change was requested; empty when it had none.
+  string vault_label = 10;
+  // Username of the member who requested the change, when it was requested;
+  // empty when the member had none.
+  string requested_by_username = 11;
+  // Where the change stands as of this response, on every notification of
+  // the change. Unlike the other fields it is not frozen: read the
+  // notification again for the latest. Not set when the caller may no longer
+  // read the broker, for example a member who has left it: the rest of the
+  // notification is unchanged.
+  BrokerAllowlistChangeState current_state = 12;
+}
+
+// BrokerAllowlistChangeState is where a broker vault payout address change
+// stands.
+message BrokerAllowlistChangeState {
+  // PENDING, APPLIED or NOT_APPLIED, as ListVaultAllowlistChanges reports
+  // the change. A change whose outcome is still being confirmed is PENDING.
+  swap.quickswap.v1.AllowlistChangeStatus status = 1;
+  // NOT_APPLIED only: why.
+  swap.quickswap.v1.AllowlistChangeFailure failure = 2;
+  // When the change became APPLIED or NOT_APPLIED; not set while PENDING.
+  google.protobuf.Timestamp closed_at = 3;
+  // ADD_DESTINATION and APPLIED only: when payouts and withdrawals to the
+  // address become possible, 24 hours after it was listed, as
+  // VaultAllowlistEntry.payable_from. It follows the address's current
+  // listing: after the address was removed and listed again, it is the new
+  // listing's time. Not set while the listing time is not known, and once
+  // the address is no longer on the allowlist.
+  google.protobuf.Timestamp payable_from = 4;
 }
 
 // AdminKeyAction is what an admin API key changed.
@@ -277,23 +564,176 @@ enum AdminKeyAction {
 message AdminKeyActionNotice {
   // Opaque identifier of the admin API key that made the change, formatted
   // as "ak_" followed by 32 lowercase hex characters.
-  string admin_key_id = 1;
+  string admin_key_id = 1 [(polyester.api.id_kind) = ID_KIND_API_KEY];
   // What the admin key changed.
   AdminKeyAction action = 2;
   // Opaque identifier of the API key changed; empty for a sub-account policy
   // change.
-  string key_id = 3;
+  string key_id = 3 [(polyester.api.id_kind) = ID_KIND_API_KEY];
   // Public ID of the sub-account the change applies to; 0 for the main
   // account, or for an update of a sub-account policy, which applies to
   // every sub-account it is attached to.
-  fixed64 subaccount_id = 4;
+  fixed64 subaccount_id = 4 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
   // Public ID of the policy attached or updated; 0 when the change cleared a
   // policy or attached none.
-  fixed64 policy_id = 5;
+  fixed64 policy_id = 5 [(polyester.api.id_kind) = ID_KIND_POLICY];
   // Source IP address of the admin key's request.
   string source_ip = 6;
   // When the change was made.
   google.protobuf.Timestamp changed_at = 7;
+  // Label of the admin key when it made the change; empty when it had none.
+  // Each name of this notice holds at most 64 characters: a longer one is
+  // cut to its first 63 characters followed by "…".
+  string admin_key_label = 8;
+  // Label of the API key changed, after the change; for DELETE_API_KEY, its
+  // label when it was revoked. Empty for a sub-account policy change, or a
+  // key without a label. At most 64 characters, cut as admin_key_label.
+  string key_label = 9;
+  // Label of the sub-account when the change was made; empty when
+  // subaccount_id is 0 or it had none. At most 64 characters, cut as
+  // admin_key_label.
+  string subaccount_label = 10;
+  // Name of the policy policy_id names, when the change was made; empty when
+  // policy_id is 0. At most 64 characters, cut as admin_key_label.
+  string policy_name = 11;
+  // SET_API_KEY_POLICY and SET_SUBACCOUNT_POLICY: name of the policy the
+  // change replaced, whose ID is the change's from_id below, as it was when
+  // the notification was recorded; empty when none was bound or the same
+  // policy was bound again. At most 64 characters, cut as admin_key_label.
+  string previous_policy_name = 12;
+  // What the change changed, as the account's activity shows it, with the
+  // values before and after. IP allowlist entries are shown in full, up to
+  // 64 added and 64 removed: ip_allowlist_added_not_shown and
+  // ip_allowlist_removed_not_shown count the rest. Each text value is cut
+  // as admin_key_label: icons and colors to 32 characters, descriptions to
+  // 256, every other text to 64. The notification belongs to the main
+  // account.
+  oneof changes {
+    // CREATE_API_KEY, UPDATE_API_KEY, DELETE_API_KEY and SET_API_KEY_POLICY.
+    // SET_API_KEY_POLICY sets api_policy_id, the policy before and after.
+    auth.v1.ActivityApiKeyDetails api_key_changes = 13;
+    // SET_SUBACCOUNT_POLICY and UPDATE_SUBACCOUNT_POLICY.
+    auth.v1.ActivityPolicyDetails policy_changes = 14;
+  }
+  // How many IP allowlist entries the change added that
+  // api_key_changes.ip_allowlist.added leaves out: it lists the first 64.
+  // 0 when it lists them all.
+  uint32 ip_allowlist_added_not_shown = 15;
+  // How many IP allowlist entries the change removed that
+  // api_key_changes.ip_allowlist.removed leaves out: it lists the first 64.
+  // 0 when it lists them all.
+  uint32 ip_allowlist_removed_not_shown = 16;
+}
+
+// BotNotice is what happened to one of the caller's trading bots, as it was
+// when the notification was created. It carries typed values: codes,
+// reasons, times, counts and markets. The only words a bot wrote are
+// call_failures.latest_error, which the notification's text also shows as
+// plain text, and message, which only its own field holds, never the
+// notification's title or text. Read the bot with
+// strategies.v1.StrategiesService.GetBot for where it stands now, the latest
+// refusal's message included.
+message BotNotice {
+  // Public bot ID.
+  fixed64 bot_id = 1 [(polyester.api.id_kind) = ID_KIND_BOT, (buf.validate.field).fixed64.gt = 0];
+  // The name the caller gave the bot, when the notification was created: 1
+  // to 64 characters. It is the owner's own label from the bot's record,
+  // shown only in the owner's notification center, as the bot's page shows
+  // it.
+  string bot_name = 2 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 64
+  }];
+  // Public ID of the bot's own subaccount.
+  fixed64 subaccount_id = 3 [(polyester.api.id_kind) = ID_KIND_ACCOUNT, (buf.validate.field).fixed64.gt = 0];
+  // BOT_ORDERS_REFUSED: the bot's orders refused or not sent so far.
+  // BOT_ORDERS_RESUMED: those the accepted order ended, the last of them
+  // included. Not set for BOT_PAUSED.
+  BotNoticeRefusals refusals = 4;
+  // BOT_ORDERS_REFUSED only: true when an earlier notification already
+  // reported these refusals, and they still continue a day or more later.
+  bool continuing = 5;
+  // BOT_ORDERS_RESUMED only: when the exchange accepted the bot's order.
+  google.protobuf.Timestamp resumed_at = 6;
+  // BOT_PAUSED only: why the bot paused, as Bot.pause_reason read then.
+  // The number is preserved even if the notification service does not yet
+  // recognize it. In that case, Notification.text reads "Bot paused. Open
+  // the bot for details."
+  strategies.v1.Bot.PauseReason pause_reason = 7;
+  // BOT_PAUSED only: when the bot paused.
+  google.protobuf.Timestamp paused_at = 8;
+  // BOT_CALLS_FAILING and BOT_CALLS_RECOVERED: the bot's failed calls. Not
+  // set for the other types.
+  BotNoticeCallFailures call_failures = 9;
+  // BOT_MESSAGE only: the message the bot's own code sent with bot.notify,
+  // which only the bot's owner reads. It is untrusted text: show it as plain
+  // text, apart from the notification's own title and text, and never as
+  // markup or a link. It is one line of at most 200 bytes of UTF-8, never
+  // empty, ending with "…" when shortened. Control and format characters
+  // are removed, line breaks read as spaces, and brackets, angle brackets,
+  // backticks, asterisks, underscores, tildes and links' "://" and "www."
+  // read as look-alikes. A request may set at most 512 bytes of UTF-8.
+  string message = 10 [(buf.validate.field).string.max_bytes = 512];
+  // BOT_MESSAGE only: how many earlier messages of the bot stayed in its log
+  // unsent since the last one that was sent: each was a second or later
+  // message of its call, or came when the bot had already sent ten in an
+  // hour of sent_at containing it. 0 when none did.
+  uint32 held_back_messages = 11;
+  // BOT_MESSAGE only: when the bot sent the message, the time of the event
+  // whose handler call sent it. The limit of ten messages in any hour counts
+  // by this time. Notification.created_at is when the notification was
+  // delivered, which can be later by a varying delay.
+  google.protobuf.Timestamp sent_at = 12;
+}
+
+// BotNoticeCallFailures is a run of a bot's failed calls, as
+// Bot.call_failures reported it.
+message BotNoticeCallFailures {
+  // BOT_CALLS_FAILING: how many calls of the bot's code had failed since the
+  // first of them when the notification was created. BOT_CALLS_RECOVERED:
+  // how many failed before it recovered. At least 1.
+  uint32 failed_calls = 1 [(buf.validate.field).uint32.gt = 0];
+  // When the first of them failed.
+  google.protobuf.Timestamp since = 2 [(buf.validate.field).required = true];
+  // The handler the first of them ran, for example on_candle.
+  string first_handler = 3 [(buf.validate.field).string.pattern = "^on_[a-z_]{1,29}$"];
+  // BOT_CALLS_RECOVERED only: when the last handler that failed ran without
+  // error.
+  google.protobuf.Timestamp recovered_at = 4;
+  // BOT_CALLS_FAILING only: the latest failed call's error when the
+  // notification was created, which the bot's own code produced, as the
+  // notification's text shows it: one line of plain text, at most 200
+  // characters and 512 bytes of UTF-8, ending with "…" when shortened. Line
+  // breaks and control or format characters read as spaces, and brackets,
+  // angle brackets, backticks, asterisks, underscores, tildes and links'
+  // "://" and "www." read as look-alikes, so that nothing shows it as
+  // markup or a link. A request may set at most 512 bytes of UTF-8.
+  string latest_error = 5 [(buf.validate.field).string.max_bytes = 512];
+}
+
+// BotNoticeRefusals is a run of a bot's orders refused or not sent, as
+// Bot.attention reported it.
+message BotNoticeRefusals {
+  // How many of the bot's orders were refused or not sent since the first of
+  // them: at least 1.
+  uint32 refused_orders = 1;
+  // When the first of them was refused or not sent.
+  google.protobuf.Timestamp since = 2;
+  // What refused the latest, as Bot.attention.latest.code: a refusal this
+  // version doesn't name is REFUSAL_CODE_UNSPECIFIED.
+  strategies.v1.BotRefusalCode latest_code = 3 [(buf.validate.field).enum.defined_only = true];
+  // The exchange's error code, set exactly when latest_code is
+  // EXCHANGE_REFUSED, as Bot.attention.latest.exchange_code: it keeps the
+  // exchange's number even when this version doesn't name it.
+  orders.v1.ErrorCode latest_exchange_code = 4;
+  // Numeric spot market identifier of the latest's market.
+  uint32 latest_symbol_id = 5;
+  // Its market symbol, for example BTC-USDT, at most 64 characters, as the
+  // exchange's market catalog named latest_symbol_id when the notification
+  // was created.
+  string latest_symbol = 6 [(buf.validate.field).string.max_len = 64];
+  // When the latest was refused or not sent.
+  google.protobuf.Timestamp latest_at = 7;
 }
 
 // ListNotificationsRequest lists the caller's notifications.
@@ -318,7 +758,9 @@ message ListNotificationsRequest {
   // Return only notifications created before this time. Omitted means no
   // upper bound. Must be after start_time when both are set.
   google.protobuf.Timestamp end_time = 4;
-  // Maximum number of notifications to return: default 25, max 100.
+  // Maximum number of notifications to return: default 25, max 100. A page
+  // may hold fewer when its notifications are large, at least one; follow
+  // next_page_token for the rest.
   uint32 limit = 5 [(buf.validate.field).uint32.lte = 100];
   // Opaque, keyset-backed and exclusive cursor from a previous response's
   // next_page_token. It is bound to the caller, categories, read_state,
@@ -337,7 +779,7 @@ message ListNotificationsResponse {
 // GetNotificationRequest reads one notification of the caller.
 message GetNotificationRequest {
   // Public notification ID.
-  fixed64 notification_id = 1 [(buf.validate.field).fixed64.gt = 0];
+  fixed64 notification_id = 1 [(polyester.api.id_kind) = ID_KIND_NOTIFICATION, (buf.validate.field).fixed64.gt = 0];
 }
 
 // GetNotificationResponse returns the notification.
@@ -376,7 +818,7 @@ message GetNotificationCountsResponse {
 // MarkNotificationsReadRequest marks notifications of the caller read.
 message MarkNotificationsReadRequest {
   // Public notification IDs: one to 100, distinct.
-  repeated fixed64 notification_ids = 1 [(buf.validate.field).repeated = {
+  repeated fixed64 notification_ids = 1 [(polyester.api.id_kind) = ID_KIND_NOTIFICATION, (buf.validate.field).repeated = {
     min_items: 1
     max_items: 100
     unique: true
@@ -396,7 +838,7 @@ message MarkNotificationsReadResponse {
 // MarkNotificationsUnreadRequest marks notifications of the caller unread.
 message MarkNotificationsUnreadRequest {
   // Public notification IDs: one to 100, distinct.
-  repeated fixed64 notification_ids = 1 [(buf.validate.field).repeated = {
+  repeated fixed64 notification_ids = 1 [(polyester.api.id_kind) = ID_KIND_NOTIFICATION, (buf.validate.field).repeated = {
     min_items: 1
     max_items: 100
     unique: true
@@ -431,7 +873,7 @@ message MarkAllNotificationsReadRequest {
   // Mark only this notification and older ones: pass the newest notification
   // the caller has shown, so one that arrives later stays unread. Zero marks
   // every notification that exists when the call is processed.
-  fixed64 through_notification_id = 2;
+  fixed64 through_notification_id = 2 [(polyester.api.id_kind) = ID_KIND_NOTIFICATION];
 }
 
 // MarkAllNotificationsReadResponse reports what MarkAllNotificationsRead
@@ -527,9 +969,90 @@ service NotificationService {
   }
 }
 
+// AutoWithdrawNotice is one auto-withdraw payout outcome or rule pause, as
+// the auto-withdraw records show it. The notification's type says which.
+// Read the rule with chain.withdraw.v1.AutoWithdrawService.GetAutoWithdrawRule
+// (rule_id) and its runs with ListAutoWithdrawRuns (subaccount_id, or the
+// main account, and rule_id); for a QuickSwap broker vault, read the run
+// with swap.quickswap.v1.QuickSwapBrokerService.GetPayout (broker and run_id)
+// and the rule with ListVaultPayoutRules.
+message AutoWithdrawNotice {
+  // Public ID of the main account the rule belongs to, or that owns the
+  // sub-account it belongs to. For a QuickSwap broker vault, the broker's
+  // main account.
+  fixed64 account_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
+  // Public ID of the sub-account the rule belongs to, such as a QuickSwap
+  // broker vault; 0 when the rule belongs to the main account.
+  fixed64 subaccount_id = 2 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
+  // Broker name when the rule belongs to a QuickSwap broker vault; empty
+  // otherwise.
+  string broker = 3;
+  // Public ID of the rule.
+  fixed64 rule_id = 4 [(polyester.api.id_kind) = ID_KIND_AUTO_WITHDRAW_RULE];
+  // The rule version that ran or paused. For a skip without a run, this is
+  // the version checked at the scheduled time.
+  uint32 rule_version = 5;
+  // Public ID of the run. Zero for a rule pause or for a fixed payout
+  // skipped at its scheduled check before a run started.
+  fixed64 run_id = 6 [(polyester.api.id_kind) = ID_KIND_AUTO_WITHDRAW_RUN];
+  // Ledger asset of the payout; for a pause, the asset whose payout paused
+  // the rule, zero when no payout did.
+  uint32 asset_id = 7;
+  // The payout's amount, in 18-decimal asset units. For
+  // AUTO_WITHDRAW_PAYOUT_SENT, the gross amount withdrawn from the account,
+  // network fee included, as chain.withdraw.v1.AutoWithdrawStep.amount_e18:
+  // the destination receives it less the network fee. For
+  // AUTO_WITHDRAW_PAYOUT_FAILED, the gross amount of the attempted payout,
+  // network fee included; funds_location says where those funds are. For
+  // AUTO_WITHDRAW_PAYOUT_SKIPPED_INSUFFICIENT_BALANCE, the fixed amount the
+  // destination was to receive; the network fee comes on top of it. Unset for
+  // AUTO_WITHDRAW_RULE_PAUSED.
+  polyester.type.v1.U128 amount_e18 = 8;
+  // External destination chain identifier of the payout; 0 for a pause no
+  // payout caused.
+  uint64 destination_chain_id = 9;
+  // Canonical destination address of the payout; empty for a pause no payout
+  // caused.
+  string destination_address = 10;
+  // Destination-network transaction hash: the delivery for
+  // AUTO_WITHDRAW_PAYOUT_SENT, empty when the payout's withdrawal flow
+  // reported none; for AUTO_WITHDRAW_PAYOUT_FAILED, the destination
+  // transaction of a withdrawal whose execution failed after it was sent;
+  // empty otherwise, and when it is longer than 256 bytes (the run's steps
+  // show it).
+  string tx_hash = 11;
+  // Where the funds are; set only for AUTO_WITHDRAW_PAYOUT_FAILED.
+  polyester.type.v1.AutoWithdrawFundsLocation funds_location = 12;
+  // Machine-readable reason: for AUTO_WITHDRAW_PAYOUT_FAILED, the failed
+  // step's reason (chain.withdraw.v1.AutoWithdrawStep.reason), such as
+  // withdrawal_refused, withdrawal_released or withdrawal_failed; for
+  // AUTO_WITHDRAW_RULE_PAUSED, the pause's reason
+  // (chain.withdraw.v1.AutoWithdrawPause.reason): destination_not_whitelisted,
+  // destination_invalid or authority_revoked; empty otherwise.
+  string reason = 13;
+  // When it happened: when the payout completed, failed or was skipped, or
+  // when the rule paused.
+  google.protobuf.Timestamp occurred_at = 14;
+  // The rule's label on rule_version; empty when that version had none.
+  // Renaming or deleting the rule later never changes it.
+  string rule_name = 15;
+}
+
 // TelegramLinkNotice is a Telegram account linked to the caller's account, as
 // the link was confirmed.
 message TelegramLinkNotice {
   // When the caller confirmed the link.
   google.protobuf.Timestamp linked_at = 1;
+  // Numeric Telegram user ID of the linked account, as a decimal string, as
+  // SocialVerification.provider_user_id names it.
+  string telegram_user_id = 2;
+  // Telegram username of that account when it was linked, without "@";
+  // empty when it had none. A Telegram username can change afterwards.
+  string telegram_username = 3;
+  // Name of that account as Telegram reported it when it was linked.
+  string telegram_display_name = 4;
+  // IP address of the signed-in session that confirmed the link.
+  string source_ip = 5;
+  // User agent of that session, when it sent one.
+  string user_agent = 6;
 }

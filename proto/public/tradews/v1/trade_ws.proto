@@ -2,26 +2,61 @@ syntax = "proto3";
 
 package tradews.v1;
 
+import "lending/v1/lending.proto";
+import "lending/v1/lending_service.proto";
 import "orders/v1/orders.proto";
 import "triggers/v1/triggers.proto";
 
 option go_package = "github.com/Fabric-Labs/polyester-sdk-go/gen/tradews/v1;tradewsv1";
 
 // ClientFrame is the protobuf write-websocket envelope. Its payloads reuse the
-// public Orders API request contracts so every transport shares one order model.
+// public Orders, Triggers and Lending API request contracts, so every
+// transport shares one model.
 message ClientFrame {
   // Monotonic per-connection client sequence number, starting at 1.
   uint64 seq = 1;
   // Client correlation token echoed in every server response.
   string correlation_id = 2;
   // Optional client time the command was sent, in milliseconds since the Unix
-  // epoch. When set, the command is processed only until timestamp_ms plus
-  // recv_window_ms: a command that arrives, or waits to be sent on for
-  // admission, past then is rejected with REQUEST_DEADLINE_EXCEEDED and
-  // changes nothing, but it has taken its seq, so the next command uses the
-  // next seq. A timestamp more than 1 second ahead of the server clock is
-  // rejected with BAD_REQUEST, without taking the seq. Zero sets no
-  // deadline. Ping ignores it.
+  // epoch. The command's deadline is timestamp_ms plus recv_window_ms plus 1,
+  // and three rules apply to it. Each rejection changes nothing, and the
+  // command has taken its seq, so the next command uses the next seq.
+  // 1. REQUEST_DEADLINE_EXCEEDED: the command is processed only while the
+  //    clock that judges it reads before its deadline: the server clock when
+  //    it arrives and when it is sent on, then the exchange clock reading its
+  //    record carries. So it is processed through the millisecond
+  //    timestamp_ms plus recv_window_ms and rejected from the next one. No
+  //    retry of this deadline can pass: send a new command with a fresh
+  //    timestamp_ms.
+  // 2. REQUEST_TIMESTAMP_AHEAD at arrival: the command is rejected when
+  //    timestamp_ms is more than 1000 ms ahead of the server clock, whatever
+  //    recv_window_ms is. CommandReject.ts_ns is that clock's reading. With
+  //    now_ms that reading in whole milliseconds, rounded down, the command
+  //    was rejected because timestamp_ms minus now_ms is over 1000.
+  // 3. REQUEST_TIMESTAMP_AHEAD when recorded: the command is rejected when
+  //    its deadline is more than 61001 ms ahead of the exchange clock reading
+  //    its record would carry. CommandReject.ts_ns is that reading: the
+  //    command was rejected because its deadline minus now_ms is over 61001.
+  //    This clock and the server clock can read a few milliseconds apart, so
+  //    a command stamped close to 1000 ms ahead with a 60000 ms window can
+  //    pass rule 2 and be rejected here.
+  // A REQUEST_TIMESTAMP_AHEAD rejection does not say which of rules 2 and 3
+  // decided, and one computation serves both. Under either rule timestamp_ms
+  // minus now_ms is over 1000, and the same command passes the check that
+  // rejected it once that clock reads timestamp_ms minus 1000 or later:
+  // timestamp_ms minus 1000 minus now_ms milliseconds after the rejection.
+  // If an earlier attempt of the command has an unknown outcome, send it
+  // again with the same timestamp_ms and recv_window_ms, never a later
+  // deadline. Otherwise send the same command again, or a new command
+  // stamped with a clock corrected against system.v1.SystemService.GetTime.
+  // Never correct a clock with ts_ns: under rule 3 it is not the clock
+  // GetTime reads.
+  // Zero names no timestamp: the command then gets the deadline of one
+  // stamped at its arrival, to the millisecond, with a 5000 ms window, which
+  // bounds how long it can wait and gives no retry guarantee. Rule 2 does not
+  // apply to it, and rule 3 can reject it only while the exchange's own
+  // clocks read almost a minute apart: send it again. Ping ignores
+  // timestamp_ms.
   int64 timestamp_ms = 3;
   // Optional receive window in milliseconds, from 1 to 60000, applied to
   // timestamp_ms. Zero uses 5000. Setting it without timestamp_ms is
@@ -65,8 +100,10 @@ message ClientFrame {
     // the same switch as the Orders API's CancelAllAfter, with the same
     // symbol and side scope and the same timeout rule (0 disarms; 10 to 120
     // seconds arms or refreshes). On expiry it cancels the account's open
-    // orders in scope, including orders that triggers placed, and no
-    // trigger. The switch belongs to the account, not to this connection:
+    // orders in scope, including orders that triggers placed. With
+    // include_triggers set, expiry also stops matching triggers created
+    // before the expiry time, even when the expiry is processed later.
+    // The switch belongs to the account, not to this connection:
     // closing the connection neither disarms nor fires it. Refresh it well
     // within the timeout, for example every 15 to 30 seconds with a
     // 60-second timeout. Resending a request is safe: an arm restarts the
@@ -81,6 +118,25 @@ message ClientFrame {
     // Cancel-OCO command using the public Triggers API request contract:
     // both legs end canceled.
     triggers.v1.CancelOcoRequest cancel_oco = 20;
+    // Supply command using the public Lending API request contract: its
+    // request_id and not_after, and its answer and refusals, are the Lending
+    // API's. A copy sent again over this WebSocket or the Lending API under
+    // the same request_id and terms, until its not_after, is taken at most
+    // once and replays the first answer. The frame's timestamp rules apply
+    // as to every command; the request's own not_after bounds when it can be
+    // taken. Lending commands are answered in no set order with this
+    // connection's other commands, orders and other lending commands alike:
+    // a client that needs one taken before another command acts waits for
+    // its answer first.
+    lending.v1.SupplyRequest supply = 21;
+    // Withdraw command using the public Lending API request contract, as
+    // supply is, and in no set order with other commands, as supply.
+    lending.v1.WithdrawRequest withdraw = 22;
+    // 23 is held for cancel_withdrawal, which returns in a later release.
+    // Admit two sequential limit orders.
+    orders.v1.CreateOrderListRequest create_order_list = 24;
+    // Fence activation and cancel any live member.
+    orders.v1.CancelOrderListRequest cancel_order_list = 25;
   }
 }
 
@@ -122,7 +178,7 @@ message PongResponse {
   bytes payload = 1;
 }
 
-// AckResponse carries the command-specific public Orders API acknowledgement.
+// AckResponse carries the command-specific public API acknowledgement.
 message AckResponse {
   oneof result {
     // Accepted create-order response.
@@ -149,6 +205,17 @@ message AckResponse {
     triggers.v1.CreateOcoResponse create_oco = 9;
     // Accepted cancel-OCO response.
     triggers.v1.CancelOcoResponse cancel_oco = 10;
+    // Taken supply: its lending_request_id. The outcome is read with the
+    // request lookup, not on this acknowledgement.
+    lending.v1.SupplyResponse supply = 11;
+    // Taken withdrawal: its lending_request_id. The outcome is read with the
+    // request lookup.
+    lending.v1.WithdrawResponse withdraw = 12;
+    // 13 is held for cancel_withdrawal, which returns in a later release.
+    // List admission receipt.
+    orders.v1.CreateOrderListResponse create_order_list = 14;
+    // Current list state after cancellation.
+    orders.v1.CancelOrderListResponse cancel_order_list = 15;
   }
 }
 
@@ -160,6 +227,14 @@ message CommandReject {
   string detail = 2;
   // Structured error details, including retry guidance for rate-limit rejections.
   orders.v1.ErrorDetail error = 3;
+  // Rejection time in nanoseconds since the Unix epoch (UTC). For
+  // REQUEST_TIMESTAMP_AHEAD it is the clock reading that decided the
+  // rejection, as ClientFrame.timestamp_ms describes.
+  int64 ts_ns = 4;
+  // A lending command's refusal, as the Lending API answers it: its code,
+  // and with POSITION_CHANGED the position's current revision. code then
+  // carries the same ErrorCode name. Absent for every other command.
+  lending.v1.ErrorDetail lending_error = 5;
 }
 
 // OverloadResponse reports that the session exceeded server admission limits.

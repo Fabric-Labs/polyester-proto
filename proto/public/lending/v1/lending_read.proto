@@ -1,0 +1,741 @@
+syntax = "proto3";
+
+package lending.v1;
+
+import "buf/validate/validate.proto";
+import "gnostic/openapi/v3/annotations.proto";
+import "google/protobuf/timestamp.proto";
+import "lending/v1/lending.proto";
+import "polyester/api/options.proto";
+import "polyester/type/v1/u128.proto";
+
+option go_package = "github.com/Fabric-Labs/polyester-sdk-go/gen/lending/v1;lendingv1";
+option (gnostic.openapi.v3.document) = {
+  tags: [
+    {
+      name: "Lending Pools"
+      description: "Public, read-only view of the lending pools: supply, borrowing, rates, caps and their history."
+    }
+  ]
+};
+
+// PoolStatus says whether a lending pool is open.
+enum PoolStatus {
+  // Not set.
+  POOL_STATUS_UNSPECIFIED = 0;
+  // The pool is open. Whether it takes supply and lends right now is in
+  // Pool.supply_available and Pool.borrow_available.
+  ENABLED = 1;
+  // The pool is closed: it takes no supply and lends nothing.
+  DISABLED = 2;
+}
+
+// RateInterval is the length of one point of a pool's rate history.
+enum RateInterval {
+  // Not set. Refused.
+  INTERVAL_UNSPECIFIED = 0;
+  // One point per minute.
+  ONE_MINUTE = 1;
+  // One point per hour.
+  ONE_HOUR = 2;
+}
+
+// PoolCurve is the pool's borrow rate curve: the borrow APR the pool targets
+// at each utilization. It rises linearly from base_borrow_apr_percent at 0%
+// utilization to kink_borrow_apr_percent at kink_utilization_percent, then
+// linearly to full_borrow_apr_percent at 100%. Rates and utilizations are
+// decimal strings in percent, for example "4.5" for 4.5%.
+message PoolCurve {
+  // Borrow APR at 0% utilization, in percent.
+  string base_borrow_apr_percent = 1;
+  // Utilization at which the curve's slope changes, in percent, above 0 and
+  // below 100.
+  string kink_utilization_percent = 2;
+  // Borrow APR at kink_utilization_percent, in percent.
+  string kink_borrow_apr_percent = 3;
+  // Borrow APR at 100% utilization, in percent.
+  string full_borrow_apr_percent = 4;
+  // The highest utilization the pool lends to, in percent: no new borrowing
+  // takes utilization above it. At least kink_utilization_percent, at most
+  // 100.
+  string utilization_cap_percent = 5;
+  // The highest borrow APR the pool's rate can reach, in percent. At least
+  // full_borrow_apr_percent.
+  string borrow_apr_ceiling_percent = 6;
+}
+
+// PoolCovering is a loss the pool is covering. While it covers, the pool
+// takes no supply, pays no withdrawal and lends nothing; withdrawals wait in
+// the queue. Each lender's supplied amount already excludes its share of the
+// pending loss. Covering ends as soon as the loss is paid, which can be at
+// any moment.
+message PoolCovering {
+  // The part of the loss not yet paid, in units of the asset × 10^18.
+  polyester.type.v1.U128 pending_loss_e18 = 1;
+  // When the pool next decides whether to cut the pending loss from its
+  // lenders. It is not a promise: the pool keeps covering past it for as
+  // long as money to pay the loss can still arrive, and covering can end
+  // before it.
+  google.protobuf.Timestamp next_cut_decision_time = 2;
+}
+
+// Pool is one lending pool, its figures read together from one state of the
+// pool, which version names. Amounts are in units of the pool's asset × 10^18.
+// Rates and ratios are decimal strings in percent, for example "4.5" for
+// 4.5%. Fields may be added; clients ignore the ones they do not know.
+message Pool {
+  // Asset the pool lends, as the asset ID balances use.
+  uint32 asset_id = 1;
+  // Kind of the pool.
+  PoolKind pool_kind = 2;
+  // Whether the pool is open.
+  PoolStatus status = 3;
+  // True when the pool takes new supply now. False while it is closed, at
+  // its supply cap, covering a loss, or otherwise not taking supply.
+  bool supply_available = 4;
+  // True when the pool lends now. False while it is closed, at its borrow
+  // cap or utilization cap, covering a loss, while borrowing is paused or
+  // closed, or otherwise not lending.
+  bool borrow_available = 5;
+  // Total the lenders can claim from the pool: what they supplied plus the
+  // interest distributed to them, less any loss. Interest charged and not
+  // yet distributed is not in it.
+  polyester.type.v1.U128 supplied_e18 = 6;
+  // Total the borrowers owe the pool, interest charged to date included.
+  polyester.type.v1.U128 borrowed_e18 = 7;
+  // Share of the supply that is borrowed, in percent.
+  string utilization_percent = 8;
+  // The borrow APR in force, in percent.
+  string borrow_apr_percent = 9;
+  // The APY lenders earn at the borrow APR, utilization and protocol spread
+  // in force at version, in percent, compounded at the pool's accrual
+  // interval. It is derived at that version only: a figure read at another
+  // version may differ.
+  string lender_apy_percent = 10;
+  // The most the pool takes in supply.
+  polyester.type.v1.U128 supply_cap_e18 = 11;
+  // The most the pool lends.
+  polyester.type.v1.U128 borrow_cap_e18 = 12;
+  // How much more the pool takes in supply before it reaches its supply
+  // cap; 0 at the cap.
+  polyester.type.v1.U128 supply_headroom_e18 = 13;
+  // How much more the pool lends before it reaches its borrow cap; 0 at the
+  // cap.
+  polyester.type.v1.U128 borrow_headroom_e18 = 14;
+  // How much lenders can withdraw at once now; a larger withdrawal pays
+  // this much and queues the rest.
+  polyester.type.v1.U128 withdrawable_now_e18 = 15;
+  // Number of withdrawals waiting in the pool's queue.
+  uint64 withdrawal_queue_entries = 16;
+  // Total amount waiting in the pool's withdrawal queue.
+  polyester.type.v1.U128 withdrawal_queue_amount_e18 = 17;
+  // The pool's borrow rate curve.
+  PoolCurve curve = 18;
+  // Interest charged to borrowers and not yet distributed. It reaches
+  // lenders, less the protocol spread, when the pool distributes it, usually
+  // within seconds. It is no one's balance yet and can still be reversed:
+  // never add it to a supplied amount.
+  polyester.type.v1.U128 interest_charged_undistributed_e18 = 19;
+  // The loss the pool is covering. Present only while the pool covers a
+  // loss; absent otherwise.
+  PoolCovering covering = 20;
+  // Opaque version of the pool's figures, at most 64 characters: every
+  // figure of this pool was read at it, the caps and the curve included. Two
+  // reads of the pool with the same version carry the same figures. Compare
+  // for equality only: a version says nothing about which read is the later.
+  string version = 21;
+  // Approximate value of one supply share, in asset atoms per share. An
+  // asset atom is 10^-18 of the asset. This decimal string has up to 27
+  // fractional digits, rounded down. Use it to estimate live position
+  // value. It does not determine the amount booked or paid.
+  string lender_ratio = 22;
+}
+
+// ListPoolsRequest lists the lending pools.
+message ListPoolsRequest {
+  // Only pools of this kind; unset for every kind, so the zero value is
+  // meaningful and only unknown numbers are refused.
+  PoolKind pool_kind = 1 [(buf.validate.field).enum.defined_only = true];
+}
+
+// ListPoolsResponse is every lending pool matching the request: a finite
+// list, not paginated, ordered by asset_id ascending, then by pool kind.
+message ListPoolsResponse {
+  // The pools.
+  repeated Pool pools = 1;
+}
+
+// GetPoolRequest names one lending pool.
+message GetPoolRequest {
+  // Asset the pool lends: an asset ID above 0 and below 2^29.
+  uint32 asset_id = 1 [(buf.validate.field).uint32 = {
+    gt: 0
+    lt: 536870912
+  }];
+  // Kind of the pool. Required.
+  PoolKind pool_kind = 2 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).enum.defined_only = true
+  ];
+}
+
+// GetPoolResponse is one lending pool.
+message GetPoolResponse {
+  // The pool.
+  Pool pool = 1;
+}
+
+// RatePoint is one interval of a pool's rate history: the pool's figures at
+// the end of the interval.
+message RatePoint {
+  // Start of the interval, inclusive; it ends one interval later,
+  // exclusive.
+  google.protobuf.Timestamp start_time = 1;
+  // Borrow APR in force at the end of the interval, in percent.
+  string borrow_apr_percent = 2;
+  // Utilization at the end of the interval, in percent.
+  string utilization_percent = 3;
+  // Total the lenders could claim at the end of the interval, in units of
+  // the asset × 10^18, as Pool.supplied_e18.
+  polyester.type.v1.U128 supplied_e18 = 4;
+  // Total the borrowers owed at the end of the interval, in units of the
+  // asset × 10^18, as Pool.borrowed_e18.
+  polyester.type.v1.U128 borrowed_e18 = 5;
+  // Lender APR fixed at the end of the interval, in force for the next one,
+  // in percent: the borrow APR for that interval after the protocol spread,
+  // times the share of the lenders' total that is borrowed. A simple annual
+  // rate, not compounded, unlike Pool.lender_apy_percent. An empty string
+  // means no lender APR is recorded for the interval.
+  string lender_apr_percent = 6;
+}
+
+// RateGap is a span of time for which the history has no figures. No point
+// starts inside it. A gap is never a span of zero rates: show it as a gap.
+message RateGap {
+  // Start of the gap, inclusive.
+  google.protobuf.Timestamp start_time = 1;
+  // End of the gap, exclusive.
+  google.protobuf.Timestamp end_time = 2;
+}
+
+// GetPoolRateHistoryRequest asks for one pool's rate history over a time
+// window.
+message GetPoolRateHistoryRequest {
+  option (buf.validate.message).cel = {
+    id: "get_pool_rate_history_request.window"
+    message: "end_time must be after start_time"
+    expression: "!has(this.start_time) || !has(this.end_time) || this.end_time > this.start_time"
+  };
+
+  // Asset the pool lends: an asset ID above 0 and below 2^29.
+  uint32 asset_id = 1 [(buf.validate.field).uint32 = {
+    gt: 0
+    lt: 536870912
+  }];
+  // Kind of the pool. Required.
+  PoolKind pool_kind = 2 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).enum.defined_only = true
+  ];
+  // Length of each point. Required.
+  RateInterval interval = 3 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).enum.defined_only = true
+  ];
+  // Start of the window, inclusive. Required; from 1970-01-01T00:00:00Z
+  // inclusive to year 10000 exclusive. A binary timestamp whose nanos are
+  // outside 0 to 999,999,999 is refused INVALID_ARGUMENT by the service.
+  google.protobuf.Timestamp start_time = 4 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).timestamp = {
+      gte: {seconds: 0}
+      lte: {
+        seconds: 253402300799
+        nanos: 999999999
+      }
+    }
+  ];
+  // End of the window, exclusive, after start_time. Required, with the same
+  // bounds and nanos rule as start_time. The window
+  // has no span bound: the read is keyset-paged, at most 1500 points a page.
+  google.protobuf.Timestamp end_time = 5 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).timestamp = {
+      gte: {seconds: 0}
+      lte: {
+        seconds: 253402300799
+        nanos: 999999999
+      }
+    }
+  ];
+  // Maximum number of points to return; 0 means 500, at most 1500.
+  uint32 limit = 6 [(buf.validate.field).uint32.lte = 1500];
+  // Opaque keyset cursor from a previous next_page_token, exclusive. It is
+  // bound to the pool, the interval, the window and the oldest-first order
+  // by start_time, which is unique per point, and not to limit, which may
+  // change between pages. Reuse it with the same pool, interval and window.
+  // Empty for the first page.
+  // A page_token that is not unpadded base64url of a possible length (a
+  // length of 1, 5, 9... cannot encode anything) or is longer than 256
+  // characters is malformed: INVALID_ARGUMENT, before the read. A well-formed
+  // one that is not a token of this request answers PAGE_TOKEN_INVALID.
+  string page_token = 7 [(buf.validate.field).string = {
+    max_len: 256
+    pattern: "^([A-Za-z0-9_-]{4})*([A-Za-z0-9_-]{2,3})?$"
+  }];
+}
+
+// GetPoolRateHistoryResponse is one page of a pool's rate history.
+message GetPoolRateHistoryResponse {
+  // The points, oldest first.
+  repeated RatePoint points = 1;
+  // The gaps that overlap the span of time this page covers, oldest first.
+  // A gap that crosses a page boundary is returned on each page it overlaps,
+  // with the same bounds.
+  repeated RateGap gaps = 2;
+  // Cursor for the next page. Empty when no more results exist.
+  string next_page_token = 3;
+}
+
+// LendingCommand is the command a lending request carried.
+enum LendingCommand {
+  // Not set.
+  COMMAND_UNSPECIFIED = 0;
+  // A supply to a pool.
+  SUPPLY = 1;
+  // A withdrawal from a pool.
+  WITHDRAW = 2;
+}
+
+// LendingRequestAnswer is what the request lookup can prove about a
+// request.
+enum LendingRequestAnswer {
+  // Not set.
+  ANSWER_UNSPECIFIED = 0;
+  // The request was taken: the request field holds it, with its result.
+  ADMITTED = 1;
+  // The request was not taken and never can be: send the intent again as a
+  // new request. Answered for a request looked up by request_id with its
+  // terms, once its not_after has passed and the records prove it.
+  NO_EFFECT = 2;
+  // Neither can be proved yet: unresolved_reason says why. Never final. Do
+  // not send the intent under a new request_id meanwhile, and do not count
+  // it as done: a withdrawal behind it may be queued and paid at any time.
+  UNRESOLVED = 3;
+}
+
+// UnresolvedReason says why a request is UNRESOLVED.
+enum UnresolvedReason {
+  // Not set.
+  UNRESOLVED_REASON_UNSPECIFIED = 0;
+  // not_after has not passed: the request can still be taken.
+  DEADLINE_NOT_PASSED = 1;
+  // Looked up by request_id without its terms, and no request was taken
+  // under it: send the terms to tell this request from another one sent
+  // under the same request_id. NO_EFFECT is answered only with the terms.
+  TERMS_REQUIRED = 2;
+  // We are still confirming whether the request was taken. Ask again: once
+  // not_after has passed, the answer usually comes within a minute.
+  CONFIRMATION_PENDING = 3;
+  // The request cannot be confirmed automatically and stays unresolved until
+  // the venue resolves it. Do not send the intent under a new request_id.
+  // Contact support if it lasts.
+  CONFIRMATION_BLOCKED = 4;
+  // The request_id names another request than the terms sent, or more than
+  // one request: admissions lists the public ID of each, to read it
+  // exactly.
+  REQUEST_ID_REUSED = 6;
+}
+
+// LendingRequestResult is where a request that was taken stands.
+enum LendingRequestResult {
+  // Not set.
+  RESULT_UNSPECIFIED = 0;
+  // Taken; the pool has not decided yet. Not finished: wait.
+  PENDING = 1;
+  // A withdrawal has paid settled_e18 so far and the remainder is waiting
+  // in the pool's queue. A queued supply is waiting to be priced and has
+  // yet to be booked.
+  QUEUED = 2;
+  // Booked in full (a supply) or paid in full (a withdrawal), for
+  // settled_e18.
+  DONE = 3;
+  // A withdrawal whose queued rest was cancelled, after paying settled_e18.
+  CANCELLED = 4;
+  // The pool refused the request and nothing moved: pool_refusal says why.
+  // Final, so the intent may be sent again as a new request at once.
+  POOL_REFUSED = 5;
+}
+
+// PoolRefusal is why the pool refused a request it was given.
+enum PoolRefusal {
+  // Not set.
+  POOL_REFUSAL_UNSPECIFIED = 0;
+  // The supply would take the pool above its supply cap.
+  SUPPLY_CAP_REACHED = 1;
+  // The pool is covering a loss, and takes no supply meanwhile.
+  POOL_COVERING = 2;
+  // The pool is not open.
+  POOL_NOT_ENABLED = 3;
+  // The amount is below the pool's minimum, or too small to buy or pay
+  // anything.
+  AMOUNT_BELOW_MINIMUM = 4;
+  // Rounding the amount to the pool's shares would cost the lender too
+  // much; a nearby amount is accepted.
+  ROUNDING_COST_TOO_HIGH = 5;
+  // The pool has paid what it can pay at once in this interval.
+  POOL_INTERVAL_BUDGET_SPENT = 6;
+  // The supply would give the account more of the pool's shares than one
+  // account may hold.
+  SUPPLY_SHARES_LIMIT = 7;
+  // The pool had too many operations in progress to take the supply.
+  POOL_BUSY = 8;
+  // The pool could not price its shares for the supply.
+  SHARE_PRICE_UNAVAILABLE = 9;
+  // The pool took the supply but could not settle it, and gave it back:
+  // nothing moved.
+  SUPPLY_NOT_SETTLED = 10;
+  // The withdrawal would pay nothing: what its shares are worth rounds to
+  // zero, or the pool has no cash to pay with now.
+  WITHDRAWAL_PAYS_NOTHING = 11;
+  // The pool's figures changed while the withdrawal was being decided.
+  // Nothing was queued or paid. Send it again.
+  POOL_CHANGED = 12;
+  // The request named a position that has since been replaced. Nothing
+  // moved. Read the account and send a new request.
+  POSITION_OUTDATED = 13;
+  // The pool did not process the request and never will. Nothing moved. Send
+  // the intent again as a new request.
+  NOT_PROCESSED = 14;
+  // The pool's queue was full: it already holds as many waiting withdrawals,
+  // or as many supplies waiting to be priced, as it takes. Nothing moved;
+  // send the intent again later, as a new request.
+  POOL_QUEUE_FULL = 15;
+  // The full withdrawal could not be paid. The funds are supplied again
+  // and available to withdraw. To try again, send a new request.
+  WITHDRAWAL_RESUPPLIED = 16;
+}
+
+// LendingRequestTerms are a request's terms, as it was sent.
+message LendingRequestTerms {
+  // Asset of the pool: an asset ID above 0 and below 2^29.
+  uint32 asset_id = 1 [(buf.validate.field).uint32 = {
+    gt: 0
+    lt: 536870912
+  }];
+  // Kind of the pool. Required.
+  PoolKind pool_kind = 2 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).enum.defined_only = true
+  ];
+  // The command. Required.
+  LendingCommand command = 3 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).enum.defined_only = true
+  ];
+  // The amount, in whole units of the asset scaled by 10^18. Absent for a
+  // withdrawal of everything.
+  polyester.type.v1.U128 amount_e18 = 4;
+  // A withdrawal of everything the position held free.
+  bool all = 5;
+  // The request's deadline, inclusive. Required.
+  google.protobuf.Timestamp not_after = 6 [(buf.validate.field).required = true];
+  // A withdrawal's expected_position_revision, when it had one.
+  optional fixed64 expected_position_revision = 7;
+}
+
+// LendingRequest is one request that was taken, and where it stands.
+message LendingRequest {
+  // Public ID of the request, unique within its account only: read the
+  // request with it, naming the same account.
+  fixed64 lending_request_id = 1 [(polyester.api.id_kind) = ID_KIND_LENDING_REQUEST];
+  // The terms as taken.
+  LendingRequestTerms terms = 2;
+  // When the request was taken.
+  google.protobuf.Timestamp admitted_at = 3;
+  // Where the request stands.
+  LendingRequestResult result = 4;
+  // What the request has booked or paid so far, in whole units of the
+  // asset scaled by 10^18: the supply booked with DONE, the withdrawal paid
+  // with QUEUED, DONE or CANCELLED. Absent otherwise.
+  polyester.type.v1.U128 settled_e18 = 5;
+  // Why the pool refused it, with POOL_REFUSED.
+  PoolRefusal pool_refusal = 6;
+  // The time up to which every cancel taken for this withdrawal is in the
+  // result. A QUEUED result settles a cancel as not applied only when this
+  // is strictly after the cancel's not_after; at or before it, nothing is
+  // known yet. Absent while that time cannot be stated.
+  google.protobuf.Timestamp covered_until = 7;
+  // Current queue position. Present while this withdrawal is waiting.
+  WithdrawalQueue withdrawal_queue = 8;
+}
+
+// WithdrawalQueue describes a withdrawal's place in its pool's queue.
+message WithdrawalQueue {
+  // Number of withdrawals ahead when this request was read. Zero means this
+  // withdrawal is first in the queue.
+  optional uint64 withdrawals_ahead = 1;
+}
+
+// GetLendingRequestRequest names one request of the account: exactly by its
+// public ID, or by its request_id, best with its terms.
+message GetLendingRequestRequest {
+  // Subaccount that sent the request; omit for the caller's root account.
+  // Above 0 when set.
+  optional fixed64 subaccount_id = 1 [
+    (polyester.api.id_kind) = ID_KIND_ACCOUNT,
+    (buf.validate.field).fixed64.gt = 0
+  ];
+  // The request to read. Exactly one is required.
+  oneof target {
+    option (buf.validate.oneof).required = true;
+    // Public ID of the request, from the command's answer: exact within the
+    // account named above, the account the request was taken for. An ID of
+    // another account, the caller's own included, names no request here and
+    // answers UNRESOLVED.
+    fixed64 lending_request_id = 2 [
+      (polyester.api.id_kind) = ID_KIND_LENDING_REQUEST,
+      (buf.validate.field).fixed64.gt = 0
+    ];
+    // The client's request_id, for a request whose answer was lost.
+    string request_id = 3 [
+      (buf.validate.field).string.min_len = 1,
+      (buf.validate.field).string.max_len = 64,
+      (buf.validate.field).string.pattern = "^[A-Za-z0-9._:/-]+$"
+    ];
+  }
+  // With request_id: the terms the request was sent with. Needed to tell
+  // this request from another one sent under the same request_id.
+  // NO_EFFECT is answered only with them. Ignored with lending_request_id.
+  LendingRequestTerms terms = 4;
+}
+
+// GetLendingRequestResponse is what can be proved about one request.
+message GetLendingRequestResponse {
+  // The answer.
+  LendingRequestAnswer answer = 1;
+  // With ADMITTED: the request, with its terms as taken and its result.
+  LendingRequest request = 2;
+  // With UNRESOLVED: why.
+  UnresolvedReason unresolved_reason = 3;
+  // With REQUEST_ID_REUSED: the public ID of every request taken under the
+  // request_id, oldest first. Read each one by its public ID.
+  repeated fixed64 admissions = 4 [(polyester.api.id_kind) = ID_KIND_LENDING_REQUEST];
+}
+
+// ListLendingRequestsRequest lists the lending requests of one account.
+message ListLendingRequestsRequest {
+  // Subaccount that sent the requests; omit for the caller's root account.
+  // Above 0 when set.
+  optional fixed64 subaccount_id = 1 [
+    (polyester.api.id_kind) = ID_KIND_ACCOUNT,
+    (buf.validate.field).fixed64.gt = 0
+  ];
+  // Maximum number of requests to return; 0 means 50, at most 200.
+  uint32 limit = 2 [(buf.validate.field).uint32.lte = 200];
+  // Opaque keyset cursor from a previous next_page_token, exclusive. It is
+  // bound to the account and the newest-first order by lending_request_id,
+  // not to limit. Empty for the first page.
+  // A page_token that is not unpadded base64url of a possible length or is
+  // longer than 256 characters is malformed: INVALID_ARGUMENT, before the
+  // read. A well-formed one that is not a token of this request answers
+  // PAGE_TOKEN_INVALID.
+  string page_token = 3 [(buf.validate.field).string = {
+    max_len: 256
+    pattern: "^([A-Za-z0-9_-]{4})*([A-Za-z0-9_-]{2,3})?$"
+  }];
+}
+
+// ListLendingRequestsResponse is one page of the account's lending
+// requests.
+message ListLendingRequestsResponse {
+  // The requests, newest first. A request appears once its admission has
+  // reached the read side, usually within seconds of its answer.
+  repeated LendingRequest requests = 1;
+  // Cursor for the next page. Empty when no more results exist.
+  string next_page_token = 2;
+}
+
+// LendingPosition is what the account has supplied to and borrowed from one
+// pool, valued on the pool's figures at pool_version. Amounts are in whole
+// units of the pool's asset scaled by 10^18. A supply in progress is not in
+// it until the pool books it; a withdrawal in progress, or waiting in the
+// pool's queue, is in it until it is paid.
+message LendingPosition {
+  // Asset of the pool.
+  uint32 asset_id = 1;
+  // Kind of the pool.
+  PoolKind pool_kind = 2;
+  // What the account can claim from the pool now, less its share of any
+  // loss: supplied_principal_e18 plus supplied_interest_e18.
+  polyester.type.v1.U128 supplied_e18 = 3;
+  // What the account supplied and has not withdrawn.
+  polyester.type.v1.U128 supplied_principal_e18 = 4;
+  // The interest supplied_e18 holds above supplied_principal_e18.
+  polyester.type.v1.U128 supplied_interest_e18 = 5;
+  // The account's supply shares in the pool. With Pool.lender_ratio they
+  // estimate the live value between reads.
+  polyester.type.v1.U128 supply_shares = 6;
+  // What the account owes the pool now, interest charged to date included.
+  polyester.type.v1.U128 borrowed_e18 = 7;
+  // The part of borrowed_e18 that fills have drawn and the pool has not
+  // booked yet.
+  polyester.type.v1.U128 borrowed_unbooked_e18 = 8;
+  // Version of the pool's figures this row was valued on, as Pool.version:
+  // equal to it when both were read from the same state of the pool.
+  // Compare for equality only.
+  string pool_version = 9;
+}
+
+// GetLendingAccountRequest names the account whose lending side to read.
+message GetLendingAccountRequest {
+  // Subaccount to read; omit for the caller's root account. Above 0 when
+  // set.
+  optional fixed64 subaccount_id = 1 [
+    (polyester.api.id_kind) = ID_KIND_ACCOUNT,
+    (buf.validate.field).fixed64.gt = 0
+  ];
+}
+
+// GetLendingAccountResponse is the account's lending side read at one point
+// in time: no position in it comes from another moment of the account than
+// the others. It carries no balance: read balances with the balance API.
+message GetLendingAccountResponse {
+  // Opaque version of the figures below, at most 64 characters. Two answers
+  // for the same account with the same version carry the same figures.
+  // Compare for equality only: a version says nothing about which answer is
+  // the later.
+  string version = 1;
+  // Every pool the account has something supplied to or borrowed from: a
+  // finite list, not paginated, ordered by asset_id ascending, then by pool
+  // kind. A pool that is not listed has nothing supplied or borrowed.
+  repeated LendingPosition positions = 2;
+}
+
+// LendingReadService serves the lending pools, public and read-only, and
+// the account's lending requests and its lending side.
+// The pool methods need no authentication and are rate-limited per client
+// address; the account methods read the caller's account.
+service LendingReadService {
+  option (polyester.api.docs_group) = "lending";
+
+  // List the lending pools with their supply, borrowing, rates, caps and
+  // state, each read at its own version.
+  //
+  // Errors: INVALID_ARGUMENT for an unknown pool kind.
+  rpc ListPools(ListPoolsRequest) returns (ListPoolsResponse) {
+    option (polyester.api.transport_errors_only) = true;
+    option (polyester.api.public) = true;
+    option (gnostic.openapi.v3.operation) = {
+      summary: "List lending pools"
+      description: "List the lending pools with their supply, borrowing, rates, caps and state."
+      tags: "Lending Pools"
+    };
+  }
+
+  // Get one lending pool by its asset and pool kind.
+  //
+  // Errors: POOL_NOT_FOUND when no pool exists for the asset and kind;
+  // INVALID_ARGUMENT when the pool kind is missing or unknown.
+  rpc GetPool(GetPoolRequest) returns (GetPoolResponse) {
+    option (polyester.api.error_codes) = "POOL_NOT_FOUND";
+    option (polyester.api.public) = true;
+    option (gnostic.openapi.v3.operation) = {
+      summary: "Get a lending pool"
+      description: "Get one lending pool by its asset and pool kind."
+      tags: "Lending Pools"
+    };
+  }
+
+  // Get one pool's borrow APR, utilization, supply and borrowing over a time
+  // window, one point per minute or per hour, oldest first, with any span
+  // that has no figures marked as a gap.
+  //
+  // Errors: POOL_NOT_FOUND when no pool exists for the asset and kind;
+  // PAGE_TOKEN_INVALID for a well-formed page_token that is not a token of
+  // this request or is no longer valid; INVALID_ARGUMENT for a malformed
+  // page_token, a missing pool kind, interval or window bound, or an end_time
+  // not after start_time.
+  rpc GetPoolRateHistory(GetPoolRateHistoryRequest) returns (GetPoolRateHistoryResponse) {
+    option (polyester.api.error_codes) = "POOL_NOT_FOUND";
+    option (polyester.api.error_codes) = "PAGE_TOKEN_INVALID";
+    option (polyester.api.public) = true;
+    option (gnostic.openapi.v3.operation) = {
+      summary: "Get a lending pool's rate history"
+      description: "Get one pool's borrow APR, utilization, supply and borrowing over a time window, one point per minute or per hour, oldest first, with gaps marked."
+      tags: "Lending Pools"
+    };
+  }
+
+  // Look up one lending request of the account, and say what can be proved
+  // about it: ADMITTED with its terms and result, NO_EFFECT, or UNRESOLVED
+  // with the reason. Exact by public ID. When looking up by request_id with
+  // terms, ADMITTED identifies a request that matches those terms. Without
+  // terms, the lookup can return ADMITTED for an earlier request under the
+  // same request_id. With terms, NO_EFFECT is possible once not_after has
+  // passed and the records prove the request was never taken.
+  // Settle a request that got no answer by
+  // sending the same request again, under the same request_id and terms, at
+  // or before its not_after; after it, ask this again. While this answers
+  // UNRESOLVED, do not replace the request with a new request_id. NO_EFFECT,
+  // and ADMITTED with POOL_REFUSED, allow the replacement. A public ID that
+  // names no request of the account read yet answers UNRESOLVED with
+  // CONFIRMATION_PENDING: a request appears once its admission has reached
+  // the read side, usually within seconds of its answer.
+  //
+  // Needs the READ_LENDING_POSITIONS action, which every role has, viewers
+  // included.
+  // Errors: PERMISSION_DENIED when the caller may not read the account;
+  // INVALID_ARGUMENT for a missing target or a malformed field.
+  rpc GetLendingRequest(GetLendingRequestRequest) returns (GetLendingRequestResponse) {
+    option (polyester.api.transport_errors_only) = true;
+    option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.authentication_methods) = API_KEY;
+    option (gnostic.openapi.v3.operation) = {
+      summary: "Get a lending request"
+      description: "Look up one lending request of the account by its public ID, or by its request ID with its terms, and say whether it was taken or cannot be settled yet."
+      tags: "Lending"
+    };
+  }
+
+  // List the account's lending requests, newest first, each with its terms
+  // and where it stands.
+  //
+  // Needs the READ_LENDING_POSITIONS action, which every role has, viewers
+  // included.
+  // Errors: PAGE_TOKEN_INVALID for a well-formed page_token that is not a
+  // token of this request; PERMISSION_DENIED when the caller may not read
+  // the account; INVALID_ARGUMENT for a malformed field.
+  rpc ListLendingRequests(ListLendingRequestsRequest) returns (ListLendingRequestsResponse) {
+    option (polyester.api.error_codes) = "PAGE_TOKEN_INVALID";
+    option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.authentication_methods) = API_KEY;
+    option (gnostic.openapi.v3.operation) = {
+      summary: "List lending requests"
+      description: "List the account's lending requests, newest first, each with its terms and where it stands."
+      tags: "Lending"
+    };
+  }
+
+  // Get the account's lending side at one point in time: what it has
+  // supplied to and borrowed from each pool. A request in progress is not
+  // netted out: see ListLendingRequests. Just after a supply or a withdrawal
+  // the answer can take up to a second, while the new figures settle.
+  //
+  // Needs the READ_LENDING_POSITIONS action, which every role has, viewers
+  // included.
+  // Errors: ACCOUNT_STATE_UNAVAILABLE when the account's figures cannot be
+  // read at one point in time right now: ask again shortly;
+  // PERMISSION_DENIED when the caller may not read the account;
+  // INVALID_ARGUMENT for a malformed field.
+  rpc GetLendingAccount(GetLendingAccountRequest) returns (GetLendingAccountResponse) {
+    option (polyester.api.error_codes) = "ACCOUNT_STATE_UNAVAILABLE";
+    option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.authentication_methods) = API_KEY;
+    option (gnostic.openapi.v3.operation) = {
+      summary: "Get the lending account"
+      description: "Get what the account has supplied to and borrowed from each lending pool, read at one point in time."
+      tags: "Lending"
+    };
+  }
+}

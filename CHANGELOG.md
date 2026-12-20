@@ -3,6 +3,423 @@
 Public contract publications to `develop`, newest first. Each entry lists
 the change notes it published; read them under `changes/`.
 
+## 2026-12-19 — develop-20261219T174735Z
+
+typed strategy records, full-window backtest results, TWAP jitter, market overview row versions, zipped-asset supply groups and borrow permissions.
+
+- [2026-12-18T0531Z-strategies-v1](changes/2026-12-18T0531Z-strategies-v1.md): changed `strategies.v1.StrategiesService`. **Breaking.**
+- [2026-12-18T1107Z-strategies-v1](changes/2026-12-18T1107Z-strategies-v1.md): changed `strategies.v1.StrategiesService`. **Breaking.**
+- [2026-12-18T1114Z-orders-v1](changes/2026-12-18T1114Z-orders-v1.md): changed `orders.v1.OrdersService`, `orders.v1.OrdersReadService`, `triggers.v1.TriggersService`.
+- [2026-12-18T1332Z-strategies-v1](changes/2026-12-18T1332Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-12-18T1819Z-triggers-v1](changes/2026-12-18T1819Z-triggers-v1.md): added `triggers.v1.TriggersService`.
+- [2026-12-18T2309Z-notifications-v1](changes/2026-12-18T2309Z-notifications-v1.md): changed `notifications.v1.NotificationService`.
+- [2026-12-18T2312Z-triggers-v1](changes/2026-12-18T2312Z-triggers-v1.md): changed `triggers.v1.TriggersService`, `orders.v1.OrdersService`, `orders.v1.OrdersReadService`.
+- [2026-12-18T2321Z-marketoverview-v1](changes/2026-12-18T2321Z-marketoverview-v1.md): added `marketoverview.v1.MarketOverviewService`.
+- [2026-12-19T0157Z-orders-v1](changes/2026-12-19T0157Z-orders-v1.md): added `orders.v1.OrdersService`, `strategies.v1.StrategiesService`.
+- [2026-12-19T0247Z-auth-v1](changes/2026-12-19T0247Z-auth-v1.md): added `auth.v1.PolicyService`, `auth.v1.SubaccountRoleService`.
+- [2026-12-19T0317Z-auth-v1](changes/2026-12-19T0317Z-auth-v1.md): changed `auth.v1.PolicyService`. **Breaking.**
+- [2026-12-19T0327Z-chain-zipper-v1](changes/2026-12-19T0327Z-chain-zipper-v1.md): added `chain.zipper.v1.ZipperService`, `chain.analytics.v1.ChainAnalyticsService`.
+- [2026-12-19T0336Z-orders-v1](changes/2026-12-19T0336Z-orders-v1.md): changed `orders.v1.OrdersService`.
+- [2026-12-19T0352Z-auth-v1](changes/2026-12-19T0352Z-auth-v1.md): changed `auth.v1.SubaccountService`.
+- [2026-12-19T0512Z-orders-v1](changes/2026-12-19T0512Z-orders-v1.md): changed `orders.v1.OrdersService`.
+- [2026-12-19T0534Z-swap-quickswap-v1](changes/2026-12-19T0534Z-swap-quickswap-v1.md): changed `swap.quickswap.v1.QuickSwapService`, `swap.quickswap.v1.QuickSwapBrokerService`.
+- [2026-12-19T0747Z-orders-v1](changes/2026-12-19T0747Z-orders-v1.md): changed `orders.v1.OrdersService`.
+- [2026-12-19T0931Z-auth-v1](changes/2026-12-19T0931Z-auth-v1.md): changed `auth.v1.PolicyService`, `auth.v1.ApiKeyService`.
+- [2026-12-19T1058Z-transfer-v1](changes/2026-12-19T1058Z-transfer-v1.md): changed `transfer.v1.InternalTransferService`, `transfer.v1.DustConversionService`.
+- [2026-12-19T1251Z-transfer-v1](changes/2026-12-19T1251Z-transfer-v1.md): changed `transfer.v1.InternalTransferService`, `transfer.v1.DustConversionService`.
+
+## 2026-12-18 — develop-20261218T131919Z
+
+OTOCO order lists, bot decision history, per-fill fees on trade events and swap price-band reasons.
+
+- [2026-12-16T0436Z-swap-quickswap-v1](changes/2026-12-16T0436Z-swap-quickswap-v1.md): removed `swap.quickswap.v1.QuickSwapService`, `swap.quickswap.v1.QuickSwapBrokerService`. **Breaking.**
+- [2026-12-17T0847Z-strategies-v1](changes/2026-12-17T0847Z-strategies-v1.md): changed `strategies.v1.StrategiesService`. **Breaking.**
+- [2026-12-17T1019Z-orders-v1](changes/2026-12-17T1019Z-orders-v1.md): changed `orders.v1.OrdersService`, `orders.v1.OrdersReadService`, `triggers.v1.TriggersService`. **Breaking.**
+- [2026-12-17T1053Z-strategies-v1](changes/2026-12-17T1053Z-strategies-v1.md): added `strategies.v1.StrategiesService`.
+- [2026-12-17T1300Z-strategies-v1](changes/2026-12-17T1300Z-strategies-v1.md): added `strategies.v1.StrategiesService`.
+- [2026-12-17T1308Z-triggers-v1](changes/2026-12-17T1308Z-triggers-v1.md): changed `triggers.v1.TriggersService`.
+- [2026-12-17T1317Z-swap-v1](changes/2026-12-17T1317Z-swap-v1.md): added `swap.v1.SwapService`, `swap.quickswap.v1.QuickSwapBrokerService`, `chain.withdraw.v1.AutoWithdrawService`.
+- [2026-12-17T2052Z-ai-v1](changes/2026-12-17T2052Z-ai-v1.md): changed `ai.v1.AssistantService`.
+- [2026-12-17T2058Z-orders-v1](changes/2026-12-17T2058Z-orders-v1.md): changed `orders.v1.OrdersService`, `orders.v1.OrdersReadService`, `triggers.v1.TriggersService`.
+- [2026-12-17T2059Z-swap-v1](changes/2026-12-17T2059Z-swap-v1.md): changed `swap.v1.SwapService`, `swap.quickswap.v1.QuickSwapService`, `swap.quickswap.v1.QuickSwapBrokerService`, `chain.withdraw.v1.AutoWithdrawService`, `ai.v1.AssistantService`. **Breaking.**
+- [2026-12-17T2222Z-orders-v1](changes/2026-12-17T2222Z-orders-v1.md): changed `orders.v1.OrdersReadService`. **Breaking.**
+- [2026-12-17T2240Z-chain-withdraw-v1](changes/2026-12-17T2240Z-chain-withdraw-v1.md): changed `chain.withdraw.v1.AutoWithdrawService`, `swap.quickswap.v1.QuickSwapBrokerService`.
+- [2026-12-17T2247Z-orders-v1](changes/2026-12-17T2247Z-orders-v1.md): changed `orders.v1.OrdersService`. **Breaking.**
+- [2026-12-18T0126Z-lending-v1](changes/2026-12-18T0126Z-lending-v1.md): changed `lending.v1.LendingReadService`. **Breaking.**
+- [2026-12-18T0644Z-strategies-v1](changes/2026-12-18T0644Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+
+## 2026-12-17 — develop-20261217T122444Z
+
+add linked orders, custom ladders, lending account snapshots and session controls.
+
+- [2026-12-15T0419Z-orders-v1](changes/2026-12-15T0419Z-orders-v1.md): changed `orders.v1.OrdersService`.
+- [2026-12-16T0258Z-triggers-v1](changes/2026-12-16T0258Z-triggers-v1.md): removed `triggers.v1.TriggersService`. **Breaking.**
+- [2026-12-16T0320Z-orders-v1](changes/2026-12-16T0320Z-orders-v1.md): added `orders.v1.OrdersService`, `orders.v1.OrdersReadService`.
+- [2026-12-16T0419Z-lending-v1](changes/2026-12-16T0419Z-lending-v1.md): removed `lending.v1.LendingReadService`, `lending.v1.LendingExplorerService`. **Breaking.**
+- [2026-12-16T0840Z-lending-v1](changes/2026-12-16T0840Z-lending-v1.md): changed `lending.v1.LendingService`.
+- [2026-12-16T1236Z-ledger-read-v1](changes/2026-12-16T1236Z-ledger-read-v1.md): changed `ledger.read.v1.StatementExportService`, `auth.v1.PolicyService`.
+- [2026-12-16T2051Z-orders-v1](changes/2026-12-16T2051Z-orders-v1.md): changed `orders.v1.OrdersReadService`.
+- [2026-12-16T2121Z-ledger-read-v1](changes/2026-12-16T2121Z-ledger-read-v1.md): changed `ledger.read.v1.LedgerReadService`.
+- [2026-12-17T0105Z-auth-v1](changes/2026-12-17T0105Z-auth-v1.md): added `auth.v1.AuthService`, `auth.v1.AccountActivityService`.
+- [2026-12-17T0224Z-lending-v1](changes/2026-12-17T0224Z-lending-v1.md): changed `lending.v1.LendingService`, `lending.v1.LendingReadService`. **Breaking.**
+- [2026-12-17T0421Z-orders-v1](changes/2026-12-17T0421Z-orders-v1.md): changed `orders.v1.OrdersReadService`.
+- [2026-12-17T0529Z-strategies-v1](changes/2026-12-17T0529Z-strategies-v1.md): changed `strategies.v1.StrategiesService`, `notifications.v1.NotificationService`. **Breaking.**
+- [2026-12-17T0531Z-notifications-v1](changes/2026-12-17T0531Z-notifications-v1.md): added `notifications.v1.NotificationService`.
+
+## 2026-12-16 — develop-20261216T124109Z
+
+Devnet 0.94.9.
+
+- [2026-12-15T0709Z-orders-v1](changes/2026-12-15T0709Z-orders-v1.md): changed `orders.v1.OrdersService`.
+- [2026-12-15T1333Z-swap-quickswap-v1](changes/2026-12-15T1333Z-swap-quickswap-v1.md): added `swap.quickswap.v1.QuickSwapExplorerService`.
+- [2026-12-15T1414Z-ledger-read-v1](changes/2026-12-15T1414Z-ledger-read-v1.md): changed `ledger.read.v1.StatementExportService`. **Breaking.**
+- [2026-12-15T1741Z-orders-v1](changes/2026-12-15T1741Z-orders-v1.md): changed `orders.v1.OrdersService`.
+- [2026-12-15T2311Z-vip-v1](changes/2026-12-15T2311Z-vip-v1.md): changed `vip.v1.VIPService`.
+- [2026-12-16T0115Z-swap-quickswap-v1](changes/2026-12-16T0115Z-swap-quickswap-v1.md): changed `swap.quickswap.v1.QuickSwapService`, `swap.quickswap.v1.QuickSwapBrokerService`, `swap.quickswap.v1.QuickSwapExplorerService`, `swap.quickswap.v1.QuickSwapReferralService`.
+- [2026-12-16T0153Z-ai-v1](changes/2026-12-16T0153Z-ai-v1.md): changed `ai.v1.AssistantService`. **Breaking.**
+- [2026-12-16T0202Z-strategies-v1](changes/2026-12-16T0202Z-strategies-v1.md): added `strategies.v1.StrategiesService`, `notifications.v1.NotificationService`.
+- [2026-12-16T0211Z-swap-quickswap-v1](changes/2026-12-16T0211Z-swap-quickswap-v1.md): changed `swap.quickswap.v1.QuickSwapBrokerService`.
+- [2026-12-16T0216Z-swap-quickswap-v1](changes/2026-12-16T0216Z-swap-quickswap-v1.md): changed `swap.quickswap.v1.QuickSwapService`, `swap.quickswap.v1.QuickSwapBrokerService`, `swap.quickswap.v1.QuickSwapExplorerService`, `swap.quickswap.v1.QuickSwapReferralService`.
+- [2026-12-16T0217Z-swap-quickswap-v1](changes/2026-12-16T0217Z-swap-quickswap-v1.md): added `swap.quickswap.v1.QuickSwapBrokerService`.
+- [2026-12-16T0221Z-swap-quickswap-v1](changes/2026-12-16T0221Z-swap-quickswap-v1.md): changed `swap.quickswap.v1.QuickSwapBrokerService`.
+- [2026-12-16T0252Z-ledger-read-v1](changes/2026-12-16T0252Z-ledger-read-v1.md): changed `ledger.read.v1.StatementExportService`, `auth.v1.PolicyService`, `auth.v1.SubaccountRoleService`.
+- [2026-12-16T0339Z-marketdata-v1](changes/2026-12-16T0339Z-marketdata-v1.md): changed `marketdata.v1.MarketDataService`. **Breaking.**
+- [2026-12-16T0344Z-ai-v1](changes/2026-12-16T0344Z-ai-v1.md): changed `ai.v1.AssistantService`, `alerts.v1.PriceAlertService`, `notifications.v1.NotificationService`.
+- [2026-12-16T0358Z-strategies-v1](changes/2026-12-16T0358Z-strategies-v1.md): added `strategies.v1.StrategiesService`.
+- [2026-12-16T0406Z-auth-v1](changes/2026-12-16T0406Z-auth-v1.md): changed `auth.v1.PolicyService`, `auth.v1.SubaccountRoleService`, `lending.v1.LendingReadService`, `lending.v1.LendingSettingsService`. **Breaking.**
+- [2026-12-16T0436Z-auth-v1](changes/2026-12-16T0436Z-auth-v1.md): changed `auth.v1.ConnectedAppService`.
+- [2026-12-16T0437Z-swap-quickswap-v1](changes/2026-12-16T0437Z-swap-quickswap-v1.md): changed `swap.quickswap.v1.QuickSwapBrokerService`.
+
+## 2026-12-15 — develop-20261215T101959Z
+
+0.94.8: trade WebSocket schema 53 with modify outcome and attached trigger IDs on order acks, SDK version check, XLSX and landscape PDF statement exports, lender APR on lending rate points, TWAP slice depth refusal.
+
+- [2026-12-13T0902Z-lending-v1](changes/2026-12-13T0902Z-lending-v1.md): added `lending.v1.LendingService`.
+- [2026-12-13T2254Z-triggers-v1](changes/2026-12-13T2254Z-triggers-v1.md): changed `triggers.v1.TriggersService`, `orders.v1.OrdersService`, `orders.v1.OrdersReadService`.
+- [2026-12-14T1241Z-orders-v1](changes/2026-12-14T1241Z-orders-v1.md): changed `orders.v1.OrdersReadService`.
+- [2026-12-14T1242Z-strategies-v1](changes/2026-12-14T1242Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-12-14T1630Z-chain-lifecycle-v1](changes/2026-12-14T1630Z-chain-lifecycle-v1.md): changed `chain.lifecycle.v1.LifecycleReadService`.
+- [2026-12-14T1712Z-lending-v1](changes/2026-12-14T1712Z-lending-v1.md): changed `lending.v1.LendingReadService`.
+- [2026-12-14T1916Z-swap-v1](changes/2026-12-14T1916Z-swap-v1.md): changed `swap.v1.SwapService`. **Breaking.**
+- [2026-12-14T2006Z-orders-v1](changes/2026-12-14T2006Z-orders-v1.md): changed `orders.v1.OrdersService`.
+- [2026-12-14T2111Z-orders-v1](changes/2026-12-14T2111Z-orders-v1.md): changed `orders.v1.OrdersService`. **Breaking.**
+- [2026-12-14T2155Z-triggers-v1](changes/2026-12-14T2155Z-triggers-v1.md): changed `triggers.v1.TriggersService`.
+- [2026-12-14T2306Z-system-v1](changes/2026-12-14T2306Z-system-v1.md): added `system.v1.SystemService`.
+- [2026-12-15T0317Z-ledger-read-v1](changes/2026-12-15T0317Z-ledger-read-v1.md): added `ledger.read.v1.StatementExportService`.
+
+## 2026-12-14 — develop-20261214T115028Z
+
+expand bot diagnostics, auto-withdraw history, and transfer history.
+
+- [2026-12-11T0326Z-vip-v1](changes/2026-12-11T0326Z-vip-v1.md): changed `vip.v1.VIPService`. **Breaking.**
+- [2026-12-11T0755Z-orders-v1](changes/2026-12-11T0755Z-orders-v1.md): changed `orders.v1.OrdersService`, `triggers.v1.TriggersService`. **Breaking.**
+- [2026-12-11T1043Z-lending-v1](changes/2026-12-11T1043Z-lending-v1.md): changed `lending.v1.LendingService`, `auth.v1.PolicyService`, `auth.v1.SubaccountRoleService`, `auth.v1.SubaccountViewService`.
+- [2026-12-11T1044Z-swap-quickswap-v1](changes/2026-12-11T1044Z-swap-quickswap-v1.md): changed `swap.quickswap.v1.QuickSwapBrokerService`, `swap.v1.SwapService`. **Breaking.**
+- [2026-12-11T1054Z-ledger-read-v1](changes/2026-12-11T1054Z-ledger-read-v1.md): changed `ledger.read.v1.StatementExportService`.
+- [2026-12-11T1121Z-triggers-v1](changes/2026-12-11T1121Z-triggers-v1.md): changed `triggers.v1.TriggersService`.
+- [2026-12-11T1158Z-tradews-v1](changes/2026-12-11T1158Z-tradews-v1.md): changed `lending.v1.LendingService`.
+- [2026-12-11T1231Z-lending-v1](changes/2026-12-11T1231Z-lending-v1.md): changed `lending.v1.LendingReadService`.
+- [2026-12-11T1251Z-chain-withdraw-v1](changes/2026-12-11T1251Z-chain-withdraw-v1.md): added `chain.withdraw.v1.AutoWithdrawService`.
+- [2026-12-11T1305Z-chain-withdraw-v1](changes/2026-12-11T1305Z-chain-withdraw-v1.md): changed `chain.withdraw.v1.AutoWithdrawService`, `swap.quickswap.v1.QuickSwapBrokerService`.
+- [2026-12-11T1311Z-auth-v1](changes/2026-12-11T1311Z-auth-v1.md): changed `auth.v1.ApiKeyService`.
+- [2026-12-11T1311Z-orders-v1](changes/2026-12-11T1311Z-orders-v1.md): changed `orders.v1.OrdersService`.
+- [2026-12-11T1314Z-chain-withdraw-v1](changes/2026-12-11T1314Z-chain-withdraw-v1.md): changed `chain.withdraw.v1.AutoWithdrawService`. **Breaking.**
+- [2026-12-11T1349Z-triggers-v1](changes/2026-12-11T1349Z-triggers-v1.md): changed `triggers.v1.TriggersService`.
+- [2026-12-11T1410Z-claims-v1](changes/2026-12-11T1410Z-claims-v1.md): changed `claims.v1.ClaimsService`. **Breaking.**
+- [2026-12-11T1415Z-transfer-v1](changes/2026-12-11T1415Z-transfer-v1.md): changed `transfer.v1.DustConversionService`. **Breaking.**
+- [2026-12-11T1416Z-transfer-v1](changes/2026-12-11T1416Z-transfer-v1.md): changed `transfer.v1.InternalTransferService`. **Breaking.**
+- [2026-12-11T1428Z-swap-quickswap-v1](changes/2026-12-11T1428Z-swap-quickswap-v1.md): added `swap.quickswap.v1.QuickSwapService`, `swap.quickswap.v1.QuickSwapExplorerService`.
+- [2026-12-11T1448Z-auth-v1](changes/2026-12-11T1448Z-auth-v1.md): changed `auth.v1.ProfileService`. **Breaking.**
+- [2026-12-11T1452Z-lending-v1](changes/2026-12-11T1452Z-lending-v1.md): changed `lending.v1.LendingService`.
+- [2026-12-11T1747Z-swap-quickswap-v1](changes/2026-12-11T1747Z-swap-quickswap-v1.md): added `swap.quickswap.v1.QuickSwapBrokerService`.
+- [2026-12-11T1910Z-alerts-v1](changes/2026-12-11T1910Z-alerts-v1.md): changed `alerts.v1.PriceAlertService`.
+- [2026-12-11T1944Z-orders-v1](changes/2026-12-11T1944Z-orders-v1.md): changed `orders.v1.OrdersService`. **Breaking.**
+- [2026-12-11T2106Z-chain-withdraw-v1](changes/2026-12-11T2106Z-chain-withdraw-v1.md): changed `chain.withdraw.v1.AutoWithdrawService`, `swap.quickswap.v1.QuickSwapBrokerService`. **Breaking.**
+- [2026-12-11T2116Z-lending-v1](changes/2026-12-11T2116Z-lending-v1.md): changed `lending.v1.LendingReadService`.
+- [2026-12-11T2130Z-lending-v1](changes/2026-12-11T2130Z-lending-v1.md): changed `lending.v1.LendingReadService`.
+- [2026-12-12T0312Z-orders-v1](changes/2026-12-12T0312Z-orders-v1.md): changed `orders.v1.OrdersService`.
+- [2026-12-12T0404Z-marketdata-v1](changes/2026-12-12T0404Z-marketdata-v1.md): changed `marketdata.v1.MarketDataService`, `auth.v1.SubaccountService`.
+- [2026-12-12T0414Z-orders-v1](changes/2026-12-12T0414Z-orders-v1.md): changed `orders.v1.OrdersService`.
+- [2026-12-12T0421Z-orders-v1](changes/2026-12-12T0421Z-orders-v1.md): changed `orders.v1.OrdersService`.
+- [2026-12-12T0445Z-orders-v1](changes/2026-12-12T0445Z-orders-v1.md): changed `orders.v1.OrdersService`, `orders.v1.OrdersReadService`, `triggers.v1.TriggersService`.
+- [2026-12-12T0637Z-lending-v1](changes/2026-12-12T0637Z-lending-v1.md): changed `lending.v1.LendingService`.
+- [2026-12-12T0943Z-chain-withdraw-v1](changes/2026-12-12T0943Z-chain-withdraw-v1.md): added `chain.withdraw.v1.WithdrawService`, `chain.withdraw.v1.AutoWithdrawService`, `transfer.v1.InternalTransferService`, `transfer.v1.DustConversionService`.
+- [2026-12-12T1320Z-orders-v1](changes/2026-12-12T1320Z-orders-v1.md): added `orders.v1.OrdersService`, `triggers.v1.TriggersService`.
+- [2026-12-12T1338Z-notifications-v1](changes/2026-12-12T1338Z-notifications-v1.md): changed `notifications.v1.NotificationService`.
+- [2026-12-12T1408Z-orders-v1](changes/2026-12-12T1408Z-orders-v1.md): changed `orders.v1.OrdersService`, `orders.v1.OrdersReadService`, `triggers.v1.TriggersService`.
+- [2026-12-12T1530Z-swap-quickswap-v1](changes/2026-12-12T1530Z-swap-quickswap-v1.md): changed `swap.quickswap.v1.QuickSwapBrokerService`, `swap.quickswap.v1.QuickSwapReferralService`.
+- [2026-12-12T1531Z-orders-v1](changes/2026-12-12T1531Z-orders-v1.md): changed `orders.v1.OrdersService`, `triggers.v1.TriggersService`.
+- [2026-12-12T1545Z-chain-withdraw-v1](changes/2026-12-12T1545Z-chain-withdraw-v1.md): changed `chain.withdraw.v1.AutoWithdrawService`, `auth.v1.MFAService`. **Breaking.**
+- [2026-12-12T1646Z-chain-withdraw-v1](changes/2026-12-12T1646Z-chain-withdraw-v1.md): changed `chain.withdraw.v1.WithdrawService`, `transfer.v1.InternalTransferService`, `chain.guard.v1.GuardSignerService`.
+- [2026-12-12T1701Z-swap-quickswap-v1](changes/2026-12-12T1701Z-swap-quickswap-v1.md): removed `swap.quickswap.v1.QuickSwapBrokerService`. **Breaking.**
+- [2026-12-12T1735Z-lending-v1](changes/2026-12-12T1735Z-lending-v1.md): changed `lending.v1.LendingSettingsService`.
+- [2026-12-12T1809Z-swap-quickswap-v1](changes/2026-12-12T1809Z-swap-quickswap-v1.md): changed `swap.quickswap.v1.QuickSwapBrokerService`, `swap.quickswap.v1.QuickSwapReferralService`.
+- [2026-12-12T1816Z-lending-v1](changes/2026-12-12T1816Z-lending-v1.md): changed `lending.v1.LendingReadService`.
+- [2026-12-12T1859Z-lending-v1](changes/2026-12-12T1859Z-lending-v1.md): removed `lending.v1.LendingExplorerService`. **Breaking.**
+- [2026-12-12T1902Z-lending-v1](changes/2026-12-12T1902Z-lending-v1.md): changed `lending.v1.LendingSettingsService`, `lending.v1.LendingService`, `lending.v1.LendingReadService`. **Breaking.**
+- [2026-12-12T2107Z-lending-v1](changes/2026-12-12T2107Z-lending-v1.md): added `lending.v1.LendingReadService`.
+- [2026-12-12T2326Z-orders-v1](changes/2026-12-12T2326Z-orders-v1.md): changed `triggers.v1.TriggersService`.
+- [2026-12-13T0024Z-triggers-v1](changes/2026-12-13T0024Z-triggers-v1.md): changed `triggers.v1.TriggersService`, `orders.v1.OrdersService`.
+- [2026-12-13T0116Z-lending-v1](changes/2026-12-13T0116Z-lending-v1.md): changed `lending.v1.LendingReadService`.
+- [2026-12-13T0207Z-lending-v1](changes/2026-12-13T0207Z-lending-v1.md): changed `lending.v1.LendingService`.
+- [2026-12-13T0447Z-lending-v1](changes/2026-12-13T0447Z-lending-v1.md): changed `lending.v1.LendingSettingsService`.
+- [2026-12-13T0452Z-lending-v1](changes/2026-12-13T0452Z-lending-v1.md): changed `lending.v1.LendingService`.
+- [2026-12-13T0548Z-lending-v1](changes/2026-12-13T0548Z-lending-v1.md): changed `lending.v1.LendingSettingsService`.
+- [2026-12-13T1636Z-strategies-v1](changes/2026-12-13T1636Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-12-13T2056Z-chain-withdraw-v1](changes/2026-12-13T2056Z-chain-withdraw-v1.md): changed `chain.withdraw.v1.AutoWithdrawService`, `notifications.v1.NotificationService`. **Breaking.**
+- [2026-12-13T2156Z-orders-v1](changes/2026-12-13T2156Z-orders-v1.md): changed `orders.v1.OrdersService`, `orders.v1.OrdersReadService`, `triggers.v1.TriggersService`.
+- [2026-12-14T0408Z-chain-zipper-v1](changes/2026-12-14T0408Z-chain-zipper-v1.md): changed `chain.lifecycle.v1.LifecycleReadService`.
+- [2026-12-14T0458Z-strategies-v1](changes/2026-12-14T0458Z-strategies-v1.md): added `strategies.v1.StrategiesService`.
+- [2026-12-14T0528Z-ledger-read-v1](changes/2026-12-14T0528Z-ledger-read-v1.md): changed `ledger.read.v1.LedgerReadService`.
+- [2026-12-14T0621Z-strategies-v1](changes/2026-12-14T0621Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-12-14T0627Z-strategies-v1](changes/2026-12-14T0627Z-strategies-v1.md): added `strategies.v1.StrategiesService`.
+- [2026-12-14T0817Z-notifications-v1](changes/2026-12-14T0817Z-notifications-v1.md): added `notifications.v1.NotificationService`.
+
+## 2026-12-11 — develop-20261211T104112Z
+
+0.94.6: Orders trailing-limit buy-only, request deadline and timing refusals, OCO leg child limit, lending permissions, Quick Swap destination minimum.
+
+- [2026-12-07T0703Z-orders-v1](changes/2026-12-07T0703Z-orders-v1.md): changed `orders.v1.OrdersService`, `orders.v1.OrdersReadService`, `triggers.v1.TriggersService`, `system.v1.SystemService`. **Breaking.**
+- [2026-12-10T2333Z-orders-v1](changes/2026-12-10T2333Z-orders-v1.md): changed `orders.v1.OrdersService`. **Breaking.**
+
+## 2026-12-11 — develop-20261211T050006Z
+
+orders/triggers: TRAILING_LIMIT_PRICE_BUY_ONLY (329) for a maximum price on a selling trailing stop; lending permissions and per-method errors; withdrawals: remove WITHDRAWALS_PAUSED (52).
+
+- [2026-12-09T0503Z-orders-v1](changes/2026-12-09T0503Z-orders-v1.md): changed `orders.v1.OrdersService`, `triggers.v1.TriggersService`. **Breaking.**
+- [2026-12-10T0244Z-lending-v1](changes/2026-12-10T0244Z-lending-v1.md): added `lending.v1.LendingReadService`, `lending.v1.LendingSettingsService`, `lending.v1.LendingExplorerService`, `auth.v1.PolicyService`, `auth.v1.SubaccountService`, `auth.v1.SubaccountRoleService`, `auth.v1.SubaccountViewService`.
+- [2026-12-10T2158Z-chain-withdraw-v1](changes/2026-12-10T2158Z-chain-withdraw-v1.md): removed `chain.withdraw.v1.WithdrawService`, `chain.withdraw.v1.AutoWithdrawService`, `swap.quickswap.v1.QuickSwapBrokerService`. **Breaking.**
+
+## 2026-12-10 — develop-20261210T204424Z
+
+Auto-withdraw rules with sweep and keep-at-least sizing, Quick Swap destination minimum reason, OCO leg order limit, strategies share-sized refusal codes, trigger and notification updates.
+
+- [2026-12-09T1312Z-notifications-v1](changes/2026-12-09T1312Z-notifications-v1.md): changed `notifications.v1.NotificationService`.
+- [2026-12-09T1451Z-auth-v1](changes/2026-12-09T1451Z-auth-v1.md): changed `auth.v1.AccountActivityService`, `auth.v1.SubaccountViewService`, `swap.quickswap.v1.QuickSwapBrokerService`.
+- [2026-12-10T0100Z-chain-withdraw-v1](changes/2026-12-10T0100Z-chain-withdraw-v1.md): removed `chain.withdraw.v1.AutoWithdrawService`, `swap.quickswap.v1.QuickSwapBrokerService`, `auth.v1.SubaccountViewService`, `notifications.v1.NotificationService`. **Breaking.**
+- [2026-12-10T0410Z-chain-withdraw-v1](changes/2026-12-10T0410Z-chain-withdraw-v1.md): changed `chain.withdraw.v1.AutoWithdrawService`.
+- [2026-12-10T0953Z-chain-withdraw-v1](changes/2026-12-10T0953Z-chain-withdraw-v1.md): removed `chain.withdraw.v1.AutoWithdrawService`, `swap.quickswap.v1.QuickSwapBrokerService`. **Breaking.**
+- [2026-12-10T1018Z-chain-withdraw-v1](changes/2026-12-10T1018Z-chain-withdraw-v1.md): changed `chain.withdraw.v1.AutoWithdrawService`, `notifications.v1.NotificationService`.
+- [2026-12-10T1243Z-triggers-v1](changes/2026-12-10T1243Z-triggers-v1.md): changed `triggers.v1.TriggersService`, `orders.v1.OrdersService`, `orders.v1.OrdersReadService`.
+- [2026-12-10T1345Z-strategies-v1](changes/2026-12-10T1345Z-strategies-v1.md): changed `strategies.v1.StrategiesService`. **Breaking.**
+- [2026-12-10T1416Z-chain-withdraw-v1](changes/2026-12-10T1416Z-chain-withdraw-v1.md): changed `chain.withdraw.v1.AutoWithdrawService`, `swap.quickswap.v1.QuickSwapBrokerService`. **Breaking.**
+- [2026-12-10T1422Z-swap-quickswap-v1](changes/2026-12-10T1422Z-swap-quickswap-v1.md): changed `swap.quickswap.v1.QuickSwapService`, `swap.quickswap.v1.QuickSwapBrokerService`. **Breaking.**
+
+## 2026-12-10 — develop-20261210T112901Z
+
+Add integrator registration, fee profiles and approvals, lending, and earliest statement-history lookup, and remove deployed_again from bot logs.
+
+- [2026-12-06T2146Z-ai-v1](changes/2026-12-06T2146Z-ai-v1.md): changed `ai.v1.AssistantService`.
+- [2026-12-06T2158Z-chain-withdraw-v1](changes/2026-12-06T2158Z-chain-withdraw-v1.md): changed `chain.withdraw.v1.AutoWithdrawService`.
+- [2026-12-06T2212Z-orders-v1](changes/2026-12-06T2212Z-orders-v1.md): added `triggers.v1.TriggersService`.
+- [2026-12-07T0013Z-orders-v1](changes/2026-12-07T0013Z-orders-v1.md): changed `orders.v1.OrdersReadService`. **Breaking.**
+- [2026-12-07T1112Z-swap-quickswap-v1](changes/2026-12-07T1112Z-swap-quickswap-v1.md): changed `swap.quickswap.v1.QuickSwapService`, `swap.quickswap.v1.QuickSwapBrokerService`, `swap.quickswap.v1.QuickSwapReferralService`, `swap.quickswap.v1.QuickSwapExplorerService`.
+- [2026-12-07T1619Z-integrators-v1](changes/2026-12-07T1619Z-integrators-v1.md): added `integrators.v1.IntegratorRegistrationService`, `integrators.v1.IntegratorApprovalService`.
+- [2026-12-07T1621Z-strategies-v1](changes/2026-12-07T1621Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-12-07T1629Z-auth-v1](changes/2026-12-07T1629Z-auth-v1.md): added `chain.withdraw.v1.AutoWithdrawService`.
+- [2026-12-07T1732Z-strategies-v1](changes/2026-12-07T1732Z-strategies-v1.md): changed `strategies.v1.StrategiesService`. **Breaking.**
+- [2026-12-07T1805Z-strategies-v1](changes/2026-12-07T1805Z-strategies-v1.md): changed `strategies.v1.StrategiesService`. **Breaking.**
+- [2026-12-07T2148Z-chain-withdraw-v1](changes/2026-12-07T2148Z-chain-withdraw-v1.md): added `chain.withdraw.v1.WithdrawService`, `chain.withdraw.v1.AutoWithdrawService`, `swap.quickswap.v1.QuickSwapBrokerService`.
+- [2026-12-07T2204Z-swap-v1](changes/2026-12-07T2204Z-swap-v1.md): changed `swap.v1.SwapService`, `chain.withdraw.v1.AutoWithdrawService`.
+- [2026-12-07T2205Z-triggers-v1](changes/2026-12-07T2205Z-triggers-v1.md): changed `triggers.v1.TriggersService`, `orders.v1.OrdersReadService`.
+- [2026-12-07T2211Z-notifications-v1](changes/2026-12-07T2211Z-notifications-v1.md): changed `notifications.v1.NotificationService`.
+- [2026-12-07T2234Z-swap-v1](changes/2026-12-07T2234Z-swap-v1.md): changed `swap.v1.SwapService`, `chain.withdraw.v1.AutoWithdrawService`. **Breaking.**
+- [2026-12-08T0230Z-notifications-v1](changes/2026-12-08T0230Z-notifications-v1.md): changed `notifications.v1.NotificationService`.
+- [2026-12-08T0334Z-orders-v1](changes/2026-12-08T0334Z-orders-v1.md): changed `orders.v1.OrdersService`, `orders.v1.OrdersReadService`, `ledger.read.v1.LedgerReadService`. **Breaking.**
+- [2026-12-08T0404Z-notifications-v1](changes/2026-12-08T0404Z-notifications-v1.md): changed `notifications.v1.NotificationService`.
+- [2026-12-08T0433Z-swap-quickswap-v1](changes/2026-12-08T0433Z-swap-quickswap-v1.md): changed `swap.quickswap.v1.QuickSwapService`, `swap.quickswap.v1.QuickSwapBrokerService`, `swap.quickswap.v1.QuickSwapExplorerService`.
+- [2026-12-08T0755Z-strategies-v1](changes/2026-12-08T0755Z-strategies-v1.md): changed `strategies.v1.StrategiesService`. **Breaking.**
+- [2026-12-08T1251Z-strategies-v1](changes/2026-12-08T1251Z-strategies-v1.md): removed `strategies.v1.StrategiesService`. **Breaking.**
+- [2026-12-08T1306Z-strategies-v1](changes/2026-12-08T1306Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-12-08T1329Z-notifications-v1](changes/2026-12-08T1329Z-notifications-v1.md): changed `notifications.v1.NotificationService`.
+- [2026-12-08T1509Z-notifications-v1](changes/2026-12-08T1509Z-notifications-v1.md): changed `notifications.v1.NotificationService`.
+- [2026-12-08T1537Z-transfer-v1](changes/2026-12-08T1537Z-transfer-v1.md): added `transfer.v1.InternalTransferService`.
+- [2026-12-08T1541Z-orders-v1](changes/2026-12-08T1541Z-orders-v1.md): changed `orders.v1.OrdersService`. **Breaking.**
+- [2026-12-08T1543Z-swap-quickswap-v1](changes/2026-12-08T1543Z-swap-quickswap-v1.md): changed `swap.quickswap.v1.QuickSwapService`, `swap.quickswap.v1.QuickSwapBrokerService`.
+- [2026-12-08T1553Z-strategies-v1](changes/2026-12-08T1553Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-12-08T1556Z-strategies-v1](changes/2026-12-08T1556Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-12-08T1558Z-swap-quickswap-v1](changes/2026-12-08T1558Z-swap-quickswap-v1.md): added `swap.quickswap.v1.QuickSwapService`.
+- [2026-12-08T1603Z-system-v1](changes/2026-12-08T1603Z-system-v1.md): changed `system.v1.SystemService`.
+- [2026-12-08T1614Z-strategies-v1](changes/2026-12-08T1614Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-12-08T1750Z-swap-v1](changes/2026-12-08T1750Z-swap-v1.md): added `swap.v1.SwapService`.
+- [2026-12-08T1804Z-swap-quickswap-v1](changes/2026-12-08T1804Z-swap-quickswap-v1.md): changed `swap.quickswap.v1.QuickSwapService`, `swap.quickswap.v1.QuickSwapBrokerService`.
+- [2026-12-08T1839Z-strategies-v1](changes/2026-12-08T1839Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-12-08T1847Z-strategies-v1](changes/2026-12-08T1847Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-12-08T1930Z-swap-v1](changes/2026-12-08T1930Z-swap-v1.md): added `swap.v1.SwapService`, `swap.quickswap.v1.QuickSwapService`.
+- [2026-12-08T2140Z-auth-v1](changes/2026-12-08T2140Z-auth-v1.md): added `auth.v1.AccountActivityService`, `auth.v1.SubaccountViewService`.
+- [2026-12-08T2141Z-auth-v1](changes/2026-12-08T2141Z-auth-v1.md): added `auth.v1.AccountActivityService`, `auth.v1.SubaccountViewService`, `swap.quickswap.v1.QuickSwapBrokerService`, `notifications.v1.NotificationService`.
+- [2026-12-08T2249Z-strategies-v1](changes/2026-12-08T2249Z-strategies-v1.md): removed `strategies.v1.StrategiesService`. **Breaking.**
+- [2026-12-09T0135Z-strategies-v1](changes/2026-12-09T0135Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-12-09T0424Z-orders-v1](changes/2026-12-09T0424Z-orders-v1.md): changed `orders.v1.OrdersService`, `triggers.v1.TriggersService`. **Breaking.**
+- [2026-12-09T0505Z-strategies-v1](changes/2026-12-09T0505Z-strategies-v1.md): added `strategies.v1.StrategiesService`.
+- [2026-12-09T0856Z-swap-v1](changes/2026-12-09T0856Z-swap-v1.md): changed `swap.v1.SwapService`.
+- [2026-12-09T0902Z-swap-v1](changes/2026-12-09T0902Z-swap-v1.md): changed `swap.v1.SwapService`, `swap.quickswap.v1.QuickSwapService`, `swap.quickswap.v1.QuickSwapBrokerService`, `swap.quickswap.v1.QuickSwapExplorerService`, `swap.quickswap.v1.QuickSwapReferralService`.
+- [2026-12-09T0903Z-ledger-read-v1](changes/2026-12-09T0903Z-ledger-read-v1.md): added `ledger.read.v1.StatementExportService`.
+- [2026-12-09T0926Z-orders-v1](changes/2026-12-09T0926Z-orders-v1.md): changed `orders.v1.OrdersReadService`, `triggers.v1.TriggersService`.
+- [2026-12-09T0951Z-strategies-v1](changes/2026-12-09T0951Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-12-09T1117Z-orders-v1](changes/2026-12-09T1117Z-orders-v1.md): changed `orders.v1.OrdersReadService`, `ledger.read.v1.LedgerReadService`, `chain.lifecycle.v1.LifecycleReadService`. **Breaking.**
+- [2026-12-09T1138Z-chain-lifecycle-v1](changes/2026-12-09T1138Z-chain-lifecycle-v1.md): changed `chain.lifecycle.v1.LifecycleReadService`.
+- [2026-12-09T1318Z-ledger-read-v1](changes/2026-12-09T1318Z-ledger-read-v1.md): changed `ledger.read.v1.StatementExportService`.
+- [2026-12-09T1318Z-marketdata-v1](changes/2026-12-09T1318Z-marketdata-v1.md): changed `marketdata.v1.MarketDataService`.
+- [2026-12-09T1318Z-transfer-v1](changes/2026-12-09T1318Z-transfer-v1.md): changed `transfer.v1.DustConversionService`.
+- [2026-12-09T1444Z-polyester-api-v1](changes/2026-12-09T1444Z-polyester-api-v1.md): changed `alerts.v1.PriceAlertService`, `auth.v1.AccountActivityService`, `auth.v1.AddressBookService`, `auth.v1.ApiKeyService`, `auth.v1.AuthService`, `auth.v1.ConnectedAppService`, `auth.v1.MFAService`, `auth.v1.PolicyService`, `auth.v1.ProfileService`, `auth.v1.ResolveService`, `auth.v1.SocialVerificationService`, `auth.v1.SubaccountRoleService`, `auth.v1.SubaccountService`, `auth.v1.SubaccountViewService`, `chain.analytics.v1.ChainAnalyticsService`, `chain.deposit.v1.DepositAddressService`, `chain.guard.v1.GuardSignerService`, `chain.lifecycle.v1.LifecycleReadService`, `chain.withdraw.v1.AutoWithdrawService`, `chain.withdraw.v1.WithdrawService`, `chain.zipper.v1.ZipperService`, `changelog.v1.ChangelogService`, `checkpoints.v1.CheckpointService`, `claims.v1.ClaimsService`, `fees.v1.FeeService`, `ledger.read.v1.LedgerReadService`, `ledger.read.v1.StatementExportService`, `marketdata.v1.HeatmapService`, `marketdata.v1.MarketDataService`, `marketoverview.v1.MarketOverviewService`, `notifications.v1.NotificationService`, `orderbook.v1.OrderbookService`, `orders.v1.OrdersReadService`, `orders.v1.OrdersService`, `pnl.v1.ProfitAndLossService`, `ratelimit.v1.RateLimitService`, `rewards.v1.RewardCampaignService`, `strategies.v1.StrategiesService`, `swap.quickswap.v1.QuickSwapBrokerService`, `swap.quickswap.v1.QuickSwapExplorerService`, `swap.quickswap.v1.QuickSwapReferralService`, `swap.quickswap.v1.QuickSwapService`, `swap.v1.SwapService`, `system.v1.SystemService`, `transfer.v1.DustConversionService`, `transfer.v1.InternalTransferService`, `triggers.v1.TriggersService`, `vip.v1.VIPService`.
+- [2026-12-09T1518Z-orders-v1](changes/2026-12-09T1518Z-orders-v1.md): changed `orders.v1.OrdersService`, `triggers.v1.TriggersService`, `auth.v1.PolicyService`. **Breaking.**
+- [2026-12-09T1711Z-strategies-v1](changes/2026-12-09T1711Z-strategies-v1.md): changed `strategies.v1.StrategiesService`. **Breaking.**
+- [2026-12-09T1755Z-orders-v1](changes/2026-12-09T1755Z-orders-v1.md): changed `orders.v1.OrdersService`. **Breaking.**
+- [2026-12-10T0056Z-lending-v1](changes/2026-12-10T0056Z-lending-v1.md): added `lending.v1.LendingReadService`, `lending.v1.LendingSettingsService`, `lending.v1.LendingExplorerService`.
+- [2026-12-10T0224Z-ai-v1](changes/2026-12-10T0224Z-ai-v1.md): changed `ai.v1.AssistantService`. **Breaking.**
+- [2026-12-10T0234Z-strategies-v1](changes/2026-12-10T0234Z-strategies-v1.md): changed `strategies.v1.StrategiesService`. **Breaking.**
+- [2026-12-10T0327Z-notifications-v1](changes/2026-12-10T0327Z-notifications-v1.md): changed `notifications.v1.NotificationService`.
+- [2026-12-10T0639Z-alerts-v1](changes/2026-12-10T0639Z-alerts-v1.md): changed `alerts.v1.PriceAlertService`.
+
+## 2026-12-07 — develop-20261207T184725Z
+
+devnet 0.94.3: Swap-linked order origins, multi-kind and multi-state flow filters with Zipper request IDs, selectable dust conversion with refusal reasons and PnL as a sale, bot funding top-ups, tested badges and explanation films, assistant page reading, quick replies, POV, swap-over-time and attached-exit previews, auto-withdraw and security activity notifications, and QuickSwap affiliate vault and broker activity updates.
+
+- [2026-12-04T1229Z-notifications-v1](changes/2026-12-04T1229Z-notifications-v1.md): added `notifications.v1.NotificationService`.
+- [2026-12-04T1447Z-chain-lifecycle-v1](changes/2026-12-04T1447Z-chain-lifecycle-v1.md): changed `chain.lifecycle.v1.LifecycleReadService`. **Breaking.**
+- [2026-12-04T1448Z-chain-lifecycle-v1](changes/2026-12-04T1448Z-chain-lifecycle-v1.md): added `chain.lifecycle.v1.LifecycleReadService`.
+- [2026-12-04T1451Z-transfer-v1](changes/2026-12-04T1451Z-transfer-v1.md): changed `transfer.v1.DustConversionService`.
+- [2026-12-04T1529Z-orders-v1](changes/2026-12-04T1529Z-orders-v1.md): added `orders.v1.OrdersReadService`.
+- [2026-12-04T1551Z-transfer-v1](changes/2026-12-04T1551Z-transfer-v1.md): changed `transfer.v1.DustConversionService`.
+- [2026-12-04T1740Z-ai-v1](changes/2026-12-04T1740Z-ai-v1.md): changed `ai.v1.AssistantService`. **Breaking.**
+- [2026-12-04T2144Z-pnl-v1](changes/2026-12-04T2144Z-pnl-v1.md): added `pnl.v1.ProfitAndLossService`.
+- [2026-12-04T2200Z-transfer-v1](changes/2026-12-04T2200Z-transfer-v1.md): added `transfer.v1.DustConversionService`.
+- [2026-12-04T2246Z-transfer-v1](changes/2026-12-04T2246Z-transfer-v1.md): added `transfer.v1.DustConversionService`.
+- [2026-12-05T0240Z-strategies-v1](changes/2026-12-05T0240Z-strategies-v1.md): added `strategies.v1.StrategiesService`.
+- [2026-12-05T0729Z-chain-analytics-v1](changes/2026-12-05T0729Z-chain-analytics-v1.md): changed `chain.analytics.v1.ChainAnalyticsService`.
+- [2026-12-05T1306Z-strategies-v1](changes/2026-12-05T1306Z-strategies-v1.md): added `strategies.v1.StrategiesService`.
+- [2026-12-05T1416Z-strategies-v1](changes/2026-12-05T1416Z-strategies-v1.md): added `strategies.v1.StrategiesService`.
+- [2026-12-05T1837Z-strategies-v1](changes/2026-12-05T1837Z-strategies-v1.md): added `strategies.v1.StrategiesService`.
+- [2026-12-06T0021Z-strategies-v1](changes/2026-12-06T0021Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-12-06T0657Z-strategies-v1](changes/2026-12-06T0657Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-12-06T1024Z-strategies-v1](changes/2026-12-06T1024Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-12-06T1201Z-strategies-v1](changes/2026-12-06T1201Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-12-06T1304Z-swap-quickswap-v1](changes/2026-12-06T1304Z-swap-quickswap-v1.md): added `swap.quickswap.v1.QuickSwapBrokerService`, `swap.quickswap.v1.QuickSwapExplorerService`, `swap.quickswap.v1.QuickSwapService`.
+- [2026-12-06T1304Z-triggers-v1](changes/2026-12-06T1304Z-triggers-v1.md): changed `triggers.v1.TriggersService`.
+- [2026-12-06T1308Z-pnl-v1](changes/2026-12-06T1308Z-pnl-v1.md): changed `pnl.v1.ProfitAndLossService`.
+- [2026-12-06T1325Z-ai-v1](changes/2026-12-06T1325Z-ai-v1.md): added `ai.v1.AssistantService`.
+- [2026-12-06T1349Z-pnl-v1](changes/2026-12-06T1349Z-pnl-v1.md): changed `pnl.v1.ProfitAndLossService`.
+- [2026-12-06T1627Z-strategies-v1](changes/2026-12-06T1627Z-strategies-v1.md): removed `strategies.v1.StrategiesService`. **Breaking.**
+- [2026-12-06T1759Z-ai-v1](changes/2026-12-06T1759Z-ai-v1.md): added `ai.v1.AssistantService`.
+- [2026-12-06T1823Z-ai-v1](changes/2026-12-06T1823Z-ai-v1.md): added `ai.v1.AssistantService`.
+- [2026-12-06T2000Z-ai-v1](changes/2026-12-06T2000Z-ai-v1.md): added `ai.v1.AssistantService`.
+- [2026-12-06T2039Z-notifications-v1](changes/2026-12-06T2039Z-notifications-v1.md): added `notifications.v1.NotificationService`.
+- [2026-12-06T2102Z-ai-v1](changes/2026-12-06T2102Z-ai-v1.md): changed `ai.v1.AssistantService`.
+- [2026-12-06T2111Z-ai-v1](changes/2026-12-06T2111Z-ai-v1.md): changed `ai.v1.AssistantService`.
+- [2026-12-06T2127Z-ai-v1](changes/2026-12-06T2127Z-ai-v1.md): added `ai.v1.AssistantService`.
+- [2026-12-06T2134Z-ai-v1](changes/2026-12-06T2134Z-ai-v1.md): changed `ai.v1.AssistantService`.
+- [2026-12-06T2202Z-pnl-v1](changes/2026-12-06T2202Z-pnl-v1.md): changed `pnl.v1.ProfitAndLossService`.
+- [2026-12-07T0056Z-marketdata-v1](changes/2026-12-07T0056Z-marketdata-v1.md): changed `marketdata.v1.MarketDataService`, `orders.v1.OrdersService`, `orders.v1.OrdersReadService`.
+- [2026-12-07T0132Z-swap-quickswap-v1](changes/2026-12-07T0132Z-swap-quickswap-v1.md): added `swap.quickswap.v1.QuickSwapService`, `swap.quickswap.v1.QuickSwapBrokerService`.
+- [2026-12-07T0146Z-privatews-v1](changes/2026-12-07T0146Z-privatews-v1.md): changed `orders.v1.OrdersReadService`.
+- [2026-12-07T0257Z-swap-quickswap-v1](changes/2026-12-07T0257Z-swap-quickswap-v1.md): changed `swap.quickswap.v1.QuickSwapService`, `swap.quickswap.v1.QuickSwapBrokerService`.
+- [2026-12-07T0335Z-ai-v1](changes/2026-12-07T0335Z-ai-v1.md): changed `ai.v1.AssistantService`.
+- [2026-12-07T0452Z-auth-v1](changes/2026-12-07T0452Z-auth-v1.md): added `auth.v1.AccountActivityService`, `auth.v1.SubaccountViewService`.
+- [2026-12-07T0931Z-swap-quickswap-v1](changes/2026-12-07T0931Z-swap-quickswap-v1.md): added `swap.quickswap.v1.QuickSwapBrokerService`.
+- [2026-12-07T1039Z-swap-quickswap-v1](changes/2026-12-07T1039Z-swap-quickswap-v1.md): changed `swap.quickswap.v1.QuickSwapService`, `swap.quickswap.v1.QuickSwapBrokerService`.
+- [2026-12-07T1236Z-notifications-v1](changes/2026-12-07T1236Z-notifications-v1.md): changed `notifications.v1.NotificationService`.
+- [2026-12-07T1410Z-swap-quickswap-v1](changes/2026-12-07T1410Z-swap-quickswap-v1.md): changed `swap.quickswap.v1.QuickSwapService`, `swap.quickswap.v1.QuickSwapBrokerService`.
+
+## 2026-12-04 — develop-20261204T145036Z
+
+devnet 0.94.2: StaticPeg offset_increments, resource-kind references in REST, lending transfer codes, completed-sell PnL statistics, 100-amount Trading-to-Funding batches, an orders:trade scope for connected apps, Swap cancel approvals, QuickSwap address checks and partner applications, and Strategies bot resume, funding, backtest and fund-return updates.
+
+- [2026-11-27T0811Z-strategies-v1](changes/2026-11-27T0811Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-11-30T0725Z-strategies-v1](changes/2026-11-30T0725Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-11-30T0803Z-strategies-v1](changes/2026-11-30T0803Z-strategies-v1.md): changed `strategies.v1.StrategiesService`. **Breaking.**
+- [2026-11-30T2019Z-strategies-v1](changes/2026-11-30T2019Z-strategies-v1.md): added `strategies.v1.StrategiesService`, `auth.v1.PolicyService`.
+- [2026-12-02T1425Z-orders-v1](changes/2026-12-02T1425Z-orders-v1.md): changed `ai.v1.AssistantService`, `alerts.v1.PriceAlertService`, `auth.v1.AccountActivityService`, `auth.v1.AddressBookService`, `auth.v1.ApiKeyService`, `auth.v1.AuthService`, `auth.v1.ConnectedAppService`, `auth.v1.PolicyService`, `auth.v1.ResolveService`, `auth.v1.SubaccountRoleService`, `auth.v1.SubaccountService`, `auth.v1.SubaccountViewService`, `chain.deposit.v1.DepositAddressService`, `chain.guard.v1.GuardSignerService`, `chain.lifecycle.v1.LifecycleReadService`, `chain.withdraw.v1.AutoWithdrawService`, `chain.withdraw.v1.WithdrawService`, `changelog.v1.ChangelogService`, `checkpoints.v1.CheckpointService`, `claims.v1.ClaimsService`, `fees.v1.FeeService`, `ledger.read.v1.LedgerReadService`, `ledger.read.v1.StatementExportService`, `notifications.v1.NotificationService`, `orders.v1.OrdersReadService`, `orders.v1.OrdersService`, `pnl.v1.ProfitAndLossService`, `ratelimit.v1.RateLimitService`, `strategies.v1.StrategiesService`, `swap.quickswap.v1.QuickSwapBrokerService`, `swap.quickswap.v1.QuickSwapExplorerService`, `swap.quickswap.v1.QuickSwapReferralService`, `swap.quickswap.v1.QuickSwapService`, `swap.v1.SwapService`, `system.v1.SystemService`, `transfer.v1.DustConversionService`, `transfer.v1.InternalTransferService`, `triggers.v1.TriggersService`. **Breaking.**
+- [2026-12-02T2334Z-strategies-v1](changes/2026-12-02T2334Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-12-02T2338Z-strategies-v1](changes/2026-12-02T2338Z-strategies-v1.md): changed `strategies.v1.StrategiesService`. **Breaking.**
+- [2026-12-02T2349Z-strategies-v1](changes/2026-12-02T2349Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-12-03T0009Z-ledger-v1](changes/2026-12-03T0009Z-ledger-v1.md): changed `ledger.read.v1.LedgerReadService`, `orders.v1.OrdersReadService`, `ai.v1.AssistantService`.
+- [2026-12-03T0031Z-strategies-v1](changes/2026-12-03T0031Z-strategies-v1.md): removed `strategies.v1.StrategiesService`. **Breaking.**
+- [2026-12-03T0049Z-pnl-v1](changes/2026-12-03T0049Z-pnl-v1.md): changed `pnl.v1.ProfitAndLossService`. **Breaking.**
+- [2026-12-03T0120Z-strategies-v1](changes/2026-12-03T0120Z-strategies-v1.md): changed `strategies.v1.StrategiesService`. **Breaking.**
+- [2026-12-03T0121Z-strategies-v1](changes/2026-12-03T0121Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-12-03T0229Z-strategies-v1](changes/2026-12-03T0229Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-12-03T0407Z-strategies-v1](changes/2026-12-03T0407Z-strategies-v1.md): removed `strategies.v1.StrategiesService`. **Breaking.**
+- [2026-12-03T0516Z-ledger-v1](changes/2026-12-03T0516Z-ledger-v1.md): changed `ledger.read.v1.LedgerReadService`, `orders.v1.OrdersReadService`, `ai.v1.AssistantService`.
+- [2026-12-03T0600Z-strategies-v1](changes/2026-12-03T0600Z-strategies-v1.md): removed `strategies.v1.StrategiesService`. **Breaking.**
+- [2026-12-03T0931Z-strategies-v1](changes/2026-12-03T0931Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-12-03T1147Z-swap-quickswap-v1](changes/2026-12-03T1147Z-swap-quickswap-v1.md): changed `swap.quickswap.v1.QuickSwapReferralService`. **Breaking.**
+- [2026-12-03T1200Z-swap-quickswap-v1](changes/2026-12-03T1200Z-swap-quickswap-v1.md): changed `swap.quickswap.v1.QuickSwapService`. **Breaking.**
+- [2026-12-03T1208Z-swap-quickswap-v1](changes/2026-12-03T1208Z-swap-quickswap-v1.md): changed `swap.quickswap.v1.QuickSwapExplorerService`.
+- [2026-12-03T1645Z-triggers-v1](changes/2026-12-03T1645Z-triggers-v1.md): changed `triggers.v1.TriggersService`, `orders.v1.OrdersService`.
+- [2026-12-03T1820Z-strategies-v1](changes/2026-12-03T1820Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-12-03T1828Z-chain-withdraw-v1](changes/2026-12-03T1828Z-chain-withdraw-v1.md): changed `chain.withdraw.v1.WithdrawService`.
+- [2026-12-03T2025Z-transfer-v1](changes/2026-12-03T2025Z-transfer-v1.md): changed `transfer.v1.InternalTransferService`.
+- [2026-12-03T2028Z-triggers-v1](changes/2026-12-03T2028Z-triggers-v1.md): changed `triggers.v1.TriggersService`.
+- [2026-12-03T2037Z-strategies-v1](changes/2026-12-03T2037Z-strategies-v1.md): changed `strategies.v1.StrategiesService`. **Breaking.**
+- [2026-12-03T2230Z-orders-v1](changes/2026-12-03T2230Z-orders-v1.md): changed `orders.v1.OrdersService`. **Breaking.**
+- [2026-12-04T0136Z-auth-v1](changes/2026-12-04T0136Z-auth-v1.md): added `auth.v1.ConnectedAppService`.
+- [2026-12-04T0227Z-swap-quickswap-v1](changes/2026-12-04T0227Z-swap-quickswap-v1.md): changed `swap.quickswap.v1.QuickSwapService`, `swap.quickswap.v1.QuickSwapBrokerService`, `swap.quickswap.v1.QuickSwapReferralService`.
+- [2026-12-04T0854Z-strategies-v1](changes/2026-12-04T0854Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-12-04T1018Z-notifications-v1](changes/2026-12-04T1018Z-notifications-v1.md): added `notifications.v1.NotificationService`.
+
+## 2026-12-03 — develop-20261203T073105Z
+
+devnet 0.94.1: percent-of-volume (POV) orders, a SWAPS channel on the private WebSocket, Swap purpose, opaque names for trigger-placed orders, shared OCO list IDs, Quick Swap bridge quote precision, release post banners, and Sign in with Polyester for MCP apps.
+
+- [2026-11-26T0822Z-triggers-v1](changes/2026-11-26T0822Z-triggers-v1.md): added `triggers.v1.TriggersService`, `orders.v1.OrdersService`, `orders.v1.OrdersReadService`.
+- [2026-11-30T0100Z-privatews-v1](changes/2026-11-30T0100Z-privatews-v1.md): added `swap.v1.SwapService`.
+- [2026-11-30T0808Z-orders-v1](changes/2026-11-30T0808Z-orders-v1.md): added `ai.v1.AssistantService`, `alerts.v1.PriceAlertService`, `auth.v1.AccountActivityService`, `auth.v1.AddressBookService`, `auth.v1.ApiKeyService`, `auth.v1.AuthService`, `auth.v1.ConnectedAppService`, `auth.v1.PolicyService`, `auth.v1.ResolveService`, `auth.v1.SubaccountRoleService`, `auth.v1.SubaccountService`, `auth.v1.SubaccountViewService`, `chain.deposit.v1.DepositAddressService`, `chain.guard.v1.GuardSignerService`, `chain.lifecycle.v1.LifecycleReadService`, `chain.withdraw.v1.AutoWithdrawService`, `chain.withdraw.v1.WithdrawService`, `changelog.v1.ChangelogService`, `checkpoints.v1.CheckpointService`, `claims.v1.ClaimsService`, `fees.v1.FeeService`, `ledger.read.v1.LedgerReadService`, `ledger.read.v1.StatementExportService`, `notifications.v1.NotificationService`, `orders.v1.OrdersReadService`, `orders.v1.OrdersService`, `pnl.v1.ProfitAndLossService`, `ratelimit.v1.RateLimitService`, `strategies.v1.StrategiesService`, `swap.quickswap.v1.QuickSwapBrokerService`, `swap.quickswap.v1.QuickSwapExplorerService`, `swap.quickswap.v1.QuickSwapReferralService`, `swap.quickswap.v1.QuickSwapService`, `swap.v1.SwapService`, `system.v1.SystemService`, `transfer.v1.DustConversionService`, `transfer.v1.InternalTransferService`, `triggers.v1.TriggersService`.
+- [2026-11-30T0924Z-orders-v1](changes/2026-11-30T0924Z-orders-v1.md): changed `orders.v1.OrdersService`.
+- [2026-11-30T1206Z-changelog-v1](changes/2026-11-30T1206Z-changelog-v1.md): added `changelog.v1.ChangelogService`.
+- [2026-11-30T1357Z-swap-v1](changes/2026-11-30T1357Z-swap-v1.md): changed `swap.v1.SwapService`, `chain.withdraw.v1.AutoWithdrawService`, `swap.quickswap.v1.QuickSwapBrokerService`.
+- [2026-11-30T1738Z-marketdata-v1](changes/2026-11-30T1738Z-marketdata-v1.md): changed `marketdata.v1.HeatmapService`.
+- [2026-12-02T1013Z-triggers-v1](changes/2026-12-02T1013Z-triggers-v1.md): changed `triggers.v1.TriggersService`.
+- [2026-12-02T1023Z-orders-v1](changes/2026-12-02T1023Z-orders-v1.md): changed `orders.v1.OrdersService`, `orders.v1.OrdersReadService`. **Breaking.**
+- [2026-12-02T1149Z-triggers-v1](changes/2026-12-02T1149Z-triggers-v1.md): changed `triggers.v1.TriggersService`. **Breaking.**
+- [2026-12-02T1218Z-swap-quickswap-v1](changes/2026-12-02T1218Z-swap-quickswap-v1.md): changed `swap.quickswap.v1.QuickSwapService`.
+- [2026-12-02T1219Z-chain-analytics-v1](changes/2026-12-02T1219Z-chain-analytics-v1.md): changed `chain.analytics.v1.ChainAnalyticsService`.
+- [2026-12-02T1438Z-marketdata-v1](changes/2026-12-02T1438Z-marketdata-v1.md): changed `marketdata.v1.MarketDataService`, `marketoverview.v1.MarketOverviewService`.
+- [2026-12-02T1856Z-swap-quickswap-v1](changes/2026-12-02T1856Z-swap-quickswap-v1.md): changed `swap.quickswap.v1.QuickSwapService`.
+- [2026-12-02T2022Z-swap-quickswap-v1](changes/2026-12-02T2022Z-swap-quickswap-v1.md): changed `swap.quickswap.v1.QuickSwapService`. **Breaking.**
+- [2026-12-02T2314Z-auth-v1](changes/2026-12-02T2314Z-auth-v1.md): changed `auth.v1.ConnectedAppService`.
+
+## 2026-11-30 — develop-20261130T130121Z
+
+devnet 0.94.0: GetModifyOrderResult, statement export options (reporting currency, CSV/PDF), order lineage filters, trigger status, resume and retry semantics, Swap versions and ListSwapOrders, internal transfer batch request hashes, strategy bot pause and stop reasons, BatchReplaceOrders accepted_ts from the account engine.
+
+- [2026-11-26T0345Z-ledger-read-v1](changes/2026-11-26T0345Z-ledger-read-v1.md): changed `ledger.read.v1.StatementExportService`.
+- [2026-11-26T0521Z-ledger-read-v1](changes/2026-11-26T0521Z-ledger-read-v1.md): changed `ledger.read.v1.LedgerReadService`. **Breaking.**
+- [2026-11-26T0630Z-strategies-v1](changes/2026-11-26T0630Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-11-26T0631Z-auth-v1](changes/2026-11-26T0631Z-auth-v1.md): added `auth.v1.AccountActivityService`, `auth.v1.SubaccountViewService`.
+- [2026-11-26T1424Z-auth-v1](changes/2026-11-26T1424Z-auth-v1.md): changed `auth.v1.ApiKeyService`. **Breaking.**
+- [2026-11-26T1529Z-strategies-v1](changes/2026-11-26T1529Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-11-27T0455Z-orders-v1](changes/2026-11-27T0455Z-orders-v1.md): changed `orders.v1.OrdersReadService`, `swap.quickswap.v1.QuickSwapService`.
+- [2026-11-27T0508Z-orders-v1](changes/2026-11-27T0508Z-orders-v1.md): changed `orders.v1.OrdersService`.
+- [2026-11-27T0729Z-strategies-v1](changes/2026-11-27T0729Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-11-27T0806Z-orders-v1](changes/2026-11-27T0806Z-orders-v1.md): changed `orders.v1.OrdersService`.
+- [2026-11-27T0824Z-orders-v1](changes/2026-11-27T0824Z-orders-v1.md): changed `orders.v1.OrdersService`, `triggers.v1.TriggersService`.
+- [2026-11-27T1358Z-triggers-v1](changes/2026-11-27T1358Z-triggers-v1.md): changed `triggers.v1.TriggersService`.
+- [2026-11-27T1434Z-ledger-read-v1](changes/2026-11-27T1434Z-ledger-read-v1.md): changed `ledger.read.v1.StatementExportService`.
+- [2026-11-27T1531Z-orders-v1](changes/2026-11-27T1531Z-orders-v1.md): added `orders.v1.OrdersReadService`.
+- [2026-11-27T1610Z-triggers-v1](changes/2026-11-27T1610Z-triggers-v1.md): changed `triggers.v1.TriggersService`.
+- [2026-11-27T2058Z-triggers-v1](changes/2026-11-27T2058Z-triggers-v1.md): changed `triggers.v1.TriggersService`.
+- [2026-11-27T2131Z-strategies-v1](changes/2026-11-27T2131Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-11-27T2156Z-orders-v1](changes/2026-11-27T2156Z-orders-v1.md): changed `orders.v1.OrdersService`.
+- [2026-11-27T2245Z-orders-v1](changes/2026-11-27T2245Z-orders-v1.md): changed `orders.v1.OrdersReadService`.
+- [2026-11-28T0206Z-triggers-v1](changes/2026-11-28T0206Z-triggers-v1.md): changed `triggers.v1.TriggersService`.
+- [2026-11-28T0303Z-orders-v1](changes/2026-11-28T0303Z-orders-v1.md): changed `orders.v1.OrdersService`, `orders.v1.OrdersReadService`.
+- [2026-11-28T1618Z-orders-v1](changes/2026-11-28T1618Z-orders-v1.md): added `orders.v1.OrdersReadService`.
+- [2026-11-28T1750Z-strategies-v1](changes/2026-11-28T1750Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-11-28T1928Z-strategies-v1](changes/2026-11-28T1928Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-11-29T0817Z-orders-v1](changes/2026-11-29T0817Z-orders-v1.md): changed `orders.v1.OrdersReadService`, `orders.v1.OrdersService`.
+- [2026-11-29T1452Z-swap-v1](changes/2026-11-29T1452Z-swap-v1.md): changed `swap.v1.SwapService`. **Breaking.**
+- [2026-11-29T1758Z-transfer-v1](changes/2026-11-29T1758Z-transfer-v1.md): changed `transfer.v1.InternalTransferService`.
+- [2026-11-30T0015Z-swap-v1](changes/2026-11-30T0015Z-swap-v1.md): changed `swap.v1.SwapService`, `chain.withdraw.v1.AutoWithdrawService`.
+- [2026-11-30T0130Z-privatews-v1](changes/2026-11-30T0130Z-privatews-v1.md): changed `auth.v1.AuthService`.
+- [2026-11-30T0507Z-orders-v1](changes/2026-11-30T0507Z-orders-v1.md): changed `orders.v1.OrdersReadService`.
+
+## 2026-11-26 — develop-20261126T142600Z
+
+API reference fixes: admin API key operations, internal-transfer batch and order examples.
+
+- [2026-11-26T1205Z-auth-v1](changes/2026-11-26T1205Z-auth-v1.md): changed `auth.v1.ApiKeyService`, `auth.v1.PolicyService`.
+
 ## 2026-11-26 — develop-20261126T110905Z
 
 Release 0.93.12: Strategies bot API changes, LEDGER and BALANCES statement exports, Quick Swap payout conversions, auth sub-account changes and AI API updates.

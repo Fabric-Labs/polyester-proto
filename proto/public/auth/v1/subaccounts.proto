@@ -5,6 +5,7 @@ package auth.v1;
 import "auth/v1/api_keys.proto";
 import "auth/v1/mfa.proto";
 import "auth/v1/policies.proto";
+import "auth/v1/sessions.proto";
 import "buf/validate/validate.proto";
 import "gnostic/openapi/v3/annotations.proto";
 import "google/api/annotations.proto";
@@ -123,6 +124,31 @@ enum SubaccountPermission {
   // Stop the bot that runs on the sub-account, keeping or cancelling its
   // orders.
   SUBACCOUNT_PERMISSION_STOP_STRATEGIES = 33;
+  // View the sub-account's margin and lending settings and its auto-lend
+  // setting per pool. It shows no lending positions or requests.
+  SUBACCOUNT_PERMISSION_READ_LENDING_SETTINGS = 34;
+  // Change the sub-account's lending settings: auto-lend and its floor per
+  // pool, the default maximum borrow APR, the open-order priority, the asset
+  // ranking, and switching margin off.
+  SUBACCOUNT_PERMISSION_MANAGE_LENDING_SETTINGS = 35;
+  // Switch margin on for the sub-account. Needs a session login and a fresh
+  // step-up, and is never available to API keys.
+  SUBACCOUNT_PERMISSION_ENABLE_MARGIN = 36;
+  // Supply to a lending pool from the sub-account's free balance.
+  SUBACCOUNT_PERMISSION_LENDING_SUPPLY = 37;
+  // Withdraw from a lending pool to the sub-account's free balance, and
+  // cancel a queued withdrawal.
+  SUBACCOUNT_PERMISSION_LENDING_WITHDRAW = 38;
+  // Export the sub-account's terminal spot orders.
+  SUBACCOUNT_PERMISSION_EXPORT_ORDER_HISTORY = 39;
+  // Export the sub-account's spot fills.
+  SUBACCOUNT_PERMISSION_EXPORT_TRADE_HISTORY = 40;
+  // View the sub-account's lending positions and its lending requests.
+  SUBACCOUNT_PERMISSION_READ_LENDING_POSITIONS = 41;
+  // Place orders that may borrow on the sub-account, subject to the
+  // sub-account policy, which holds TRADE_MARGIN only when the main account's
+  // owner grants it.
+  SUBACCOUNT_PERMISSION_TRADE_MARGIN = 42;
 }
 
 // User-facing metadata for one stable sub-account permission.
@@ -176,6 +202,7 @@ message ListSubaccountRolesResponse {
 message GetEffectiveSubaccountPermissionsRequest {
   // Target sub-account (opaque ID).
   fixed64 subaccount_id = 1 [
+    (polyester.api.id_kind) = ID_KIND_ACCOUNT,
     (buf.validate.field).fixed64.gt = 0,
     (google.api.field_behavior) = REQUIRED
   ];
@@ -198,13 +225,13 @@ message GetEffectiveSubaccountPermissionsResponse {
     max_items: 64
   }];
   // Attached sub-account policy identifier, or zero when no policy is attached.
-  fixed64 subaccount_policy_id = 3;
+  fixed64 subaccount_policy_id = 3 [(polyester.api.id_kind) = ID_KIND_POLICY];
 }
 
 // Role summary for one sub-account visible to the caller.
 message SubaccountRoleView {
   // Sub-account identifier (opaque ID).
-  fixed64 subaccount_id = 1;
+  fixed64 subaccount_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
   // Effective role of the caller on this sub-account.
   SubaccountRole role = 2 [(buf.validate.field).enum = {defined_only: true}];
 }
@@ -212,7 +239,7 @@ message SubaccountRoleView {
 // Sub-account summary visible to the caller.
 message Subaccount {
   // Sub-account identifier (opaque ID).
-  fixed64 id = 1;
+  fixed64 id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
   // Role of the current caller on this sub-account. SUBACCOUNT_ROLE_UNSPECIFIED
   // when removed is true.
   SubaccountRole role = 2 [(buf.validate.field).enum = {defined_only: true}];
@@ -238,10 +265,10 @@ message Subaccount {
   string owner_root_smart_account_address = 8;
   // Optional sub-account policy identifier (opaque ID). 0 means no
   // explicit policy attached.
-  fixed64 subaccount_policy_id = 9;
-  // Owner-controlled security baseline for delegated interactive members on
-  // protected sub-account actions. This does not apply to read-only real-time
-  // subscriptions.
+  fixed64 subaccount_policy_id = 9 [(polyester.api.id_kind) = ID_KIND_POLICY];
+  // When true, accepting an invitation to this sub-account requires an enrolled
+  // MFA factor and a recently MFA-elevated session. Existing members are not
+  // removed or re-checked. Each action keeps its own MFA rules.
   bool require_member_mfa = 12;
   // Smart-account derivation salt nonce assigned when this sub-account was
   // created. Present only when the caller owns the sub-account and can use it
@@ -287,9 +314,11 @@ message ListSubaccountsRequest {}
 message ListSubaccountsResponse {
   // Sub-accounts owned by or shared with the caller, ordered by sub-account ID ascending.
   repeated Subaccount subaccounts = 1;
-  // Total number of sub-accounts that have ever been created for this root,
-  // including soft-deleted ones. Request CreateSubaccountChallenge to obtain
-  // the canonical next smart-account address and salt.
+  // For root-scoped callers, the total number of sub-accounts ever created for
+  // this root, including soft-deleted ones. For sub-account-scoped API keys,
+  // the number of sub-accounts visible to the caller.
+  // Request CreateSubaccountChallenge to obtain the canonical next
+  // smart-account address and salt.
   uint32 total_created = 2;
 }
 
@@ -386,7 +415,7 @@ message CreateSubaccountRequest {
 // Response returned after creating a sub-account.
 message CreateSubaccountResponse {
   // Identifier for the created sub-account (opaque ID).
-  fixed64 subaccount_id = 1;
+  fixed64 subaccount_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
   // Total number of sub-accounts that have ever been created for this root,
   // including soft-deleted ones. Request a new challenge for the next account.
   uint32 total_created = 2;
@@ -423,6 +452,7 @@ message SubaccountUpdateSpec {
 message UpdateSubaccountRequest {
   // Sub-account to update (opaque ID).
   fixed64 subaccount_id = 1 [
+    (polyester.api.id_kind) = ID_KIND_ACCOUNT,
     (buf.validate.field).fixed64.gt = 0,
     (google.api.field_behavior) = REQUIRED
   ];
@@ -454,12 +484,13 @@ message UpdateSubaccountResponse {
 message SetSubaccountMemberMFARequirementRequest {
   // Sub-account whose delegated-member MFA requirement should be updated (opaque ID).
   fixed64 subaccount_id = 1 [
+    (polyester.api.id_kind) = ID_KIND_ACCOUNT,
     (buf.validate.field).fixed64.gt = 0,
     (google.api.field_behavior) = REQUIRED
   ];
-  // When true, delegated interactive members must satisfy MFA requirements for
-  // protected sub-account actions. This does not apply to read-only real-time
-  // subscriptions.
+  // When true, accepting an invitation to this sub-account requires an enrolled
+  // MFA factor and a recently MFA-elevated session. Existing members are not
+  // removed or re-checked. Each action keeps its own MFA rules.
   bool require_member_mfa = 2;
 }
 
@@ -469,7 +500,7 @@ message SetSubaccountMemberMFARequirementResponse {}
 // Member summary for a root account with access to a sub-account.
 message SubaccountMemberView {
   // Identifier for the member's root account (opaque ID).
-  fixed64 account_id = 1;
+  fixed64 account_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
   // Effective role on this sub-account.
   SubaccountRole role = 2 [(buf.validate.field).enum = {defined_only: true}];
   // Optional username for the member's root account.
@@ -486,6 +517,7 @@ message SubaccountMemberView {
 message ListSubaccountMembersRequest {
   // Sub-account to inspect (opaque ID).
   fixed64 subaccount_id = 1 [
+    (polyester.api.id_kind) = ID_KIND_ACCOUNT,
     (buf.validate.field).fixed64.gt = 0,
     (google.api.field_behavior) = REQUIRED
   ];
@@ -501,11 +533,12 @@ message ListSubaccountMembersResponse {
 message RemoveSubaccountMemberRequest {
   // Sub-account to modify (opaque ID).
   fixed64 subaccount_id = 1 [
+    (polyester.api.id_kind) = ID_KIND_ACCOUNT,
     (buf.validate.field).fixed64.gt = 0,
     (google.api.field_behavior) = REQUIRED
   ];
   // Root account ID of the member to revoke (opaque ID).
-  fixed64 grantee_account_id = 2 [(buf.validate.field).fixed64.gt = 0];
+  fixed64 grantee_account_id = 2 [(polyester.api.id_kind) = ID_KIND_ACCOUNT, (buf.validate.field).fixed64.gt = 0];
 }
 
 // Empty response returned after removing a sub-account member.
@@ -515,12 +548,13 @@ message RemoveSubaccountMemberResponse {}
 message UpdateSubaccountMemberRoleRequest {
   // Sub-account to modify (opaque ID).
   fixed64 subaccount_id = 1 [
+    (polyester.api.id_kind) = ID_KIND_ACCOUNT,
     (buf.validate.field).fixed64.gt = 0,
     (google.api.field_behavior) = REQUIRED
   ];
 
   // Root account ID of the member whose role should be updated (opaque ID).
-  fixed64 grantee_account_id = 2 [(buf.validate.field).fixed64.gt = 0];
+  fixed64 grantee_account_id = 2 [(polyester.api.id_kind) = ID_KIND_ACCOUNT, (buf.validate.field).fixed64.gt = 0];
 
   // New role to assign.
   SubaccountRole role = 3 [
@@ -550,16 +584,16 @@ enum SubaccountInviteStatus {
 // View of a pending or historical invitation to a sub-account.
 message SubaccountInvite {
   // Invite identifier (opaque ID).
-  fixed64 id = 1;
+  fixed64 id = 1 [(polyester.api.id_kind) = ID_KIND_INVITE];
 
   // Target sub-account (opaque ID).
-  fixed64 subaccount_id = 2;
+  fixed64 subaccount_id = 2 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
 
   // Grantee root account ID the invite is for (opaque ID).
-  fixed64 grantee_account_id = 3;
+  fixed64 grantee_account_id = 3 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
 
   // Inviter root account ID (opaque ID).
-  fixed64 inviter_account_id = 4;
+  fixed64 inviter_account_id = 4 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
 
   // Requested role for the grantee.
   SubaccountRole role = 5 [
@@ -572,7 +606,8 @@ message SubaccountInvite {
 
   // Time when the invitation was created.
   google.protobuf.Timestamp created_at = 7;
-  // Time when the invitation was accepted, declined, or cancelled. Empty while pending.
+  // Time when the invitation was accepted, declined, or cancelled.
+  // Empty when `status` is `SUBACCOUNT_INVITE_STATUS_PENDING`.
   google.protobuf.Timestamp responded_at = 8;
 
   // Optional usernames for better UX in invite lists.
@@ -599,12 +634,13 @@ message SubaccountInvite {
 message InviteSubaccountMemberRequest {
   // Sub-account to share (opaque ID).
   fixed64 subaccount_id = 1 [
+    (polyester.api.id_kind) = ID_KIND_ACCOUNT,
     (buf.validate.field).fixed64.gt = 0,
     (google.api.field_behavior) = REQUIRED
   ];
 
   // Root account ID of the grantee (opaque ID).
-  fixed64 grantee_account_id = 2 [(buf.validate.field).fixed64.gt = 0];
+  fixed64 grantee_account_id = 2 [(polyester.api.id_kind) = ID_KIND_ACCOUNT, (buf.validate.field).fixed64.gt = 0];
 
   // Role to grant if the invite is accepted.
   SubaccountRole role = 3 [
@@ -658,7 +694,7 @@ enum SubaccountInviteAction {
 // Request to accept, decline, or cancel an invitation.
 message RespondSubaccountInviteRequest {
   // Invite identifier (opaque ID).
-  fixed64 invite_id = 1;
+  fixed64 invite_id = 1 [(polyester.api.id_kind) = ID_KIND_INVITE];
   // Action to apply to the invitation.
   SubaccountInviteAction action = 2 [
     (buf.validate.field).required = true,
@@ -669,7 +705,8 @@ message RespondSubaccountInviteRequest {
 
 // Response containing the updated invitation.
 message RespondSubaccountInviteResponse {
-  // Invitation after applying the response action.
+  // Resolved invitation with the time when it was accepted, declined, or canceled.
+  // Example: `status` is `SUBACCOUNT_INVITE_STATUS_ACCEPTED`.
   SubaccountInvite invite = 1;
 }
 
@@ -679,6 +716,7 @@ message RespondSubaccountInviteResponse {
 message GetSubaccountRequest {
   // Target sub-account (opaque ID).
   fixed64 subaccount_id = 1 [
+    (polyester.api.id_kind) = ID_KIND_ACCOUNT,
     (buf.validate.field).fixed64.gt = 0,
     (google.api.field_behavior) = REQUIRED
   ];
@@ -741,6 +779,22 @@ enum ActivityEntityKind {
   ACTIVITY_ENTITY_SECURITY = 8;
   // Saved transfer destination.
   ACTIVITY_ENTITY_DESTINATION = 9;
+  // Guard signer of an account: the second signer whose approval protected
+  // whitelist changes need. Adding or removing an address needs it, and so
+  // does turning a whitelist requirement off; turning one on does not.
+  ACTIVITY_ENTITY_GUARD_SIGNER = 10;
+  // External withdraw whitelist of an account.
+  ACTIVITY_ENTITY_WITHDRAW_WHITELIST = 11;
+  // Internal transfer whitelist of an account.
+  ACTIVITY_ENTITY_INTERNAL_TRANSFER_WHITELIST = 12;
+  // Auto-withdraw rule of an account.
+  ACTIVITY_ENTITY_AUTO_WITHDRAW_RULE = 13;
+  // Crediting of bridge deposits to an account, which the account can pause
+  // and resume.
+  ACTIVITY_ENTITY_BRIDGE_DEPOSITS = 14;
+  // Default deposit destination of an account: the account, Funding or
+  // Trading, that its bridge deposits are credited to.
+  ACTIVITY_ENTITY_DEPOSIT_DESTINATION = 15;
 }
 
 // Action recorded by an activity event.
@@ -780,6 +834,12 @@ enum ActivityEventAction {
   ACTIVITY_ACTION_REQUESTED = 15;
   // A requested change took effect.
   ACTIVITY_ACTION_APPLIED = 16;
+  // Secret material was exported to the actor.
+  ACTIVITY_ACTION_EXPORTED = 17;
+  // An entry was added to a list.
+  ACTIVITY_ACTION_ADDED = 18;
+  // A saved destination was copied into an address book.
+  ACTIVITY_ACTION_COPIED = 19;
 }
 
 // Client channel from which an activity event originated.
@@ -861,6 +921,14 @@ enum ActivitySystemReason {
   // not match what was submitted, and is being reconciled. A later event
   // records how the change ended.
   ACTIVITY_SYSTEM_BROKER_ALLOWLIST_CHANGE_RECONCILING = 5;
+  // A trading bot stopped, so its access to its sub-account ended.
+  ACTIVITY_SYSTEM_STRATEGY_BOT_STOPPED = 6;
+  // The change was made on the Polyester chain, and Polyester recorded it
+  // once the chain confirmed it. The event's details name the transaction.
+  ACTIVITY_SYSTEM_CHAIN_CONFIRMED = 7;
+  // An auto-withdraw rule paused itself: a payout found a destination it
+  // may not pay, or the person who set the rule may no longer change it.
+  ACTIVITY_SYSTEM_AUTO_WITHDRAW_RULE_PAUSED = 8;
 }
 
 // The actor of an activity event.
@@ -870,12 +938,15 @@ message ActivityActor {
   // Account that acted (opaque ID), for a user or an API key. A sub-account
   // member is named by their own account, and a QuickSwap broker's key by the
   // broker's account. Absent for the system and an unauthenticated request.
-  fixed64 account_id = 2;
+  fixed64 account_id = 2 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
   // Username of that account, when it has one.
   string username = 3 [(buf.validate.field).string.max_len = 64];
-  // API key the actor signed the request with, as ApiKey.key_id names it, or
-  // a QuickSwap broker key's key_id. Set for an API key actor only.
-  string api_key_id = 4 [(buf.validate.field).string.max_len = 64];
+  // Public API-key handle of an API key actor, including a QuickSwap broker key.
+  string api_key_id = 4 [
+    (polyester.api.id_kind) = ID_KIND_API_KEY,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
+    (buf.validate.field).string.pattern = "^ak_[a-f0-9]{32}$"
+  ];
   // Kind of that API key when the event was recorded, for example an AI
   // assistant, a strategy bot or a QuickSwap broker key.
   ActivityApiKeyKind api_key_kind = 5 [(buf.validate.field).enum = {defined_only: true}];
@@ -885,36 +956,42 @@ message ActivityActor {
   ActivitySystemReason system_reason = 7 [(buf.validate.field).enum = {defined_only: true}];
 }
 
-// The item an activity event affected. Exactly one ID is set, and which one
+// The item an activity event affected. At most one ID is set, and which one
 // says what the item is. A sign-in session, a failed sign-in and the
-// recovery codes have no ID, only a name.
+// recovery codes have no ID, only a name. A guard signer and a whitelist
+// address have no ID either: name holds the address.
 message ActivityItem {
   // ID of the item (opaque IDs as each item's own APIs return them).
   oneof id {
     // A main account, or the member account of a sub-account membership.
-    fixed64 account_id = 1;
-    // A sub-account.
-    fixed64 subaccount_id = 2;
+    // Also the main account a whitelist requirement, an auto-withdraw rule,
+    // a bridge deposit pause or a default deposit destination belongs to.
+    fixed64 account_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
+    // A sub-account. Also the sub-account a whitelist requirement, an
+    // auto-withdraw rule, a bridge deposit pause or a default deposit
+    // destination belongs to.
+    fixed64 subaccount_id = 2 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
     // A sub-account invitation.
-    fixed64 invite_id = 3;
+    fixed64 invite_id = 3 [(polyester.api.id_kind) = ID_KIND_INVITE];
     // A sub-account policy.
-    fixed64 subaccount_policy_id = 4;
+    fixed64 subaccount_policy_id = 4 [(polyester.api.id_kind) = ID_KIND_POLICY];
     // An API key policy.
-    fixed64 api_policy_id = 5;
+    fixed64 api_policy_id = 5 [(polyester.api.id_kind) = ID_KIND_POLICY];
     // An API key, as ApiKey.key_id names it.
-    string api_key_id = 6 [(buf.validate.field).string.max_len = 64];
+    string api_key_id = 6 [(polyester.api.id_kind) = ID_KIND_API_KEY, (buf.validate.field).string.pattern = "^ak_[a-f0-9]{32}$"];
     // An MFA factor, as MFAFactor.factor_id names it.
     string mfa_factor_id = 7 [(buf.validate.field).string.max_len = 64];
     // A saved address-book destination.
-    fixed64 address_book_entry_id = 8;
+    fixed64 address_book_entry_id = 8 [(polyester.api.id_kind) = ID_KIND_ADDRESS_BOOK_ENTRY];
     // A QuickSwap broker allowlist change request.
-    fixed64 broker_allowlist_change_id = 9;
+    fixed64 broker_allowlist_change_id = 9 [(polyester.api.id_kind) = ID_KIND_ALLOWLIST_CHANGE];
     // A connected app.
-    fixed64 connected_app_id = 10;
+    fixed64 connected_app_id = 10 [(polyester.api.id_kind) = ID_KIND_CONNECTED_APP];
   }
   // Display name of the item when the event was recorded: a policy name, an
   // API key or address-book label, a sub-account label, a member's username,
-  // an MFA factor label, a connected app's name, or a session's device.
+  // an MFA factor label, a connected app's name, a session's device, or the
+  // address of a guard signer or a whitelist entry.
   string name = 11 [(buf.validate.field).string.max_len = 512];
 }
 
@@ -929,9 +1006,9 @@ message ActivityTextChange {
 // A flag before and after an event.
 message ActivityBoolChange {
   // Value before the event.
-  bool from = 1;
+  optional bool from = 1;
   // Value after the event.
-  bool to = 2;
+  optional bool to = 2;
 }
 
 // A count or amount before and after an event.
@@ -953,9 +1030,9 @@ message ActivityTimeChange {
 // An opaque ID before and after an event. Zero is none.
 message ActivityIdChange {
   // ID before the event.
-  fixed64 from_id = 1;
+  fixed64 from_id = 1 [(polyester.api.id_kind) = ID_KIND_POLICY];
   // ID after the event.
-  fixed64 to_id = 2;
+  fixed64 to_id = 2 [(polyester.api.id_kind) = ID_KIND_POLICY];
 }
 
 // Policy actions an event allowed and stopped allowing.
@@ -977,9 +1054,9 @@ message ActivityListChange {
 // Opaque IDs an event added to and removed from a list.
 message ActivityIdListChange {
   // IDs added.
-  repeated fixed64 added_ids = 1 [(buf.validate.field).repeated.max_items = 64];
+  repeated fixed64 added_ids = 1 [(polyester.api.id_kind) = ID_KIND_ADDRESS_BOOK_TAG, (buf.validate.field).repeated.max_items = 64];
   // IDs removed.
-  repeated fixed64 removed_ids = 2 [(buf.validate.field).repeated.max_items = 64];
+  repeated fixed64 removed_ids = 2 [(polyester.api.id_kind) = ID_KIND_ADDRESS_BOOK_TAG, (buf.validate.field).repeated.max_items = 64];
 }
 
 // An API key status before and after an event.
@@ -1089,6 +1166,19 @@ message ActivitySessionDetails {
   repeated string scopes = 4 [(buf.validate.field).repeated.max_items = 32];
   // Action the session's recent MFA check was used for.
   ActivityElevatedAction elevated_action = 5 [(buf.validate.field).enum = {defined_only: true}];
+  // Sessions the account ended. Set only for an event that signed out or
+  // ended sessions.
+  ActivitySessionsEnded sessions_ended = 6;
+}
+
+// Sessions ended by one sign-out or EndSessions request.
+message ActivitySessionsEnded {
+  // Which sessions the request ended.
+  SessionEndScope scope = 1 [(buf.validate.field).enum = {defined_only: true}];
+  // Number of sessions the request ended that were still active when the
+  // end was recorded. Zero when every session newly ended by the request had
+  // already expired.
+  uint32 ended_session_count = 2;
 }
 
 // What an API key event changed. On creation, the key's starting values
@@ -1112,7 +1202,15 @@ message ActivityApiKeyDetails {
   // The API key policy bound to the key (opaque IDs).
   ActivityIdChange api_policy_id = 8;
   // Strategy bot the key belongs to, for a strategy bot key.
-  fixed64 strategy_bot_id = 9;
+  fixed64 strategy_bot_id = 9 [(polyester.api.id_kind) = ID_KIND_BOT];
+}
+
+// Changes to the selected spot markets, ordered by numeric symbol ID.
+message ActivitySpotMarketsChange {
+  // Markets added to the whitelist.
+  repeated SpotMarketRule added = 1;
+  // Markets removed from the whitelist.
+  repeated SpotMarketRule removed = 2;
 }
 
 // What a policy event changed. On creation, the policy's starting values
@@ -1143,13 +1241,23 @@ message ActivityPolicyDetails {
   AssistantKeyPreset assistant_preset = 11 [(buf.validate.field).enum = {defined_only: true}];
   // Template the policy was copied from (opaque ID of a policy of the same
   // kind), and that template's revision.
-  fixed64 source_template_id = 12;
+  fixed64 source_template_id = 12 [(polyester.api.id_kind) = ID_KIND_POLICY];
   // Revision of the template when it was copied.
   uint64 source_template_revision = 13;
   // Sub-account policy bound to the event's sub-account (opaque IDs).
   ActivityIdChange subaccount_policy_id = 14;
   // Strategy bot the policy was made for.
-  fixed64 strategy_bot_id = 15;
+  fixed64 strategy_bot_id = 15 [(polyester.api.id_kind) = ID_KIND_BOT];
+  // Spot markets selected or deselected by this change.
+  ActivitySpotMarketsChange spot_markets = 16;
+  // Public ID of the API key bound to the policy at the time of the event.
+  string api_key_id = 17 [
+    (polyester.api.id_kind) = ID_KIND_API_KEY,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
+    (buf.validate.field).string.pattern = "^ak_[a-f0-9]{32}$"
+  ];
+  // Label of that key at the time of the event, empty for an unlabeled key.
+  optional string api_key_label = 18 [(buf.validate.field).string.max_len = 128];
 }
 
 // What a sub-account event changed.
@@ -1179,7 +1287,7 @@ message ActivityMemberDetails {
 // What an invitation event recorded. The invitation is the event's item.
 message ActivityInviteDetails {
   // Account invited (opaque ID).
-  fixed64 grantee_account_id = 1;
+  fixed64 grantee_account_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
   // Role offered on a sub-account.
   SubaccountRole role = 2 [(buf.validate.field).enum = {defined_only: true}];
   // Role offered in a QuickSwap broker.
@@ -1196,6 +1304,12 @@ message ActivityDestinationDetails {
   bool note_changed = 2;
   // Tags added to and removed from the entry (opaque IDs).
   ActivityIdListChange tag_ids = 3;
+  // On a copy, the account or sub-account that owns the source address book.
+  fixed64 source_account_id = 4 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
+  // On a copy, the entry in the source address book. The event's item identifies the new entry.
+  fixed64 source_address_book_entry_id = 5 [(polyester.api.id_kind) = ID_KIND_ADDRESS_BOOK_ENTRY];
+  // On a copy, the account or sub-account whose address book received the new entry.
+  fixed64 target_account_id = 6 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
 }
 
 // Whether a QuickSwap broker allowlist change adds or removes a destination.
@@ -1233,6 +1347,124 @@ message ActivitySecurityDetails {
   bool recovery_codes_rotated = 4;
 }
 
+// The transaction that confirmed a change on the Polyester chain.
+message ActivityChainConfirmation {
+  // Hash of the transaction: 0x and 64 lowercase hex digits.
+  string transaction_hash = 1 [(buf.validate.field).string.max_len = 66];
+  // Time of the block that holds the transaction. The event's created_at is
+  // when Polyester recorded the change, which can be later.
+  google.protobuf.Timestamp block_time = 2;
+}
+
+// What a guard signer event recorded. The guard signer is the event's item,
+// named by its address.
+message ActivityGuardSignerDetails {
+  // Address of the signer the event is about, lowercase: the wallet
+  // created, the signer activated, the signer a rotation was requested to
+  // or changed to, or the signer whose key was exported.
+  string signer_address = 1 [(buf.validate.field).string.max_len = 42];
+  // Address of the signer a rotation replaces, lowercase. Set on a rotation
+  // request and on a rotation only.
+  string previous_signer_address = 2 [(buf.validate.field).string.max_len = 42];
+  // Set on an activation and on a rotation: the transaction that confirmed
+  // it. A rotation request stays open until its rotation is confirmed; it
+  // does not expire.
+  ActivityChainConfirmation chain = 3;
+}
+
+// What a whitelist event recorded, for the external withdraw whitelist and
+// the internal transfer whitelist alike. Every whitelist change is made on
+// chain; the event is recorded once the chain confirms it.
+message ActivityWhitelistDetails {
+  // Address added or removed. On the external withdraw whitelist, the
+  // destination address in its canonical form on destination_chain_id. On
+  // the internal transfer whitelist, the destination account's address,
+  // lowercase. Absent on a requirement change.
+  string address = 1 [(buf.validate.field).string.max_len = 256];
+  // Polyester chain id of the destination network. Set on an external
+  // withdraw whitelist address only.
+  uint64 destination_chain_id = 2;
+  // Whether movements are restricted to the whitelist: before and after.
+  // Set on a requirement change only.
+  ActivityBoolChange required = 3;
+  // The transaction that confirmed the change.
+  ActivityChainConfirmation chain = 4;
+}
+
+// One destination of an auto-withdraw rule.
+message ActivityAutoWithdrawDestination {
+  // Ledger asset paid.
+  uint32 asset_id = 1;
+  // Polyester chain id of the destination network.
+  uint64 destination_chain_id = 2;
+  // Destination address on destination_chain_id, in its canonical form.
+  string destination_address = 3 [(buf.validate.field).string.max_len = 385];
+}
+
+// What an auto-withdraw rule event changed. The rule belongs to the event's
+// item, the account. Each change, pause, resume or deletion creates the
+// rule's next version; GetAutoWithdrawRule returns the current one in full.
+// A deletion is action DELETED.
+message ActivityAutoWithdrawRuleDetails {
+  // The rule's version: before and after. From 0 on the rule's first
+  // version. Absent when the rule paused itself: its version does not change.
+  ActivityUintChange version = 1;
+  // Whether the rule is enabled: before and after. Absent when the rule
+  // paused itself: it stays enabled and carries a pause.
+  ActivityBoolChange enabled = 2;
+  // Destinations the new version pays and the previous one did not. A
+  // changed address appears as one removed and one added destination.
+  repeated ActivityAutoWithdrawDestination destinations_added = 3 [(buf.validate.field).repeated.max_items = 256];
+  // Destinations the previous version paid and the new one does not.
+  repeated ActivityAutoWithdrawDestination destinations_removed = 4 [(buf.validate.field).repeated.max_items = 256];
+  // Whether the schedule changed. The schedule itself is not shown.
+  bool schedule_changed = 5;
+  // Whether an amount limit, the amount a destination keeps, the USD
+  // minimum or the conversion changed. The values themselves are not shown.
+  bool limits_changed = 6;
+  // Asset whose payout paused the rule; zero when no payout did. Set when
+  // the rule paused itself.
+  uint32 pause_asset_id = 7;
+  // Why the rule paused itself, with the values of AutoWithdrawPause.reason.
+  string pause_reason = 8 [(buf.validate.field).string.max_len = 64];
+  // Public ID of the rule, as AutoWithdrawRule.rule_id.
+  fixed64 rule_id = 9 [(polyester.api.id_kind) = ID_KIND_AUTO_WITHDRAW_RULE];
+  // The rule's label after the event; empty when it has none.
+  string name = 10 [(buf.validate.field).string.max_len = 256];
+}
+
+// What a bridge deposit pause event recorded. DISABLED is the account
+// pausing the crediting of its bridge deposits, ENABLED resuming it. The
+// account is the event's item.
+message ActivityBridgeDepositsDetails {
+  // The transaction that confirmed the change.
+  ActivityChainConfirmation chain = 1;
+}
+
+// Account that an account's bridge deposits are credited to.
+enum ActivityDepositDestination {
+  // Not known: Polyester had not recorded the account's destination before
+  // this change, or the destination is neither Funding nor Trading.
+  ACTIVITY_DEPOSIT_DESTINATION_UNSPECIFIED = 0;
+  // Deposits are credited to the Funding account.
+  ACTIVITY_DEPOSIT_DESTINATION_FUNDING = 1;
+  // Deposits are credited to the Trading account.
+  ACTIVITY_DEPOSIT_DESTINATION_TRADING = 2;
+}
+
+// What a default deposit destination change recorded. The account is the
+// event's item. Only the account itself can change its destination; the
+// event is recorded once the chain confirms the change.
+message ActivityDepositDestinationDetails {
+  // Destination before the change. Unspecified when Polyester had not
+  // recorded the account's destination before.
+  ActivityDepositDestination previous_destination = 1;
+  // Destination after the change.
+  ActivityDepositDestination destination = 2;
+  // The transaction that confirmed the change.
+  ActivityChainConfirmation chain = 3;
+}
+
 // What an activity event changed, by the kind of item it affected.
 message ActivityDetails {
   // Details of one kind of item.
@@ -1257,13 +1489,24 @@ message ActivityDetails {
     ActivityBrokerAllowlistDetails broker_allowlist = 9;
     // An MFA or recovery-code change.
     ActivitySecurityDetails security = 10;
+    // A guard signer change.
+    ActivityGuardSignerDetails guard_signer = 11;
+    // An external withdraw or internal transfer whitelist change.
+    ActivityWhitelistDetails whitelist = 12;
+    // An auto-withdraw rule change.
+    ActivityAutoWithdrawRuleDetails auto_withdraw_rule = 13;
+    // A bridge deposit pause or resume.
+    ActivityBridgeDepositsDetails bridge_deposits = 14;
+    // A default deposit destination change.
+    ActivityDepositDestinationDetails deposit_destination = 15;
   }
 }
 
 // Activity or audit event of a main account or one of its sub-accounts: who
 // did what to which item.
 message ActivityEvent {
-  // Time when the event occurred.
+  // Time when Polyester recorded the event. For a change confirmed on chain,
+  // the block time is in the event's details.
   google.protobuf.Timestamp created_at = 2;
 
   // Category of entity affected by the event.
@@ -1285,7 +1528,7 @@ message ActivityEvent {
 
   // Sub-account the event belongs to (opaque ID). Absent for an event of the
   // main account itself.
-  fixed64 subaccount_id = 10;
+  fixed64 subaccount_id = 10 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
 
   // Who performed the event. Always set.
   ActivityActor actor = 12;
@@ -1301,6 +1544,7 @@ message ActivityEvent {
 message ListSubaccountEventsRequest {
   // Target sub-account (opaque ID).
   fixed64 subaccount_id = 1 [
+    (polyester.api.id_kind) = ID_KIND_ACCOUNT,
     (buf.validate.field).fixed64.gt = 0,
     (google.api.field_behavior) = REQUIRED
   ];
