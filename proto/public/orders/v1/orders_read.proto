@@ -42,6 +42,33 @@ enum OrderStatus {
   REJECTED = 6;
 }
 
+// Fill is one fill of an order.
+message Fill {
+  // The order's role in this execution.
+  enum Role {
+    // Not set.
+    ROLE_UNSPECIFIED = 0;
+    // The order was resting.
+    MAKER = 1;
+    // The order took resting liquidity.
+    TAKER = 2;
+    // Both orders rested in a call auction. Neither took liquidity.
+    AUCTION = 3;
+  }
+  // The match's identifier, equal to the trade's match_id in the Orders
+  // API's user trades.
+  uint64 match_id = 1;
+  // The fill's ordinal among this order's fills, from 1.
+  uint32 ordinal = 2;
+  // Maker, taker or auction participant.
+  Role role = 3;
+  // Filled quantity, scaled by the pair's base_quantity_scale from
+  // GetSpotConfig for the order's symbol_id.
+  int64 qty_scaled = 4;
+  // Fill price, in quote units scaled by 1e9.
+  int64 price_ticks = 5;
+}
+
 // CancelReason is why a CANCELED order ended. A cancel is no error: a
 // refused order is REJECTED and names its refusal with an ErrorCode instead.
 // Fills before the cancel stand, and the order's remaining reserved funds are
@@ -264,10 +291,12 @@ message AttachedRiskLegState {
   // Trigger identifier for this attached-risk leg.
   optional fixed64 trigger_id = 4 [(polyester.api.id_kind) = ID_KIND_TRIGGER];
   // The leg's latest order: the one its latest fire created, or, after that
-  // order was amended or replaced with ModifyOrder, the order working right
-  // after the change (triggers.v1 EVENT_EXIT_MODIFIED). It keeps naming that
-  // order once it ends; GetOpenOrders with the leg's trigger_id returns the
-  // order working now, if any.
+  // order was amended to a new quantity or replaced with ModifyOrder, or cut
+  // by self-trade prevention in DECREMENT mode, the leg's order right after
+  // the change, which may already have filled (triggers.v1
+  // EVENT_EXIT_MODIFIED). It keeps naming that order once it ends;
+  // GetOpenOrders with the leg's trigger_id returns the order working now, if
+  // any.
   optional fixed64 child_order_id = 5 [(polyester.api.id_kind) = ID_KIND_ORDER];
 }
 
@@ -624,8 +653,9 @@ message UserTrade {
   fixed64 order_id = 4 [(polyester.api.id_kind) = ID_KIND_ORDER];
   // Fill side.
   Side side = 5 [(buf.validate.field).enum.defined_only = true];
-  // True if this fill was maker-side.
-  bool is_maker = 6;
+  // Execution role. An auction fill keeps its own side and match_id.
+  // Its public print covers that ID in [first_trade_id, last_trade_id].
+  Fill.Role liquidity = 6;
   // Execution price in quote units scaled by 1e9.
   int64 price_ticks = 7;
   // Executed quantity scaled by the pair's base_quantity_scale from
@@ -1209,7 +1239,10 @@ service OrdersReadService {
   // for 90 seconds from its acceptance. Retry UNAVAILABLE with the same
   // request; NOT_FOUND means no retained batch, never a rejected replacement.
   // Costs one unit of the account's trading read limit.
-  rpc GetBatchReplaceStatus(GetBatchReplaceStatusRequest) returns (GetBatchReplaceStatusResponse) {}
+  rpc GetBatchReplaceStatus(GetBatchReplaceStatusRequest) returns (GetBatchReplaceStatusResponse) {
+    option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.authentication_methods) = API_KEY;
+  }
 
   // Retrieve the result of one modification by the request_id ModifyOrder
   // was sent with, retained for 5 minutes after its answer. Retry
@@ -1234,7 +1267,10 @@ enum OrderListFundingPolicy {
 enum OrderListFailureStage {
   // No failure.
   LIST_FAILURE_UNSPECIFIED = 0;
-  // The working limit was refused after admission.
+  // The working limit was refused after admission, or DECREMENT self-trade
+  // prevention ended it before it filled completely (failure
+  // ERROR_CODE_SELF_TRADE_PREVENTED): unfilled, or cut down to a partial
+  // fill.
   LIST_WORKING_REFUSED = 1;
   // Admission of the pending limit or OCO failed before submission.
   LIST_ACTIVATION_REFUSED = 2;
@@ -1282,7 +1318,9 @@ message OrderList {
   optional fixed64 stop_loss_trigger_id = 20 [(polyester.api.id_kind) = ID_KIND_TRIGGER];
   // Shared self-trade prevention mode.
   SelfTradePreventionMode stp_mode = 13;
-  // Refusal of the working member, activation, or submitted child.
+  // Refusal of the working member, activation, or submitted child, or
+  // DECREMENT self-trade prevention's end of the working member before it
+  // filled completely.
   optional ErrorCode failure = 14;
   // True when a cancel-all, CancelAllTriggers or the dead-man switch ended
   // this list, including by canceling one of its orders: its working order,
@@ -1292,7 +1330,7 @@ message OrderList {
   bool canceled_by_cancel_all = 15;
   // When funds are checked and locked for the second member.
   OrderListFundingPolicy funding_policy = 16;
-  // Which step failed. Absent without a refusal.
+  // Which step failed. Absent without a failure.
   optional OrderListFailureStage failure_stage = 17;
 }
 

@@ -56,12 +56,6 @@ enum ErrorCode {
   // A behaviour example of the version fails, or the examples were never
   // run. RunScenarios shows each result.
   SCENARIOS_FAILING = 10;
-  // The version has no finished backtest. A bot that cannot be backtested
-  // (NOT_BACKTESTABLE, for any of the NotBacktestableReason causes) is exempt:
-  // its proposal records why, and the deploy page tells the user before they
-  // approve. Not returned yet: a finished backtest is not required to
-  // deploy.
-  BACKTEST_MISSING = 11;
   // A market of the bot is not open to bots. markets lists them.
   MARKET_NOT_ALLOWED = 12;
   // The funding account does not hold the funding. shortfall gives the
@@ -93,10 +87,6 @@ enum ErrorCode {
   // or the same identity, never counts; starting a failed backtest again
   // under a new key counts as a new start.
   BACKTEST_LIMIT_REACHED = 18;
-  // The caller's bots and backtests would read more distinct indicator
-  // settings than allowed. Reuse an indicator setting another bot reads, or
-  // stop a bot. Not returned until the limit is enforced.
-  INDICATOR_SETTINGS_LIMIT_REACHED = 19;
   // The idempotency key was already used with a different request. The
   // original backtest, proposal, stop, strategy, saved draft or funds return
   // stands.
@@ -1570,6 +1560,13 @@ message ExplainStrategyResponse {
   // What to weigh before deploying, for example "no completed backtest
   // available", "trades a thin market", or "no behaviour examples: nothing
   // checked what the bot does before it trades" for a version without any.
+  // Each is a plain phrase that says what a fact means for the deploy, for
+  // an owner who does not write code, such as "with these settings the bot
+  // may never trade, as in its backtest". A warning never names a function
+  // of the bot's code or quotes an error, and never repeats a count that
+  // backtest carries: backtest.metrics, backtest.held_back_metrics,
+  // backtest.failed_calls and backtest.first_failed_call hold those
+  // details. The no-trade warning appears only when neither period traded.
   repeated string warnings = 7;
   // What the bot does not do, for example "stopping the bot does not sell its
   // holdings".
@@ -1934,7 +1931,8 @@ message Bot {
     // outside it and the replacement couldn't be followed, because the
     // exchange reported an update of one of its orders that it couldn't read
     // reliably, because an exit order couldn't be found, or because it
-    // couldn't start. status_reason says why. Its orders stay. ResumeBot runs it
+    // couldn't start. Paused by the platform when a market it trades closed
+    // to bots. status_reason says why. Its orders stay. ResumeBot runs it
     // again, StopBot stops it.
     // Read only once the bot's pause has been reported to the service;
     // until then a paused bot reads RUNNING. A paused bot that is being
@@ -1991,6 +1989,11 @@ message Bot {
     // Protect or close any remaining position before resuming. ResumeBot
     // keeps the bot's state and does not recreate protection.
     MISSING_EXIT_ORDER = 8;
+    // A market the bot trades closed to bots, so the platform paused it;
+    // status_reason names the market. Its funds, orders and state are kept.
+    // ResumeBot answers MARKET_NOT_ALLOWED until the market is open to bots
+    // again; the bot doesn't resume by itself when it reopens.
+    MARKET_CLOSED = 9;
   }
 
   // Public bot ID.
@@ -2250,6 +2253,9 @@ enum BotRefusalCode {
   // The fixed base quantity is below one market step and rounds down to
   // zero. Use at least one step and meet the market's order minimums.
   QUANTITY_BELOW_STEP = 47;
+  // A request with dry_run set. A bot's orders and triggers always go out as
+  // real changes, never as previews. Send it without dry_run.
+  DRY_RUN_UNAVAILABLE = 48;
 }
 
 // BotActivityHour is what a bot did in one UTC hour, by when each event
@@ -2755,6 +2761,12 @@ message BotFundingChange {
 // AddBotFundsRequest moves funds from the caller's main account into one of
 // their bots while it runs.
 message AddBotFundsRequest {
+  option (buf.validate.message).cel = {
+    id: "add_bot_funds.idempotency_key"
+    message: "idempotency_key is required unless validate_only is true"
+    expression: "this.validate_only || this.idempotency_key != ''"
+  };
+
   // Public bot ID. The bot must belong to the caller's main account.
   fixed64 bot_id = 1 [(polyester.api.id_kind) = ID_KIND_BOT, (buf.validate.field).fixed64.gt = 0];
   // What to add: 1 to 16 assets, each once, each one the bot's markets
@@ -2788,8 +2800,11 @@ message AddBotFundsRequest {
   // Client-chosen key, unique per caller, that makes the call idempotent: the
   // same key and request answer the same change and never send a second
   // transfer; the same key for another request is IDEMPOTENCY_CONFLICT.
-  // Required.
-  string idempotency_key = 3 [(buf.validate.field).string.pattern = "^[A-Za-z0-9._:-]{1,128}$"];
+  // Required unless `validate_only` is true.
+  string idempotency_key = 3 [
+    (buf.validate.field).string.pattern = "^[A-Za-z0-9._:-]{1,128}$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
   // The new value of the bot's total budget setting, the version's one
   // setting whose spend is total, in its quote asset. Unset leaves it. It
   // must be above the current value, within the setting's minimum and
@@ -4151,8 +4166,10 @@ message GetStrategyTemplateFilmRequest {
     min_len: 1
     max_len: 64
   }];
-  // Template settings, at most 64, each name once. Omitted settings use
-  // their defaults. The film illustrates the default market.
+  // Values for the template's settings form, at most 64, each setting once,
+  // checked as ExplainStrategy checks them for a version saved from the
+  // template unchanged. Settings left out take their default value, so an
+  // empty list asks the template's film.
   repeated SettingInput settings = 2 [
     (buf.validate.field).repeated.max_items = 64,
     (buf.validate.field).cel = {
@@ -5385,10 +5402,11 @@ service StrategiesService {
   //
   // Errors:
   // - INVALID_ARGUMENT: malformed request, or RUNTIME_VERSION_UNSUPPORTED.
-  // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry.
+  // - UNAVAILABLE: the service isn't ready yet; retry.
   rpc GetStrategyReference(GetStrategyReferenceRequest) returns (GetStrategyReferenceResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.public) = true;
+    option (polyester.api.error_codes) = "RUNTIME_VERSION_UNSUPPORTED";
     option (gnostic.openapi.v3.operation) = {
       summary: "Get Strategy Reference"
       description: "Get the bot API reference and the skill pack for writing bots, the manifest's JSON Schema, the allowed indicators and the limits of one runtime version once they are available, and the markets open to bots."
@@ -5401,10 +5419,11 @@ service StrategiesService {
   // manifest and code.
   //
   // Errors:
-  // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry.
+  // - UNAVAILABLE: the service isn't ready yet; retry.
   rpc ListStrategyTemplates(ListStrategyTemplatesRequest) returns (ListStrategyTemplatesResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.public) = true;
+    option (polyester.api.transport_errors_only) = true;
     option (gnostic.openapi.v3.operation) = {
       summary: "List Strategy Templates"
       description: "List the bot templates: starting points with a manifest and code."
@@ -5422,10 +5441,11 @@ service StrategiesService {
   // 100 strategies.
   //
   // Errors:
-  // - INVALID_ARGUMENT: malformed request, or MANIFEST_TOO_LARGE for a
-  //   template.
-  // - NOT_FOUND: TEMPLATE_NOT_FOUND, or VERSION_NOT_FOUND, for another
-  //   account's version as for an unknown or expired one.
+  // - INVALID_ARGUMENT: malformed request.
+  // - NOT_FOUND: TEMPLATE_NOT_FOUND; VERSION_NOT_FOUND, for another
+  //   account's version as for an unknown or expired one; or
+  //   STRATEGY_NOT_FOUND when the new strategy was deleted before it was
+  //   read back.
   // - FAILED_PRECONDITION: STRATEGY_CAP_REACHED; strategy_cap gives the cap.
   // - ALREADY_EXISTS: IDEMPOTENCY_CONFLICT; the original strategy stands.
   // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry the same request.
@@ -5436,6 +5456,12 @@ service StrategiesService {
     option idempotency_level = IDEMPOTENT;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "IDEMPOTENCY_CONFLICT";
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
+    option (polyester.api.error_codes) = "STRATEGY_CAP_REACHED";
+    option (polyester.api.error_codes) = "STRATEGY_NOT_FOUND";
+    option (polyester.api.error_codes) = "TEMPLATE_NOT_FOUND";
+    option (polyester.api.error_codes) = "VERSION_NOT_FOUND";
     option (gnostic.openapi.v3.operation) = {
       summary: "Create Strategy"
       description: "Create a strategy: blank, from a bot template, or as a copy of one of the caller's versions. An API key needs DRAFT_STRATEGIES and must be scoped to the main account."
@@ -5474,6 +5500,13 @@ service StrategiesService {
     option idempotency_level = IDEMPOTENT;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "DRAFT_REVISION_CONFLICT";
+    option (polyester.api.error_codes) = "IDEMPOTENCY_CONFLICT";
+    option (polyester.api.error_codes) = "MANIFEST_TOO_LARGE";
+    option (polyester.api.error_codes) = "NOTES_REVISION_CONFLICT";
+    option (polyester.api.error_codes) = "RUNTIME_VERSION_UNSUPPORTED";
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
+    option (polyester.api.error_codes) = "STRATEGY_NOT_FOUND";
     option (gnostic.openapi.v3.operation) = {
       summary: "Save Draft Version"
       description: "Check a bot and save it as the next revision of a strategy, valid or not. expected_revision must be the current revision. Saving a version that validates queues a run of its behaviour examples, which runs asynchronously without counting toward the scenario run limit. An API key needs DRAFT_STRATEGIES and must be scoped to the main account."
@@ -5496,6 +5529,8 @@ service StrategiesService {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
+    option (polyester.api.error_codes) = "STRATEGY_NOT_FOUND";
     option (gnostic.openapi.v3.operation) = {
       summary: "Get Strategy"
       description: "Read a strategy and the manifest, code and settings form of its current revision. An API key needs READ_STRATEGIES and must be scoped to the main account."
@@ -5517,6 +5552,7 @@ service StrategiesService {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (gnostic.openapi.v3.operation) = {
       summary: "List Strategies"
       description: "List the caller's strategies, most recently saved or renamed first. An API key needs READ_STRATEGIES and must be scoped to the main account."
@@ -5539,6 +5575,8 @@ service StrategiesService {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
+    option (polyester.api.error_codes) = "STRATEGY_NOT_FOUND";
     option (gnostic.openapi.v3.operation) = {
       summary: "List Strategy Revisions"
       description: "List a strategy's saved drafts, newest first, with how each was saved. An API key needs READ_STRATEGIES and must be scoped to the main account."
@@ -5561,6 +5599,8 @@ service StrategiesService {
     option idempotency_level = IDEMPOTENT;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
+    option (polyester.api.error_codes) = "STRATEGY_NOT_FOUND";
     option (gnostic.openapi.v3.operation) = {
       summary: "Rename Strategy"
       description: "Rename a strategy. An API key needs DRAFT_STRATEGIES and must be scoped to the main account."
@@ -5592,6 +5632,10 @@ service StrategiesService {
     option idempotency_level = IDEMPOTENT;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "LISTING_HELD";
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
+    option (polyester.api.error_codes) = "STRATEGY_IN_USE";
+    option (polyester.api.error_codes) = "STRATEGY_NOT_FOUND";
     option (gnostic.openapi.v3.operation) = {
       summary: "Delete Strategy"
       description: "Delete a strategy and its revisions, unless a bot deployed from it is still running, a deploy proposal of it is waiting or its community listing is public or held by moderation. An API key needs DRAFT_STRATEGIES and must be scoped to the main account."
@@ -5614,6 +5658,8 @@ service StrategiesService {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
+    option (polyester.api.error_codes) = "STRATEGY_NOT_FOUND";
     option (gnostic.openapi.v3.operation) = {
       summary: "Get Strategy Notes"
       description: "Read a strategy's notes: its one-line summary and its Markdown body. An API key needs READ_STRATEGIES and must be scoped to the main account."
@@ -5644,6 +5690,11 @@ service StrategiesService {
     option idempotency_level = IDEMPOTENT;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "DRAFT_REVISION_CONFLICT";
+    option (polyester.api.error_codes) = "IDEMPOTENCY_CONFLICT";
+    option (polyester.api.error_codes) = "NOTES_REVISION_CONFLICT";
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
+    option (polyester.api.error_codes) = "STRATEGY_NOT_FOUND";
     option (gnostic.openapi.v3.operation) = {
       summary: "Save Strategy Notes"
       description: "Save a strategy's notes as their next revision. expected_notes_revision must be the notes' current revision. An API key needs DRAFT_STRATEGIES and must be scoped to the main account."
@@ -5666,6 +5717,8 @@ service StrategiesService {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
+    option (polyester.api.error_codes) = "STRATEGY_NOT_FOUND";
     option (gnostic.openapi.v3.operation) = {
       summary: "List Strategy Notes Revisions"
       description: "List a strategy's saved notes, newest first, with how each was saved. An API key needs READ_STRATEGIES and must be scoped to the main account."
@@ -5691,6 +5744,8 @@ service StrategiesService {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
+    option (polyester.api.error_codes) = "STRATEGY_NOT_FOUND";
     option (gnostic.openapi.v3.operation) = {
       summary: "List Backtests"
       description: "List a strategy's backtests, newest first, each as a headline. An API key needs READ_STRATEGIES and must be scoped to the main account."
@@ -5714,7 +5769,8 @@ service StrategiesService {
   // again and counts toward the per-minute limit.
   //
   // Errors:
-  // - INVALID_ARGUMENT: malformed request.
+  // - INVALID_ARGUMENT: malformed request, or
+  //   RUNTIME_VERSION_UNSUPPORTED for a version of a runtime no longer offered.
   // - NOT_FOUND: VERSION_NOT_FOUND.
   // - FAILED_PRECONDITION: VERSION_INVALID, also when a market of the
   //   version isn't listed on the exchange.
@@ -5728,6 +5784,11 @@ service StrategiesService {
     option idempotency_level = IDEMPOTENT;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "RUNTIME_VERSION_UNSUPPORTED";
+    option (polyester.api.error_codes) = "SCENARIO_RUN_LIMIT_REACHED";
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
+    option (polyester.api.error_codes) = "VERSION_INVALID";
+    option (polyester.api.error_codes) = "VERSION_NOT_FOUND";
     option (gnostic.openapi.v3.operation) = {
       summary: "Run Scenarios"
       description: "Run a version's behaviour examples against its code and record the results. Saving a version that validates queues a run of them; a call while it runs waits for its result, and a later call answers from its record. A run where a call takes longer than allowed or the runtime fails is returned but not recorded, so running the examples again runs them again. An API key needs DRAFT_STRATEGIES and must be scoped to the main account."
@@ -5746,13 +5807,14 @@ service StrategiesService {
   //
   // Errors:
   // - INVALID_ARGUMENT: malformed request, SETTINGS_INVALID, FUNDING_INVALID,
-  //   FUNDING_BELOW_SPEND or WINDOW_TOO_LONG.
+  //   FUNDING_BELOW_SPEND, WINDOW_TOO_LONG, or
+  //   RUNTIME_VERSION_UNSUPPORTED for a version of a runtime no longer offered.
   // - NOT_FOUND: VERSION_NOT_FOUND.
   // - FAILED_PRECONDITION: VERSION_INVALID, WINDOW_HAS_NO_DATA or
   //   NOT_BACKTESTABLE.
   // - RESOURCE_EXHAUSTED: BACKTEST_LIMIT_REACHED, for the daily limit retry
   //   after retry_after, for the limit on backtests at once retry when one
-  //   finishes; or INDICATOR_SETTINGS_LIMIT_REACHED.
+  //   finishes.
   // - ALREADY_EXISTS: IDEMPOTENCY_CONFLICT; the original backtest stands.
   // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry the same request.
   // - PERMISSION_DENIED: AUTH_API_KEY_ACCESS_DENIED when the API key's policy
@@ -5762,6 +5824,18 @@ service StrategiesService {
     option idempotency_level = IDEMPOTENT;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "BACKTEST_LIMIT_REACHED";
+    option (polyester.api.error_codes) = "FUNDING_BELOW_SPEND";
+    option (polyester.api.error_codes) = "FUNDING_INVALID";
+    option (polyester.api.error_codes) = "IDEMPOTENCY_CONFLICT";
+    option (polyester.api.error_codes) = "NOT_BACKTESTABLE";
+    option (polyester.api.error_codes) = "RUNTIME_VERSION_UNSUPPORTED";
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
+    option (polyester.api.error_codes) = "SETTINGS_INVALID";
+    option (polyester.api.error_codes) = "VERSION_INVALID";
+    option (polyester.api.error_codes) = "VERSION_NOT_FOUND";
+    option (polyester.api.error_codes) = "WINDOW_HAS_NO_DATA";
+    option (polyester.api.error_codes) = "WINDOW_TOO_LONG";
     option (gnostic.openapi.v3.operation) = {
       summary: "Start Backtest"
       description: "Start a backtest of a version over a window of past market data. An API key needs DRAFT_STRATEGIES and must be scoped to the main account."
@@ -5785,6 +5859,8 @@ service StrategiesService {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "BACKTEST_NOT_FOUND";
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (gnostic.openapi.v3.operation) = {
       summary: "Get Backtest"
       description: "Read one backtest, with its report once it is done. An API key needs READ_STRATEGIES and must be scoped to the main account."
@@ -5809,6 +5885,9 @@ service StrategiesService {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "BACKTEST_NOT_DONE";
+    option (polyester.api.error_codes) = "BACKTEST_NOT_FOUND";
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (gnostic.openapi.v3.operation) = {
       summary: "List Backtest Trades"
       description: "List every trade of a finished backtest, a page at a time. An API key needs READ_STRATEGIES and must be scoped to the main account."
@@ -5821,7 +5900,8 @@ service StrategiesService {
   // backtest a proposal of those settings attaches.
   //
   // Errors:
-  // - INVALID_ARGUMENT: malformed request or SETTINGS_INVALID.
+  // - INVALID_ARGUMENT: malformed request, SETTINGS_INVALID, or
+  //   RUNTIME_VERSION_UNSUPPORTED for a version of a runtime no longer offered.
   // - NOT_FOUND: VERSION_NOT_FOUND.
   // - FAILED_PRECONDITION: VERSION_INVALID.
   // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry.
@@ -5832,6 +5912,11 @@ service StrategiesService {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "RUNTIME_VERSION_UNSUPPORTED";
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
+    option (polyester.api.error_codes) = "SETTINGS_INVALID";
+    option (polyester.api.error_codes) = "VERSION_INVALID";
+    option (polyester.api.error_codes) = "VERSION_NOT_FOUND";
     option (gnostic.openapi.v3.operation) = {
       summary: "Explain Strategy"
       description: "Get the review summary of a version with the given settings: its money rules, settings, behaviour examples, the backtest of exactly those settings and warnings. An API key needs READ_STRATEGIES and must be scoped to the main account."
@@ -5853,14 +5938,14 @@ service StrategiesService {
   // it is recorded.
   //
   // Errors:
-  // - INVALID_ARGUMENT: malformed request, SETTINGS_INVALID, FUNDING_INVALID
-  //   or FUNDING_BELOW_SPEND.
+  // - INVALID_ARGUMENT: malformed request, SETTINGS_INVALID, FUNDING_INVALID,
+  //   FUNDING_BELOW_SPEND, or
+  //   RUNTIME_VERSION_UNSUPPORTED for a version of a runtime no longer offered.
   // - NOT_FOUND: STRATEGY_NOT_FOUND, for another account's strategy as for
   //   an unknown one; REVISION_NOT_FOUND; or FUNDING_SUBACCOUNT_NOT_FOUND.
   // - FAILED_PRECONDITION: VERSION_INVALID, SCENARIOS_FAILING,
   //   MARKET_NOT_ALLOWED, INSUFFICIENT_FUNDS, FUNDING_SOURCE_IS_BOT or
-  //   BOT_CAP_REACHED. BACKTEST_MISSING is not returned yet.
-  // - RESOURCE_EXHAUSTED: INDICATOR_SETTINGS_LIMIT_REACHED.
+  //   BOT_CAP_REACHED.
   // - ALREADY_EXISTS: IDEMPOTENCY_CONFLICT; the original proposal stands.
   // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry the same request.
   // - PERMISSION_DENIED: AUTH_API_KEY_ACCESS_DENIED when the API key's policy
@@ -5871,6 +5956,21 @@ service StrategiesService {
     option idempotency_level = IDEMPOTENT;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "BOT_CAP_REACHED";
+    option (polyester.api.error_codes) = "FUNDING_BELOW_SPEND";
+    option (polyester.api.error_codes) = "FUNDING_INVALID";
+    option (polyester.api.error_codes) = "FUNDING_SOURCE_IS_BOT";
+    option (polyester.api.error_codes) = "FUNDING_SUBACCOUNT_NOT_FOUND";
+    option (polyester.api.error_codes) = "IDEMPOTENCY_CONFLICT";
+    option (polyester.api.error_codes) = "INSUFFICIENT_FUNDS";
+    option (polyester.api.error_codes) = "MARKET_NOT_ALLOWED";
+    option (polyester.api.error_codes) = "REVISION_NOT_FOUND";
+    option (polyester.api.error_codes) = "RUNTIME_VERSION_UNSUPPORTED";
+    option (polyester.api.error_codes) = "SCENARIOS_FAILING";
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
+    option (polyester.api.error_codes) = "SETTINGS_INVALID";
+    option (polyester.api.error_codes) = "STRATEGY_NOT_FOUND";
+    option (polyester.api.error_codes) = "VERSION_INVALID";
     option (gnostic.openapi.v3.operation) = {
       summary: "Propose Deploy"
       description: "Record a deploy proposal for a revision of a strategy and get the link where the user deploys it. It never deploys or moves funds. An API key needs PROPOSE_STRATEGY_DEPLOY and must be scoped to the main account."
@@ -5902,7 +6002,8 @@ service StrategiesService {
   // the user sign it, and pass it as subaccount_authorization.
   //
   // Errors:
-  // - INVALID_ARGUMENT: malformed request.
+  // - INVALID_ARGUMENT: malformed request, or
+  //   RUNTIME_VERSION_UNSUPPORTED for a version of a runtime no longer offered.
   // - NOT_FOUND: PROPOSAL_NOT_FOUND, for another account's proposal as for
   //   an unknown one.
   // - FAILED_PRECONDITION: PROPOSAL_EXPIRED, BOT_CAP_REACHED, or
@@ -5918,6 +6019,14 @@ service StrategiesService {
     option idempotency_level = IDEMPOTENT;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.mfa_requirement) = MFA_RECENT;
+    option (polyester.api.error_codes) = "BOT_CAP_REACHED";
+    option (polyester.api.error_codes) = "MARKET_NOT_ALLOWED";
+    option (polyester.api.error_codes) = "MFA_ELEVATION_REQUIRED";
+    option (polyester.api.error_codes) = "PROPOSAL_EXPIRED";
+    option (polyester.api.error_codes) = "PROPOSAL_NOT_FOUND";
+    option (polyester.api.error_codes) = "RUNTIME_VERSION_UNSUPPORTED";
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
+    option (polyester.api.error_codes) = "SUBACCOUNT_AUTHORIZATION_REQUIRED";
     option (gnostic.openapi.v3.operation) = {
       summary: "Deploy Bot"
       description: "Deploy a deploy proposal: check it again, prepare the bot's subaccount, set its limits and trading key, and start the bot. Session only, recently MFA-elevated. Calling again continues the same deploy."
@@ -5938,6 +6047,8 @@ service StrategiesService {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "PROPOSAL_NOT_FOUND";
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (gnostic.openapi.v3.operation) = {
       summary: "Get Deploy Status"
       description: "Read the step a deploy proposal is at, and its bot once it is live. An API key needs READ_STRATEGIES and must be scoped to the main account."
@@ -5960,6 +6071,8 @@ service StrategiesService {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "PROPOSAL_NOT_FOUND";
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (gnostic.openapi.v3.operation) = {
       summary: "Get Deploy Proposal"
       description: "Read a deploy proposal as the user approves it: the version, the bot's name, its limits, its settings and its funding, with where the proposal is and when it expires. An API key needs READ_STRATEGIES and must be scoped to the main account."
@@ -5981,6 +6094,7 @@ service StrategiesService {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (gnostic.openapi.v3.operation) = {
       summary: "List Bots"
       description: "List the caller's bots, newest first. An API key needs READ_STRATEGIES and must be scoped to the main account."
@@ -6006,6 +6120,8 @@ service StrategiesService {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "BOT_NOT_FOUND";
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (gnostic.openapi.v3.operation) = {
       summary: "Get Bot"
       description: "Read one bot with its money rules, settings and recent decisions. Read its subaccount's balances, open orders and profit and loss by its subaccount ID. An API key needs READ_STRATEGIES and must be scoped to the main account."
@@ -6029,6 +6145,8 @@ service StrategiesService {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "BOT_NOT_FOUND";
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (gnostic.openapi.v3.operation) = {
       summary: "List Bot Versions"
       description: "List the versions a bot ran, newest first, with when each started and stopped. An API key needs READ_STRATEGIES and must be scoped to the main account."
@@ -6053,6 +6171,8 @@ service StrategiesService {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
+    option (polyester.api.error_codes) = "VERSION_NOT_FOUND";
     option (gnostic.openapi.v3.operation) = {
       summary: "Get Strategy Version"
       description: "Read a strategy version's manifest, code and settings form. An API key needs READ_STRATEGIES and must be scoped to the main account."
@@ -6076,6 +6196,8 @@ service StrategiesService {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "BOT_NOT_FOUND";
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (gnostic.openapi.v3.operation) = {
       summary: "List Bot Logs"
       description: "Read a bot's recent activity, oldest first: its last 20 decisions, each with the lines its call wrote, and its last 20 errors. Older entries are not kept. An API key needs READ_STRATEGIES and must be scoped to the main account."
@@ -6106,6 +6228,8 @@ service StrategiesService {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "BOT_NOT_FOUND";
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (gnostic.openapi.v3.operation) = {
       summary: "List Bot Decisions"
       description: "Page a bot's decisions that placed, cancelled or refused orders, paused the bot or failed, newest first, back to its first. Calls that did nothing are counted by List Bot Activity Hours. An API key needs READ_STRATEGIES and must be scoped to the main account."
@@ -6134,6 +6258,8 @@ service StrategiesService {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "BOT_NOT_FOUND";
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (gnostic.openapi.v3.operation) = {
       summary: "Get Bot Order Decision"
       description: "Find the decision behind one of a bot's orders by its client order ID: the call that placed it, with its reason and log lines, and the bot's calls that cancelled it. An API key needs READ_STRATEGIES and must be scoped to the main account."
@@ -6162,6 +6288,9 @@ service StrategiesService {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "BOT_NOT_FOUND";
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
+    option (polyester.api.error_codes) = "WINDOW_TOO_LONG";
     option (gnostic.openapi.v3.operation) = {
       summary: "List Bot Activity Hours"
       description: "Read a bot's decisions, fills and skipped events per UTC hour over a window of at most 744 whole hours, oldest first. Hours are kept for 400 days. An API key needs READ_STRATEGIES and must be scoped to the main account."
@@ -6200,6 +6329,10 @@ service StrategiesService {
     option idempotency_level = IDEMPOTENT;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "BOT_NOT_FOUND";
+    option (polyester.api.error_codes) = "BOT_NOT_STOPPED";
+    option (polyester.api.error_codes) = "IDEMPOTENCY_CONFLICT";
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (gnostic.openapi.v3.operation) = {
       summary: "Return Bot Funds"
       description: "Return every available balance of a stopped bot's subaccount to the owner's main account. Only the bot's owner calls it. An API key needs RETURN_STRATEGY_BOT_FUNDS and must be scoped to the main account."
@@ -6216,6 +6349,7 @@ service StrategiesService {
   // Errors:
   // - INVALID_ARGUMENT: neither or both of return_id and bot_id are set.
   // - NOT_FOUND: the caller has no such return, or no return of the bot.
+  // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry.
   // - PERMISSION_DENIED: AUTH_API_KEY_ACCESS_DENIED when the API key's policy
   //   does not grant READ_STRATEGIES or the key is scoped to a subaccount.
   // - UNAUTHENTICATED: missing or invalid credentials.
@@ -6223,6 +6357,7 @@ service StrategiesService {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (gnostic.openapi.v3.operation) = {
       summary: "Get Bot Funds Return"
       description: "Read one return of a stopped bot's funds to the owner's main account, by its return ID, or the bot's latest return by its bot ID. An API key needs READ_STRATEGIES and must be scoped to the main account."
@@ -6293,6 +6428,18 @@ service StrategiesService {
     option idempotency_level = IDEMPOTENT;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.mfa_requirement) = MFA_RECENT;
+    option (polyester.api.error_codes) = "BOT_FUNDING_CLOSED";
+    option (polyester.api.error_codes) = "BOT_NOT_FOUND";
+    option (polyester.api.error_codes) = "BOT_NOT_RUNNING";
+    option (polyester.api.error_codes) = "FUNDING_BELOW_SPEND";
+    option (polyester.api.error_codes) = "FUNDING_CHANGE_IN_PROGRESS";
+    option (polyester.api.error_codes) = "FUNDING_INVALID";
+    option (polyester.api.error_codes) = "IDEMPOTENCY_CONFLICT";
+    option (polyester.api.error_codes) = "INSUFFICIENT_FUNDS";
+    option (polyester.api.error_codes) = "MARKET_NOT_ALLOWED";
+    option (polyester.api.error_codes) = "MFA_ELEVATION_REQUIRED";
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
+    option (polyester.api.error_codes) = "SETTINGS_INVALID";
     option (gnostic.openapi.v3.operation) = {
       summary: "Add Bot Funds"
       description: "Move funds from the owner's main account into a running or paused bot's subaccount, and optionally raise its total budget. Session only, recently MFA-elevated. The change's status says when the credit is confirmed, and its delivery whether the bot received a balance update covering it."
@@ -6307,6 +6454,7 @@ service StrategiesService {
   // Errors:
   // - INVALID_ARGUMENT: neither or both of change_id and bot_id are set.
   // - NOT_FOUND: the caller has no such change, or no change of the bot.
+  // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry.
   // - PERMISSION_DENIED: AUTH_API_KEY_ACCESS_DENIED when the API key's policy
   //   does not grant READ_STRATEGIES or the key is scoped to a subaccount.
   // - UNAUTHENTICATED: missing or invalid credentials.
@@ -6314,6 +6462,7 @@ service StrategiesService {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (gnostic.openapi.v3.operation) = {
       summary: "Get Bot Funding Change"
       description: "Read one addition of funds to a bot, by its change ID, or the bot's latest by its bot ID. An API key needs READ_STRATEGIES and must be scoped to the main account."
@@ -6327,6 +6476,7 @@ service StrategiesService {
   // Errors:
   // - INVALID_ARGUMENT: a malformed request or page token.
   // - NOT_FOUND: BOT_NOT_FOUND when the caller has no such bot.
+  // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry.
   // - PERMISSION_DENIED: AUTH_API_KEY_ACCESS_DENIED when the API key's policy
   //   does not grant READ_STRATEGIES or the key is scoped to a subaccount.
   // - UNAUTHENTICATED: missing or invalid credentials.
@@ -6334,6 +6484,8 @@ service StrategiesService {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "BOT_NOT_FOUND";
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (gnostic.openapi.v3.operation) = {
       summary: "List Bot Funding Changes"
       description: "List the additions of funds to one bot, newest first. An API key needs READ_STRATEGIES and must be scoped to the main account."
@@ -6391,6 +6543,11 @@ service StrategiesService {
     option idempotency_level = IDEMPOTENT;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "BOT_ALREADY_STOPPING";
+    option (polyester.api.error_codes) = "BOT_NOT_FOUND";
+    option (polyester.api.error_codes) = "BOT_NOT_RUNNING";
+    option (polyester.api.error_codes) = "IDEMPOTENCY_CONFLICT";
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (gnostic.openapi.v3.operation) = {
       summary: "Stop Bot"
       description: "Stop a bot, handing its open orders to its subaccount or cancelling them. It reads stopping until the stop is reported complete, then stopped. An API key needs STOP_STRATEGIES and must be scoped to the main account."
@@ -6428,6 +6585,10 @@ service StrategiesService {
   //   running, a pause not yet reported to the service included;
   //   BOT_ALREADY_STOPPING while it is being stopped; BOT_NOT_RUNNING once it
   //   has stopped. Each answers before the pause is compared.
+  //   MARKET_NOT_ALLOWED, with markets, when a market the bot trades is no
+  //   longer open to bots, so funds it acquires there could not be returned.
+  //   Nothing is recorded, and the bot stays PAUSED in the same pause. Resume
+  //   it once the market is open again.
   // - ABORTED: BOT_PAUSE_ID_MISMATCH when the bot is paused, but not in the
   //   pause expected_pause_id names. Read the bot again and resume it with
   //   its current pause_id.
@@ -6442,6 +6603,14 @@ service StrategiesService {
     option idempotency_level = IDEMPOTENT;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "BOT_ALREADY_STOPPING";
+    option (polyester.api.error_codes) = "BOT_NOT_FOUND";
+    option (polyester.api.error_codes) = "BOT_NOT_PAUSED";
+    option (polyester.api.error_codes) = "BOT_NOT_RUNNING";
+    option (polyester.api.error_codes) = "BOT_PAUSE_ID_MISMATCH";
+    option (polyester.api.error_codes) = "IDEMPOTENCY_CONFLICT";
+    option (polyester.api.error_codes) = "MARKET_NOT_ALLOWED";
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (gnostic.openapi.v3.operation) = {
       summary: "Resume Bot"
       description: "Run a paused bot again, with its state, orders and price levels as it paused. It reads paused until the resumption is reported, then running. Only the bot's owner calls it. An API key needs RESUME_STRATEGY_BOTS and must be scoped to the main account."
@@ -6463,7 +6632,8 @@ service StrategiesService {
   // most 20 times per UTC day. Publishing shows the author by username.
   //
   // Errors:
-  // - INVALID_ARGUMENT: malformed request.
+  // - INVALID_ARGUMENT: malformed request, or
+  //   RUNTIME_VERSION_UNSUPPORTED for a version of a runtime no longer offered.
   // - NOT_FOUND: STRATEGY_NOT_FOUND, for another account's strategy as for
   //   an unknown one; VERSION_NOT_FOUND when no revision of the strategy
   //   saved the version.
@@ -6480,6 +6650,18 @@ service StrategiesService {
   rpc PublishStrategyVersion(PublishStrategyVersionRequest) returns (PublishStrategyVersionResponse) {
     option idempotency_level = IDEMPOTENT;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.error_codes) = "IDEMPOTENCY_CONFLICT";
+    option (polyester.api.error_codes) = "LISTING_CAP_REACHED";
+    option (polyester.api.error_codes) = "LISTING_HELD";
+    option (polyester.api.error_codes) = "PUBLISH_LIMIT_REACHED";
+    option (polyester.api.error_codes) = "RUNTIME_VERSION_UNSUPPORTED";
+    option (polyester.api.error_codes) = "SCENARIOS_FAILING";
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
+    option (polyester.api.error_codes) = "STRATEGY_NOT_FOUND";
+    option (polyester.api.error_codes) = "USERNAME_REQUIRED";
+    option (polyester.api.error_codes) = "VERSION_INVALID";
+    option (polyester.api.error_codes) = "VERSION_NOT_FOUND";
+    option (polyester.api.error_codes) = "WINDOW_HAS_NO_DATA";
     option (gnostic.openapi.v3.operation) = {
       summary: "Publish Strategy Version"
       description: "Publish a version of a strategy as its community listing, with a title, a description and types, and start its platform backtest. Session only."
@@ -6505,6 +6687,9 @@ service StrategiesService {
   rpc UnpublishStrategy(UnpublishStrategyRequest) returns (UnpublishStrategyResponse) {
     option idempotency_level = IDEMPOTENT;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.error_codes) = "LISTING_HELD";
+    option (polyester.api.error_codes) = "LISTING_NOT_FOUND";
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (gnostic.openapi.v3.operation) = {
       summary: "Unpublish Strategy"
       description: "Unpublish one of the caller's community listings. Copies already made stay. Session only."
@@ -6522,6 +6707,7 @@ service StrategiesService {
   rpc ListCommunityStrategies(ListCommunityStrategiesRequest) returns (ListCommunityStrategiesResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.public) = true;
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (gnostic.openapi.v3.operation) = {
       summary: "List Community Strategies"
       description: "List the public community listings, most recently published first, optionally only those of some types or trading some markets."
@@ -6553,6 +6739,11 @@ service StrategiesService {
   rpc ReportCommunityStrategy(ReportCommunityStrategyRequest) returns (ReportCommunityStrategyResponse) {
     option idempotency_level = IDEMPOTENT;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.error_codes) = "CANNOT_REPORT_OWN_LISTING";
+    option (polyester.api.error_codes) = "LISTING_NOT_FOUND";
+    option (polyester.api.error_codes) = "REPORT_LIMIT_REACHED";
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
+    option (polyester.api.error_codes) = "VERSION_NOT_FOUND";
     option (gnostic.openapi.v3.operation) = {
       summary: "Report Community Strategy"
       description: "Report a public community listing to moderation, with a reason and a note, about the version the reader saw. Session only."
@@ -6572,7 +6763,8 @@ service StrategiesService {
   // Errors:
   // - INVALID_ARGUMENT: malformed request.
   // - NOT_FOUND: LISTING_NOT_FOUND, for an unpublished listing as for an
-  //   unknown one.
+  //   unknown one; or STRATEGY_NOT_FOUND when the new strategy was deleted
+  //   before it was read back.
   // - FAILED_PRECONDITION: STRATEGY_CAP_REACHED; strategy_cap gives the cap.
   // - ALREADY_EXISTS: IDEMPOTENCY_CONFLICT; the original strategy stands.
   // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry the same request.
@@ -6585,6 +6777,11 @@ service StrategiesService {
     option idempotency_level = IDEMPOTENT;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "IDEMPOTENCY_CONFLICT";
+    option (polyester.api.error_codes) = "LISTING_NOT_FOUND";
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
+    option (polyester.api.error_codes) = "STRATEGY_CAP_REACHED";
+    option (polyester.api.error_codes) = "STRATEGY_NOT_FOUND";
     option (gnostic.openapi.v3.operation) = {
       summary: "Fork Strategy"
       description: "Copy a public community listing's published version into a new strategy of the caller. An API key needs FORK_STRATEGIES and must be scoped to the main account; connected apps can't fork."
@@ -6604,6 +6801,8 @@ service StrategiesService {
   rpc GetCommunityStrategy(GetCommunityStrategyRequest) returns (GetCommunityStrategyResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.public) = true;
+    option (polyester.api.error_codes) = "LISTING_NOT_FOUND";
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (gnostic.openapi.v3.operation) = {
       summary: "Get Community Strategy"
       description: "Read a public community listing with its published version's code, manifest, settings form, flow and platform backtest."
@@ -6633,6 +6832,11 @@ service StrategiesService {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "RUNTIME_VERSION_UNSUPPORTED";
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
+    option (polyester.api.error_codes) = "SETTINGS_INVALID";
+    option (polyester.api.error_codes) = "VERSION_INVALID";
+    option (polyester.api.error_codes) = "VERSION_NOT_FOUND";
     option (gnostic.openapi.v3.operation) = {
       summary: "Get Strategy Film"
       description: "Get the explanation film of one of the caller's versions with the given settings, or why there is none. A film is an illustration on simulated prices, never market history. An API key needs READ_STRATEGIES and must be scoped to the main account. Send it as POST."
@@ -6645,12 +6849,16 @@ service StrategiesService {
   // Public: it needs no sign-in. The answer is never cached by shared caches.
   //
   // Errors:
-  // - INVALID_ARGUMENT: malformed request.
+  // - INVALID_ARGUMENT: malformed request, or SETTINGS_INVALID for settings
+  //   the template's settings form refuses.
   // - NOT_FOUND: TEMPLATE_NOT_FOUND.
   // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry.
   rpc GetStrategyTemplateFilm(GetStrategyTemplateFilmRequest) returns (GetStrategyTemplateFilmResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.public) = true;
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
+    option (polyester.api.error_codes) = "SETTINGS_INVALID";
+    option (polyester.api.error_codes) = "TEMPLATE_NOT_FOUND";
     option (gnostic.openapi.v3.operation) = {
       summary: "Get Strategy Template Film"
       description: "Read the explanation film of a bot template, or why there is none."
@@ -6673,6 +6881,8 @@ service StrategiesService {
   rpc GetCommunityStrategyFilm(GetCommunityStrategyFilmRequest) returns (GetCommunityStrategyFilmResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.public) = true;
+    option (polyester.api.error_codes) = "LISTING_NOT_FOUND";
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (gnostic.openapi.v3.operation) = {
       summary: "Get Community Strategy Film"
       description: "Read the explanation film of a public community listing's published version, or why there is none."
