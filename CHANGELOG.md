@@ -3,6 +3,56 @@
 Public contract publications to `develop`, newest first. Each entry lists
 the change notes it published; read them under `changes/`.
 
+## 2026-12-22 — develop-20261222T103210Z
+
+0.94.14: REST order dry runs answer only their preview, margin orders for owner, admin and leveraged trader roles, directly returned deposits end their flow, a Telegram approval reason for a trigger changed before sending.
+
+- [2026-12-21T1154Z-orders-v1](changes/2026-12-21T1154Z-orders-v1.md): changed `orders.v1.OrdersService`. **Breaking.**
+- [2026-12-21T2220Z-orders-v1](changes/2026-12-21T2220Z-orders-v1.md): changed `orders.v1.OrdersService`, `auth.v1.SubaccountRoleService`.
+- [2026-12-21T2305Z-chain-lifecycle-v1](changes/2026-12-21T2305Z-chain-lifecycle-v1.md): changed `chain.lifecycle.v1.LifecycleReadService`, `swap.quickswap.v1.QuickSwapService`.
+- [2026-12-22T0645Z-notifications-v1](changes/2026-12-22T0645Z-notifications-v1.md): changed `notifications.v1.NotificationService`.
+
+## 2026-12-21 — develop-20261221T213456Z
+
+call auction trades and market data stream 2.0.0, dry runs on order and trigger modify and cancel, and new order, trigger and bot refusal codes and bot pause reasons.
+
+- [2026-12-14T0418Z-orders-v1](changes/2026-12-14T0418Z-orders-v1.md): changed `orders.v1.OrdersService`.
+- [2026-12-14T2151Z-triggers-v1](changes/2026-12-14T2151Z-triggers-v1.md): changed `triggers.v1.TriggersService`, `auth.v1.PolicyService`.
+- [2026-12-16T0310Z-tradews-v1](changes/2026-12-16T0310Z-tradews-v1.md): added `triggers.v1.TriggersService`.
+- [2026-12-16T0347Z-marketdata-v1](changes/2026-12-16T0347Z-marketdata-v1.md): changed `marketdata.v1.MarketDataService`, `orders.v1.OrdersReadService`, `ledger.read.v1.StatementExportService`. **Breaking.**
+- [2026-12-16T0551Z-marketdata-v1](changes/2026-12-16T0551Z-marketdata-v1.md): changed `marketdata.v1.MarketDataService`.
+- [2026-12-19T0411Z-orders-v1](changes/2026-12-19T0411Z-orders-v1.md): changed `orders.v1.OrdersService`. **Breaking.**
+- [2026-12-19T0709Z-orders-v1](changes/2026-12-19T0709Z-orders-v1.md): changed `orders.v1.OrdersService`. **Breaking.**
+- [2026-12-19T1227Z-orders-v1](changes/2026-12-19T1227Z-orders-v1.md): added `orders.v1.OrdersService`, `orders.v1.OrdersReadService`, `triggers.v1.TriggersService`.
+- [2026-12-19T1330Z-strategies-v1](changes/2026-12-19T1330Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-12-19T2048Z-privatews-v1](changes/2026-12-19T2048Z-privatews-v1.md): removed `orders.v1.OrdersReadService`. **Breaking.**
+- [2026-12-19T2236Z-triggers-v1](changes/2026-12-19T2236Z-triggers-v1.md): changed `triggers.v1.TriggersService`, `orders.v1.OrdersService`, `orders.v1.OrdersReadService`. **Breaking.**
+- [2026-12-19T2247Z-marketdata-v1](changes/2026-12-19T2247Z-marketdata-v1.md): added `marketdata.v1.MarketDataService`.
+- [2026-12-19T2313Z-strategies-v1](changes/2026-12-19T2313Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-12-19T2318Z-orders-v1](changes/2026-12-19T2318Z-orders-v1.md): changed `orders.v1.OrdersService`, `triggers.v1.TriggersService`.
+- [2026-12-19T2321Z-transfer-v1](changes/2026-12-19T2321Z-transfer-v1.md): changed `transfer.v1.InternalTransferService`, `transfer.v1.DustConversionService`.
+- [2026-12-19T2358Z-strategies-v1](changes/2026-12-19T2358Z-strategies-v1.md): removed `strategies.v1.StrategiesService`. **Breaking.**
+- [2026-12-20T0052Z-marketdata-v1](changes/2026-12-20T0052Z-marketdata-v1.md): changed `marketdata.v1.MarketDataService`.
+- [2026-12-20T0413Z-orders-v1](changes/2026-12-20T0413Z-orders-v1.md): added `orders.v1.OrdersService`.
+- [2026-12-20T0449Z-triggers-v1](changes/2026-12-20T0449Z-triggers-v1.md): changed `triggers.v1.TriggersService`, `orders.v1.OrdersReadService`.
+- [2026-12-20T0850Z-auth-v1](changes/2026-12-20T0850Z-auth-v1.md): changed `auth.v1.PolicyService`.
+- [2026-12-20T1022Z-orders-v1](changes/2026-12-20T1022Z-orders-v1.md): changed `orders.v1.OrdersService`. **Breaking.**
+- [2026-12-20T1112Z-orders-v1](changes/2026-12-20T1112Z-orders-v1.md): changed `orders.v1.OrdersService`.
+- [2026-12-20T1131Z-triggers-v1](changes/2026-12-20T1131Z-triggers-v1.md): added `triggers.v1.TriggersService`.
+- [2026-12-20T1417Z-lending-v1](changes/2026-12-20T1417Z-lending-v1.md): added `lending.v1.LendingService`, `auth.v1.PolicyService`, `auth.v1.SubaccountRoleService`.
+- [2026-12-20T1533Z-triggers-v1](changes/2026-12-20T1533Z-triggers-v1.md): added `triggers.v1.TriggersService`.
+- [2026-12-20T1556Z-orders-v1](changes/2026-12-20T1556Z-orders-v1.md): changed `orders.v1.OrdersService`, `triggers.v1.TriggersService`, `lending.v1.LendingService`.
+- [2026-12-20T1622Z-ledger-read-v1](changes/2026-12-20T1622Z-ledger-read-v1.md): changed `ledger.read.v1.LedgerReadService`.
+- [2026-12-20T1706Z-orders-v1](changes/2026-12-20T1706Z-orders-v1.md): changed `orders.v1.OrdersService`.
+- [2026-12-20T1729Z-strategies-v1](changes/2026-12-20T1729Z-strategies-v1.md): changed `strategies.v1.StrategiesService`, `notifications.v1.NotificationService`. **Breaking.**
+- [2026-12-20T2100Z-orders-v1](changes/2026-12-20T2100Z-orders-v1.md): added `orders.v1.OrdersService`.
+- [2026-12-20T2214Z-orders-v1](changes/2026-12-20T2214Z-orders-v1.md): changed `orders.v1.OrdersService`, `orders.v1.OrdersReadService`.
+- [2026-12-20T2225Z-strategies-v1](changes/2026-12-20T2225Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-12-20T2254Z-strategies-v1](changes/2026-12-20T2254Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-12-20T2355Z-strategies-v1](changes/2026-12-20T2355Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+- [2026-12-21T0800Z-orders-v1](changes/2026-12-21T0800Z-orders-v1.md): added `orders.v1.OrdersService`.
+- [2026-12-21T0828Z-orders-v1](changes/2026-12-21T0828Z-orders-v1.md): added `orders.v1.OrdersService`, `triggers.v1.TriggersService`.
+
 ## 2026-12-19 — develop-20261219T174735Z
 
 typed strategy records, full-window backtest results, TWAP jitter, market overview row versions, zipped-asset supply groups and borrow permissions.

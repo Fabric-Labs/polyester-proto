@@ -6,12 +6,13 @@ import "buf/validate/validate.proto";
 import "google/protobuf/timestamp.proto";
 import "marketdata/v1/asset_info.proto";
 import "polyester/api/options.proto";
+import "polyester/type/v1/u128.proto";
 
 option go_package = "github.com/Fabric-Labs/polyester-sdk-go/gen/marketdata/v1;marketdatav1";
 
 // SideFilter controls which aggressor side of trades to return.
 enum SideFilter {
-  // Return trades from both BUY and SELL aggressors.
+  // Return all prints, including auctions. BUY and SELL exclude auctions.
   SIDE_UNSPECIFIED = 0;
 
   // Return trades where the taker/aggressor was buying the base asset.
@@ -56,13 +57,17 @@ enum Timeframe {
 
 // GetTradesRequest selects recent public trades for one spot market.
 //
-// Results are ordered newest-first by execution timestamp, with match_id as a
+// Results are ordered newest-first by execution timestamp, with last_trade_id as a
 // tie-breaker. When both start_time and end_time are set, both bounds are
 // inclusive.
 //
 // With after_trade_id set, the request instead walks the symbol's trades by
-// trade identifier (match_id), oldest first and gap-free, to backfill trades
+// trade identifier (last_trade_id), oldest first and gap-free, to backfill trades
 // missed on a live stream: see after_trade_id.
+//
+// With through_trade_id set, the request instead returns the symbol's newest
+// trades at or before one trade identifier, newest first and gap-free: see
+// through_trade_id.
 message GetTradesRequest {
   option (buf.validate.message).cel = {
     id: "get_trades.time_range_valid"
@@ -78,6 +83,11 @@ message GetTradesRequest {
     id: "get_trades.after_trade_id_exclusive"
     message: "after_trade_id cannot be combined with start_time, end_time, side or page_token"
     expression: "!has(this.after_trade_id) || (!has(this.start_time) && !has(this.end_time) && this.side == 0 && this.page_token == '')"
+  };
+  option (buf.validate.message).cel = {
+    id: "get_trades.through_trade_id_exclusive"
+    message: "through_trade_id cannot be combined with after_trade_id, start_time, end_time or side"
+    expression: "!has(this.through_trade_id) || (!has(this.after_trade_id) && !has(this.start_time) && !has(this.end_time) && this.side == 0)"
   };
 
   // Stable numeric pair id from GetSpotConfig.
@@ -100,11 +110,15 @@ message GetTradesRequest {
 
   // Opaque keyset cursor from a previous response. The cursor is exclusive and
   // bound to symbol, time bounds, side filter, and newest-first sort order.
+  // With through_trade_id, it is bound to symbol and through_trade_id instead:
+  // send it with the same through_trade_id. A page_token from another
+  // request, or one that names no trade of this request, fails with
+  // invalid_argument (PAGE_TOKEN_INVALID).
   string page_token = 6 [(buf.validate.field).string.max_len = 512];
 
   // Exclusive trade-identifier cursor for gap-free backfill. When set, the
-  // results are the symbol's trades with match_id greater than
-  // after_trade_id, ascending by match_id, up to limit, and only trades at or
+  // results are the symbol's trades with last_trade_id greater than
+  // after_trade_id, ascending by last_trade_id, up to limit, and only trades at or
   // below the response's complete_through_trade_id: every page is gap-free.
   // Trade identifiers order trades across epochs too, so a walk crosses
   // epoch ends without a gap. The inclusive maximum is 9223372036854775807.
@@ -112,6 +126,20 @@ message GetTradesRequest {
   // next_after_trade_id. Cannot be combined with start_time, end_time, side
   // or page_token.
   optional uint64 after_trade_id = 7;
+
+  // Inclusive trade-identifier bound for reading back from a known trade.
+  // When set, the results are the symbol's newest trades whose
+  // first_trade_id is at or below through_trade_id, newest first, up to
+  // limit. A trade whose range from first_trade_id to last_trade_id contains
+  // through_trade_id is included. Trade identifiers order trades across
+  // epochs too, so a page can continue into an earlier epoch. Pages are
+  // gap-free: no trade at or below through_trade_id is skipped. Pass 0 for
+  // an empty page. The inclusive maximum is 9223372036854775807. A value
+  // newer than the trades available yet fails with unavailable: retry with
+  // backoff. Continue with the response's next_page_token and the same
+  // through_trade_id. Cannot be combined with after_trade_id, start_time,
+  // end_time or side.
+  optional uint64 through_trade_id = 8;
 }
 
 // MarketTrade is one public trade print represented with scaled integers.
@@ -121,14 +149,34 @@ message MarketTrade {
   // Stable numeric pair id from GetSpotConfig.
   uint32 symbol_id = 1;
 
-  // Stable trade id within the symbol, suitable for pagination and de-duplication.
-  // Trades in epoch e have contiguous ids starting at (e-1) * 2^47 + 1.
-  // The epoch is (match_id >> 47) + 1.
-  uint64 match_id = 2;
+  // How this print was executed.
+  enum TradeType {
+    // Not set.
+    TRADE_TYPE_UNSPECIFIED = 0;
+    // A single match in continuous trading.
+    CONTINUOUS = 1;
+    // A call auction at one price.
+    AUCTION = 2;
+  }
 
-  // True when the taker/aggressor bought the base asset; false when the
-  // taker/aggressor sold the base asset.
-  bool is_buy = 3;
+  // Side that took liquidity, if any.
+  enum AggressorSide {
+    // Not set.
+    AGGRESSOR_SIDE_UNSPECIFIED = 0;
+    // The aggressor bought base.
+    BUY = 1;
+    // The aggressor sold base.
+    SELL = 2;
+    // Neither side took liquidity in the auction.
+    NONE = 3;
+  }
+
+  // Inclusive last match ID. Within a symbol this is the replacement key.
+  // The epoch is (last_trade_id >> 47) + 1.
+  uint64 last_trade_id = 2;
+
+  // NONE for auctions. BUY or SELL for continuous trades.
+  AggressorSide aggressor_side = 3;
 
   // Trade price in quote-asset units scaled by 1e9.
   int64 price_ticks = 4;
@@ -139,14 +187,23 @@ message MarketTrade {
 
   // Trade execution timestamp, in nanoseconds since the Unix epoch (UTC).
   uint64 ts_ns = 6;
+
+  // Inclusive first match ID, equal to last_trade_id for a single match.
+  // Within an epoch this follows the previous print's last_trade_id by one.
+  // The first print of epoch e starts at (e-1) * 2^47 + 1.
+  uint64 first_trade_id = 7;
+
+  // An auction normally produces one print. If the total exceeds int64,
+  // consecutive prints at the same price cover disjoint whole matches.
+  TradeType trade_type = 8;
 }
 
 // MarketTradeBatch is one realtime publication on a symbol's public trade
 // stream: every trade queued for the stream when it was sent, at most 256 and
 // at most 64 KiB, in execution order.
 //
-// match_id identifies a trade. Apply trades in array order and in publication
-// order; a trade whose match_id was already received replaces the earlier copy.
+// last_trade_id identifies a trade. Apply trades in array order and in publication
+// order; a trade whose last_trade_id was already received replaces the earlier copy.
 // When the subscription reports that missed publications could not be
 // recovered, reload recent trades over REST.
 message MarketTradeBatch {
@@ -162,23 +219,25 @@ message TradeEpochEnd {
   // The epoch.
   uint64 epoch = 1;
 
-  // match_id of the epoch's last trade; (epoch-1) * 2^47 when the epoch
+  // last_trade_id of the epoch's last trade; (epoch-1) * 2^47 when the epoch
   // ended without trades.
   uint64 last_trade_id = 2;
 }
 
 // GetTradesResponse contains public trades for one spot market.
 message GetTradesResponse {
-  // Trades ordered newest-first by execution timestamp, with match_id as a
-  // tie-breaker; with after_trade_id, ascending by match_id.
+  // Trades ordered newest-first by execution timestamp, with last_trade_id as a
+  // tie-breaker; with after_trade_id, ascending by last_trade_id. With
+  // through_trade_id, newest first.
   repeated MarketTrade trades = 1;
 
   // Opaque cursor for the next page. Empty when no more results exist, and
-  // always empty with after_trade_id.
+  // always empty with after_trade_id. With through_trade_id, it continues
+  // with the next older trades.
   string next_page_token = 2 [(buf.validate.field).string.max_len = 512];
 
   // Set only with after_trade_id; 0 otherwise. Every trade of the symbol
-  // with match_id at or below this value exists and is returned by this
+  // with last_trade_id at or below this value exists and is returned by this
   // method. Identifiers in that range that no trade has, the rest of an
   // ended epoch and every identifier below a later epoch's first, are
   // covered too. Newer trades may exist that are not available here yet; it
@@ -187,7 +246,7 @@ message GetTradesResponse {
 
   // Set only with after_trade_id; 0 otherwise. The after_trade_id of the
   // next call; it never moves backwards. On a full page (limit trades) it is
-  // the last trade's match_id. Otherwise it is the greater of after_trade_id
+  // the last trade's last_trade_id. Otherwise it is the greater of after_trade_id
   // and complete_through_trade_id, so a walk progresses across epoch ends
   // and empty epochs without trades to carry it. When it equals the
   // request's after_trade_id, nothing newer is available yet: retry later
@@ -942,6 +1001,130 @@ message GetPriceBandResponse {
   LivePriceBand band = 1;
 }
 
+// LiveAuction is one pair's call auction state as of as_of_ts_ns. While a
+// call auction runs, the pair collects limit orders without matching them,
+// then matches them all at one price when the auction closes. The pair's
+// status in GetSpotConfig stays ENABLED throughout: show the pair as in an
+// auction while phase is `COLLECTING` or `EXTENDED`.
+//
+// The indicative price and quantities are an advisory estimate, recomputed
+// about once a second from the orders collected so far, not a firm price:
+// label them as indicative. The auction's own match decides the price when
+// it closes. REST responses render prices and quantities as decimal strings
+// and times as RFC 3339 timestamps.
+//
+// GetAuction returns a state confirmed current; the auction streams also send
+// phase `UNKNOWN`, once, when the state lapses.
+message LiveAuction {
+  // Phase is where the pair's call auction stands.
+  enum Phase {
+    // Never returned.
+    PHASE_UNSPECIFIED = 0;
+    // A call auction is collecting orders until its close time.
+    COLLECTING = 1;
+    // A call auction could not match at its close and goes on collecting
+    // with a wider price range, until a later close time.
+    EXTENDED = 2;
+    // No call auction is in progress: the last one ended, or the pair has
+    // had none. The pair trades continuously, as its status says.
+    CLOSED = 3;
+    // No auction state was confirmed current within the last 5 seconds: do
+    // not rely on the state received before, and do not read it as CLOSED.
+    // Only the auction streams send it, once, when the state lapses;
+    // GetAuction answers AUCTION_STALE or AUCTION_UNKNOWN instead, which
+    // means the same. An UNKNOWN state has no close time or indicative price,
+    // zero quantities and imbalance side NONE. Its epoch, update ID and as-of
+    // time are those of the last confirmation of the state it replaces, 0
+    // when there was none, and its valid-until time equals its as-of time.
+    UNKNOWN = 4;
+  }
+
+  // ImbalanceSide is the side with more quantity than the indicative price
+  // can match.
+  enum ImbalanceSide {
+    // Never returned.
+    IMBALANCE_SIDE_UNSPECIFIED = 0;
+    // Buy orders exceed sell orders at the indicative price.
+    BUY = 1;
+    // Sell orders exceed buy orders at the indicative price.
+    SELL = 2;
+    // The quantities balance, or no price clears, or no call auction is in
+    // progress.
+    NONE = 3;
+  }
+
+  // Stable numeric pair id from GetSpotConfig.
+  uint32 symbol_id = 1;
+
+  // The call auction's phase. `UNKNOWN` is sent only on the auction streams,
+  // once, when the state lapses; GetAuction never returns it.
+  Phase phase = 2;
+
+  // When the call auction is scheduled to close and match, in nanoseconds
+  // since the Unix epoch (UTC). It moves later when the auction is extended.
+  // Set only when `phase` is `COLLECTING` or `EXTENDED`.
+  optional uint64 close_ts_ns = 3;
+
+  // The price the auction would match at if it closed now, in quote-asset
+  // units scaled by 1e9. Absent when no price clears, for example while no
+  // buy and sell orders cross, and when no call auction is in progress.
+  optional int64 indicative_price_ticks = 4;
+
+  // The base-asset quantity that would match at the indicative price, scaled
+  // by the pair's base_quantity_scale from GetSpotConfig. Zero when no price
+  // clears.
+  polyester.type.v1.U128 executable_qty_scaled = 5;
+
+  // The base-asset quantity on imbalance_side that would stay unmatched at
+  // the indicative price, scaled by the pair's base_quantity_scale from
+  // GetSpotConfig. Zero when imbalance_side is `NONE`.
+  polyester.type.v1.U128 imbalance_qty_scaled = 6;
+
+  // The side with more quantity than the indicative price can match.
+  ImbalanceSide imbalance_side = 7;
+
+  // The epoch of the pair's order book this state describes. It never
+  // decreases, but at a reset (as_of_ts_ns), and a state of a greater epoch
+  // is newer. Compare update_id only within one epoch. Zero when no call auction of the pair is on
+  // record: it has had none, or its last one was dropped (GetAuction).
+  uint64 epoch = 8;
+
+  // The order book update this state describes. Compare it only within one
+  // epoch: a greater value is newer. Two states with the same epoch and
+  // update ID can differ, as when an estimate completes between two order
+  // book updates: the later as_of_ts_ns is the newer one, never a conflict.
+  // Zero when no call auction of the pair is on record.
+  uint64 update_id = 9;
+
+  // When the state was last confirmed current, in nanoseconds since the Unix
+  // epoch (UTC). For CLOSED, the time the pair's price band was last
+  // confirmed current: a call auction that started by then would have been
+  // reported. Keep the state with the greatest epoch, then update ID, then
+  // as-of time; at an equal one, UNKNOWN replaces the state, and a later
+  // confirmation replaces UNKNOWN. A state whose epoch and update ID are both
+  // 0 is a reset: it replaces whatever state is held, and ordering resumes
+  // from it.
+  uint64 as_of_ts_ns = 10;
+
+  // Exactly 5 seconds after `as_of_ts_ns`. After it, treat the state as
+  // unknown, not as CLOSED, and read it again.
+  uint64 valid_until_ts_ns = 11;
+}
+
+// GetAuctionRequest selects one spot pair.
+message GetAuctionRequest {
+  // Stable numeric pair id from GetSpotConfig.
+  uint32 symbol_id = 1 [(buf.validate.field).uint32.gt = 0];
+}
+
+// GetAuctionResponse carries the pair's live call auction state.
+message GetAuctionResponse {
+  // The pair's call auction state, confirmed current within the last 5
+  // seconds. GetAuction never returns an UNKNOWN state: it refuses one. The
+  // auction streams send this message with an UNKNOWN state too.
+  LiveAuction auction = 1;
+}
+
 // ErrorDetail is attached to a ConnectRPC error the caller can correct:
 // BAD_REQUEST, INVALID_ARGUMENT, UNKNOWN_SYMBOL, NOT_FOUND and
 // PAGE_TOKEN_INVALID. The error message is the stable error code; branch on
@@ -974,6 +1157,8 @@ service MarketDataService {
   // inclusive time-range, and opaque keyset pagination filters. With
   // after_trade_id, it walks the symbol's trades by trade identifier,
   // oldest first and gap-free, to backfill trades missed on a live stream.
+  // With through_trade_id, it returns the newest trades at or before one
+  // trade identifier, newest first and gap-free.
   // A bad page_token fails with invalid_argument (PAGE_TOKEN_INVALID).
   rpc GetTrades(GetTradesRequest) returns (GetTradesResponse) {
     option (polyester.api.public) = true;
@@ -1022,6 +1207,24 @@ service MarketDataService {
   // (PRICE_BAND_UNKNOWN). Retry after a second. An unknown symbol_id fails with
   // not_found (UNKNOWN_SYMBOL).
   rpc GetPriceBand(GetPriceBandRequest) returns (GetPriceBandResponse) {
+    option (polyester.api.public) = true;
+  }
+
+  // Retrieve a spot pair's live call auction state: its phase, when it
+  // closes, and the indicative price and quantities it would match at now.
+  // Never cached. A call auction in progress is returned only when it was
+  // confirmed current within the last 5 seconds. A pair with no call auction
+  // in progress answers CLOSED, but only while its price band is current, as
+  // GetPriceBand would return it. Otherwise the call fails with unavailable,
+  // and its error code tells a state that went stale (AUCTION_STALE) from one
+  // that is not known (AUCTION_UNKNOWN): never read either as CLOSED. Retry
+  // after a second. A call auction whose close time or last confirmation is
+  // more than 5 seconds old, its end not confirmed, is stale
+  // (AUCTION_STALE), and the auction streams send UNKNOWN once. Once both are
+  // more than 60 seconds old, the call auction is no longer on record and the
+  // pair answers as one with no call auction in progress. An unknown
+  // symbol_id fails with not_found (UNKNOWN_SYMBOL).
+  rpc GetAuction(GetAuctionRequest) returns (GetAuctionResponse) {
     option (polyester.api.public) = true;
   }
 }

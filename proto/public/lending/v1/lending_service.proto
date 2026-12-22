@@ -14,7 +14,7 @@ option (gnostic.openapi.v3.document) = {
   tags: [
     {
       name: "Lending"
-      description: "Supply to a lending pool from the free balance, withdraw from it back to the free balance, and cancel a queued withdrawal."
+      description: "Supply to a lending pool from the free balance, withdraw from it back to the free balance, cancel a queued withdrawal, and repay what the account has borrowed from a pool."
     }
   ]
 };
@@ -43,7 +43,7 @@ message SupplyRequest {
   // The client's identifier of this request: 1 to 64 ASCII characters using
   // letters, digits, period, underscore, colon, slash or hyphen, not
   // starting with "yr:", which is reserved. It names one request of the
-  // account for ever, across every pool and both commands: never use one
+  // account for ever, across every pool and every command: never use one
   // twice. Send a copy of a request under the same request_id and the same
   // terms, not_after included: a copy never takes effect twice.
   string request_id = 5 [
@@ -158,9 +158,73 @@ message CancelWithdrawalRequest {
 // in full. The request lookup reads it.
 message CancelWithdrawalResponse {}
 
+// RepayRequest repays what the account has borrowed from one lending pool,
+// from the account's free balance: an amount, or all of it.
+message RepayRequest {
+  // Subaccount that repays; omit for the caller's root account. Above 0
+  // when set.
+  optional fixed64 subaccount_id = 1 [
+    (polyester.api.id_kind) = ID_KIND_ACCOUNT,
+    (buf.validate.field).fixed64.gt = 0
+  ];
+  // Asset of the pool: an asset ID above 0 and below 2^29.
+  uint32 asset_id = 2 [(buf.validate.field).uint32 = {
+    gt: 0
+    lt: 536870912
+  }];
+  // Kind of the pool. Required.
+  PoolKind pool_kind = 3 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).enum.defined_only = true
+  ];
+  // What to repay. Exactly one is required.
+  oneof amount {
+    option (buf.validate.oneof).required = true;
+    // Amount to repay, in whole units of the asset scaled by 10^18. Above
+    // 0. The amount leaves the free balance when the request is taken. The
+    // pool takes what the account owes it, at most this amount, interest
+    // first and then principal, and what it does not take returns to the
+    // free balance.
+    polyester.type.v1.U128 amount_e18 = 4;
+    // Repay everything the account owes the pool. Only true is accepted. A
+    // repay of all pays the whole debt or is refused: it never leaves a
+    // part of the debt unpaid. To pay as much as the free balance allows
+    // when it is less than the debt, repay an amount instead.
+    bool all = 5 [(buf.validate.field).bool.const = true];
+  }
+  // The client's identifier of this request, as SupplyRequest.request_id
+  // says: 1 to 64 ASCII characters, not starting with "yr:", never used
+  // twice.
+  string request_id = 6 [
+    (buf.validate.field).string.min_len = 1,
+    (buf.validate.field).string.max_len = 64,
+    (buf.validate.field).string.pattern = "^[A-Za-z0-9._:/-]+$"
+  ];
+  // Deadline of the request, inclusive, as SupplyRequest.not_after says.
+  // Required, and at most 15 minutes after the moment the request is taken.
+  // A repay of all sets aside what the account can owe up to this deadline,
+  // so a nearer deadline sets aside less.
+  google.protobuf.Timestamp not_after = 7 [(buf.validate.field).required = true];
+}
+
+// RepayResponse says the repay was taken. What it sets aside leaves the
+// free balance at once; the pool's outcome follows. Read what the account
+// still owes with the lending account read.
+message RepayResponse {
+  // Public ID of this request, one per request taken. Unique within the
+  // account only. Under another account, the caller's own included, it
+  // names no request.
+  fixed64 lending_request_id = 1 [(polyester.api.id_kind) = ID_KIND_LENDING_REQUEST];
+  // When the request was taken.
+  google.protobuf.Timestamp admitted_at = 2;
+}
+
 // LendingService supplies to and withdraws from the lending pools with the
-// account's Trading balance. Each command answers whether the request was
-// taken, not its outcome: the outcome is read with the request lookup.
+// account's Trading balance, and repays what the account has borrowed from
+// them. Each command answers whether the request was taken, not its
+// outcome: the outcome of a supply, a withdrawal or a cancel is read with
+// the request lookup, and what a repay left owed with the lending account
+// read.
 //
 // A request is taken at most once, and only at or before its not_after.
 // To retry an unanswered request, use the same request_id and terms.
@@ -177,9 +241,9 @@ message CancelWithdrawalResponse {}
 // POSITION_REVISION_EXHAUSTED), or the lookup answers NO_EFFECT or
 // ADMITTED with POOL_REFUSED.
 //
-// Supply and withdraw move funds between the account's own free balance and
-// a pool, never off the platform: like placing an order they need no
-// step-up.
+// Supply, withdraw and repay move funds between the account's own free
+// balance and a pool, never off the platform: like placing an order they
+// need no step-up.
 service LendingService {
   option (polyester.api.docs_group) = "lending";
 
@@ -301,6 +365,59 @@ service LendingService {
     option (gnostic.openapi.v3.operation) = {
       summary: "Cancel a queued withdrawal"
       description: "Cancel the queued part of one withdrawal, named by its public ID. The outcome is the withdrawal's, read with the request lookup."
+      tags: "Lending"
+    };
+  }
+
+  // Repay what the account has borrowed from one lending pool, from the
+  // account's free balance: an amount, or all of it. Repaying an amount,
+  // the pool takes what the account owes it, at most the amount, interest
+  // first and then principal, and the rest returns to the free balance.
+  // Repaying all, the whole debt is paid or the request is refused: no part
+  // of the debt is left unpaid.
+  //
+  // The answer says whether the request was taken. Read what the account
+  // still owes with the lending account read: the request lookup does not
+  // return a repay.
+  //
+  // Needs the LENDING_REPAY action (owner, admin, treasury, leveraged
+  // trader and trader roles), from a session or an API key.
+  //
+  // Errors: as Supply, and INSUFFICIENT_FUNDS when the free balance does
+  // not cover the amount, or a repay of all finds no debt recorded for the
+  // account in the pool yet, or no free balance to repay with;
+  // POOL_UNAVAILABLE also when a repay of all cannot be sized up to its
+  // not_after: once that not_after has passed, send the intent as a new
+  // request with a nearer one;
+  // REPAY_ALREADY_OPEN when another repay of the account is open on the
+  // same pool: keep this request and send it again once that repay has
+  // ended. A copy of the open repay, under its own request_id and terms,
+  // is answered as it was. After any of these the request stays alive
+  // until its not_after: do not send the intent under a new request_id
+  // before then.
+  rpc Repay(RepayRequest) returns (RepayResponse) {
+    option (polyester.api.error_codes) = "NOT_AFTER_REQUIRED";
+    option (polyester.api.error_codes) = "NOT_AFTER_TOO_FAR";
+    option (polyester.api.error_codes) = "REQUEST_EXPIRED";
+    option (polyester.api.error_codes) = "REQUEST_ID_CONFLICT";
+    option (polyester.api.error_codes) = "REQUEST_ID_IN_USE";
+    option (polyester.api.error_codes) = "POSITION_REVISION_EXHAUSTED";
+    option (polyester.api.error_codes) = "INSUFFICIENT_FUNDS";
+    option (polyester.api.error_codes) = "POOL_UNAVAILABLE";
+    option (polyester.api.error_codes) = "REPAY_ALREADY_OPEN";
+    option (polyester.api.error_codes) = "REQUEST_RECEIPTS_EXHAUSTED";
+    option (polyester.api.error_codes) = "POSITIONS_FULL";
+    option (polyester.api.error_codes) = "REQUEST_IN_PROGRESS";
+    option (polyester.api.error_codes) = "OVERLOADED";
+    option (polyester.api.error_codes) = "OUTCOME_UNKNOWN";
+    option (polyester.api.error_codes) = "RATE_LIMIT_EXCEEDED";
+    option (polyester.api.error_codes) = "SYSTEM_RATE_LIMITED";
+    option (polyester.api.error_codes) = "RATE_LIMIT_POLICY_UNAVAILABLE";
+    option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.authentication_methods) = API_KEY;
+    option (gnostic.openapi.v3.operation) = {
+      summary: "Repay a lending pool"
+      description: "Repay an amount, or all, of what the account has borrowed from one lending pool, from the account's free balance. The answer says whether the request was taken; what the account still owes is read with the lending account read."
       tags: "Lending"
     };
   }

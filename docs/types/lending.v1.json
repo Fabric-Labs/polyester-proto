@@ -494,7 +494,7 @@
           {
             "name": "NOT_AFTER_REQUIRED",
             "number": 12,
-            "doc": "The supply or withdrawal carried no not_after. Every copy of it is\n refused the same way, so it never took effect: send the intent again at\n once, with a deadline. InvalidArgument."
+            "doc": "The supply, withdrawal or repay carried no not_after. Every copy of it\n is refused the same way, so it never took effect: send the intent again\n at once, with a deadline. InvalidArgument."
           },
           {
             "name": "NOT_AFTER_TOO_FAR",
@@ -524,17 +524,17 @@
           {
             "name": "POSITION_REVISION_EXHAUSTED",
             "number": 18,
-            "doc": "The position's revision count, or the account's count of lending\n requests taken, has reached its bound, so the position, or the account,\n takes no further supply or withdrawal. Nothing moved. Final.\n FailedPrecondition."
+            "doc": "The position's revision count, or the account's count of lending\n requests taken, has reached its bound, so the position, or the account,\n takes no further supply, withdrawal or repay. Nothing moved. Final.\n FailedPrecondition."
           },
           {
             "name": "POOL_UNAVAILABLE",
             "number": 19,
-            "doc": "The pool cannot take a request now: its current state is not known yet.\n Nothing was taken; the request stays alive until its not_after, and the\n same request may be sent again. Unavailable."
+            "doc": "The pool cannot take a request now: its current state is not known yet.\n A repay of all is answered this too when what the account owes cannot\n be sized up to the request's not_after: once that not_after has\n passed, a new request with a nearer one can be sized. Nothing was\n taken; the request stays alive until its not_after, and the same\n request may be sent again. Unavailable."
           },
           {
             "name": "INSUFFICIENT_FUNDS",
             "number": 20,
-            "doc": "The free balance does not cover the supply, or the free part of the\n position does not cover the withdrawal, or a withdrawal of everything\n found nothing free. A withdrawal is answered POOL_STATE_BEHIND instead\n while a supply of the account into the same pool has not reached its\n position yet. Nothing was taken, and the refusal is not final: the\n request stays alive until its not_after, and a later delivery of it can\n still take effect. Send the same request_id and terms again, and do not\n send the intent under a new request_id before then. FailedPrecondition."
+            "doc": "The free balance does not cover the supply, or the free part of the\n position does not cover the withdrawal, or a withdrawal of everything\n found nothing free. A withdrawal is answered POOL_STATE_BEHIND instead\n while a supply of the account into the same pool has not reached its\n position yet. For a repay: the free balance does not cover the amount,\n or a repay of all found no debt recorded for the account in the pool\n yet, or no free balance to repay with. Nothing was taken, and the\n refusal is not final: the request stays alive until its not_after, and\n a later delivery of it can still take effect. Send the same request_id\n and terms again, and do not send the intent under a new request_id\n before then. FailedPrecondition."
           },
           {
             "name": "REQUEST_RECEIPTS_EXHAUSTED",
@@ -564,7 +564,7 @@
           {
             "name": "RATE_LIMIT_EXCEEDED",
             "number": 29,
-            "doc": "The account's request rate limit, which lending commands share with\n order entry, is exhausted. Nothing was taken: send the same request\n again later, before its not_after. ResourceExhausted."
+            "doc": "The account's request rate limit, which lending commands share with\n order entry, is exhausted, or the share of the venue's admission rate\n its main account and its subaccounts hold together is. Nothing was\n taken: send the same request again later, before its not_after.\n ResourceExhausted."
           },
           {
             "name": "SYSTEM_RATE_LIMITED",
@@ -590,6 +590,11 @@
             "name": "ACCOUNT_STATE_UNAVAILABLE",
             "number": 34,
             "doc": "The account's lending figures cannot be read at one point in time right\n now. Nothing is wrong with the account. Ask again shortly. Unavailable."
+          },
+          {
+            "name": "REPAY_ALREADY_OPEN",
+            "number": 35,
+            "doc": "Another repay of the account is still open on the same pool. One repay\n per account and pool is taken at a time, so that two never pay the same\n debt twice. Nothing was taken for this request, and the open repay is\n unchanged. The request stays alive until its not_after: keep its\n request_id and terms, and send it again once the open repay has ended.\n A copy of the open repay itself, under its own request_id and terms, is\n answered as that repay was. Unavailable."
           }
         ]
       }
@@ -3738,6 +3743,140 @@
       }
     },
     {
+      "name": "lending.v1.RepayRequest",
+      "kind": "message",
+      "doc": "RepayRequest repays what the account has borrowed from one lending pool,\n from the account's free balance: an amount, or all of it.",
+      "message": {
+        "oneofs": [
+          {
+            "name": "amount",
+            "required": true,
+            "fields": [
+              "amount_e18",
+              "all"
+            ]
+          }
+        ],
+        "fields": [
+          {
+            "idKind": "acc",
+            "name": "subaccount_id",
+            "jsonName": "subaccountId",
+            "number": 1,
+            "doc": "Subaccount that repays; omit for the caller's root account. Above 0\n when set.\n\nPublic ID. ConnectRPC carries it as fixed64 (a decimal string in JSON).",
+            "protoScalar": "fixed64",
+            "jsonType": "string",
+            "format": "uint64",
+            "validate": {
+              "number": {
+                "gt": "0"
+              }
+            }
+          },
+          {
+            "name": "asset_id",
+            "jsonName": "assetId",
+            "number": 2,
+            "doc": "Asset of the pool: an asset ID above 0 and below 2^29.",
+            "protoScalar": "uint32",
+            "jsonType": "integer",
+            "format": "uint32",
+            "validate": {
+              "number": {
+                "gt": "0",
+                "lt": "536870912"
+              }
+            }
+          },
+          {
+            "name": "pool_kind",
+            "jsonName": "poolKind",
+            "number": 3,
+            "doc": "Kind of the pool. Required.",
+            "protoRef": "lending.v1.PoolKind",
+            "validate": {
+              "required": true,
+              "enum": {
+                "definedOnly": true
+              }
+            }
+          },
+          {
+            "name": "amount_e18",
+            "jsonName": "amountE18",
+            "number": 4,
+            "doc": "Amount to repay, in whole units of the asset scaled by 10^18. Above\n 0. The amount leaves the free balance when the request is taken. The\n pool takes what the account owes it, at most this amount, interest\n first and then principal, and what it does not take returns to the\n free balance.",
+            "protoRef": "polyester.type.v1.U128",
+            "oneof": "amount"
+          },
+          {
+            "name": "all",
+            "jsonName": "all",
+            "number": 5,
+            "doc": "Repay everything the account owes the pool. Only true is accepted. A\n repay of all pays the whole debt or is refused: it never leaves a\n part of the debt unpaid. To pay as much as the free balance allows\n when it is less than the debt, repay an amount instead.",
+            "protoScalar": "bool",
+            "jsonType": "boolean",
+            "oneof": "amount"
+          },
+          {
+            "name": "request_id",
+            "jsonName": "requestId",
+            "number": 6,
+            "doc": "The client's identifier of this request, as SupplyRequest.request_id\n says: 1 to 64 ASCII characters, not starting with \"yr:\", never used\n twice.",
+            "protoScalar": "string",
+            "jsonType": "string",
+            "validate": {
+              "string": {
+                "minLen": 1,
+                "maxLen": 64,
+                "pattern": "^[A-Za-z0-9._:/-]+$"
+              }
+            }
+          },
+          {
+            "name": "not_after",
+            "jsonName": "notAfter",
+            "number": 7,
+            "doc": "Deadline of the request, inclusive, as SupplyRequest.not_after says.\n Required, and at most 15 minutes after the moment the request is taken.\n A repay of all sets aside what the account can owe up to this deadline,\n so a nearer deadline sets aside less.",
+            "protoRef": "google.protobuf.Timestamp",
+            "jsonType": "string",
+            "format": "date-time",
+            "validate": {
+              "required": true
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "lending.v1.RepayResponse",
+      "kind": "message",
+      "doc": "RepayResponse says the repay was taken. What it sets aside leaves the\n free balance at once; the pool's outcome follows. Read what the account\n still owes with the lending account read.",
+      "message": {
+        "fields": [
+          {
+            "idKind": "lrq",
+            "name": "lending_request_id",
+            "jsonName": "lendingRequestId",
+            "number": 1,
+            "doc": "Public ID of this request, one per request taken. Unique within the\n account only. Under another account, the caller's own included, it\n names no request.\n\nPublic ID. ConnectRPC carries it as fixed64 (a decimal string in JSON).",
+            "protoScalar": "fixed64",
+            "jsonType": "string",
+            "format": "uint64"
+          },
+          {
+            "name": "admitted_at",
+            "jsonName": "admittedAt",
+            "number": 2,
+            "doc": "When the request was taken.",
+            "protoRef": "google.protobuf.Timestamp",
+            "jsonType": "string",
+            "format": "date-time"
+          }
+        ]
+      }
+    },
+    {
       "name": "lending.v1.SaleLeg",
       "kind": "message",
       "doc": "SaleLeg is one leg of a sale: one order on one market, in route order.\n Each leg is its own instruction with its own outcome.",
@@ -3847,7 +3986,7 @@
             "name": "floor_e18",
             "jsonName": "floorE18",
             "number": 5,
-            "doc": "Free balance to keep out of the pool, in units of the asset × 10^18;\n 0 supplies all of it. Required. Every U128 value, 0 to 2^128 - 1, is an\n amount the engine accepts, so no range rule applies.",
+            "doc": "Free balance to keep out of the pool, in units of the asset × 10^18;\n 0 supplies all of it. Required. Every U128 value, 0 to 2^128 - 1, is an\n accepted amount, so no range rule applies.",
             "protoRef": "polyester.type.v1.U128",
             "validate": {
               "required": true
@@ -4013,7 +4152,7 @@
             "name": "request_id",
             "jsonName": "requestId",
             "number": 5,
-            "doc": "The client's identifier of this request: 1 to 64 ASCII characters using\n letters, digits, period, underscore, colon, slash or hyphen, not\n starting with \"yr:\", which is reserved. It names one request of the\n account for ever, across every pool and both commands: never use one\n twice. Send a copy of a request under the same request_id and the same\n terms, not_after included: a copy never takes effect twice.",
+            "doc": "The client's identifier of this request: 1 to 64 ASCII characters using\n letters, digits, period, underscore, colon, slash or hyphen, not\n starting with \"yr:\", which is reserved. It names one request of the\n account for ever, across every pool and every command: never use one\n twice. Send a copy of a request under the same request_id and the same\n terms, not_after included: a copy never takes effect twice.",
             "protoScalar": "string",
             "jsonType": "string",
             "validate": {

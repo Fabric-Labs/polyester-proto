@@ -65,6 +65,80 @@
         ],
         "type": "object"
       },
+      "polyester.rest.LendingService_Repay.Request": {
+        "additionalProperties": false,
+        "properties": {
+          "all": {
+            "description": "Repay everything the account owes the pool: the whole debt is paid or the request is refused. Only true is accepted. Exactly one of amount and all is required.",
+            "type": "boolean"
+          },
+          "amount": {
+            "description": "Amount to repay, as a decimal string in whole units of the asset. Above 0. The pool takes what the account owes it, at most this amount, and the rest returns to the free balance. Exactly one of amount and all is required.",
+            "pattern": "^[0-9]+(\\.[0-9]+)?$",
+            "type": "string"
+          },
+          "assetId": {
+            "description": "Asset of the pool, as the asset ID balances use. Required.",
+            "format": "int64",
+            "maximum": 536870911,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "notAfter": {
+            "description": "Deadline of the request, inclusive, RFC 3339, as on a supply. Required. A repay of all sets aside what the account can owe up to this deadline, so a nearer deadline sets aside less.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "poolKind": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/polyester.rest.enum.lending.v1.PoolKind"
+              }
+            ],
+            "description": "Kind of the pool. Required."
+          },
+          "requestId": {
+            "description": "The client's identifier of this request, as on a supply. Required.",
+            "type": "string"
+          },
+          "subaccountId": {
+            "description": "Public subaccount ID that acts; omit for the caller's root account.\n\nPublic ID with its kind prefix.",
+            "example": "acc_C3CPq7c8PY",
+            "pattern": "^acc_(1|[2-9A-HJ-NP-Za-km-z][1-9A-HJ-NP-Za-km-z]{0,10})$",
+            "type": "string",
+            "x-poly-id-kind": "acc"
+          }
+        },
+        "required": [
+          "assetId",
+          "notAfter",
+          "poolKind",
+          "requestId"
+        ],
+        "type": "object"
+      },
+      "polyester.rest.LendingService_Repay.Response": {
+        "additionalProperties": false,
+        "properties": {
+          "admittedAt": {
+            "description": "When the request was taken, RFC 3339.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "lendingRequestId": {
+            "description": "Public ID of this request, one per request taken. Unique within the account only. Under another account, the caller's own included, it names no request.\n\nPublic ID with its kind prefix.",
+            "example": "lrq_C3CPq7c8PY",
+            "pattern": "^lrq_(1|[2-9A-HJ-NP-Za-km-z][1-9A-HJ-NP-Za-km-z]{0,10})$",
+            "type": "string",
+            "x-poly-id-kind": "lrq"
+          }
+        },
+        "required": [
+          "admittedAt",
+          "lendingRequestId"
+        ],
+        "type": "object"
+      },
       "polyester.rest.LendingService_Supply.Request": {
         "additionalProperties": false,
         "properties": {
@@ -263,6 +337,141 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/v1/lending/repayments": {
+      "post": {
+        "description": "Repay an amount, or all, of what the account has borrowed from the named pool, from the account's free balance. Repaying an amount, the pool takes what the account owes it, at most the amount, interest first and then principal, and the rest returns to the free balance. Repaying all, the whole debt is paid or the request is refused: no part of the debt is left unpaid. The response says the repay was taken. Read what the account still owes with the lending account read: the request lookup does not return a repay. The request is taken at most once. A copy with the same requestId and terms can replay the first answer for 15 minutes after the request was taken, even after notAfter. One repay per account and pool is open at a time. Needs LENDING_REPAY.",
+        "operationId": "LendingService_Repay",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "amount": "1.5",
+                "assetId": 100,
+                "notAfter": "2025-01-01T00:00:00Z",
+                "poolKind": "REGULAR",
+                "requestId": "request_01J0EXAMPLE",
+                "subaccountId": "acc_45LUmqjT"
+              },
+              "schema": {
+                "$ref": "#/components/schemas/polyester.rest.LendingService_Repay.Request"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "admittedAt": "2025-01-01T00:00:00Z",
+                  "lendingRequestId": "lrq_8C19kzfhwbn"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/polyester.rest.LendingService_Repay.Response"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/polyester.rest.LendingService.Problem"
+                }
+              }
+            },
+            "description": "INVALID_ARGUMENT, with a violation naming its rule: a missing or unknown pool kind, an asset ID out of range, neither or both of amount and all, a malformed amount (a decimal above 0 of at most 18 decimal places that fits 128 bits), all other than true, a malformed or reserved requestId, a malformed notAfter, or a malformed subaccountId. NOT_AFTER_REQUIRED: no notAfter. NOT_AFTER_TOO_FAR: notAfter is more than 15 minutes after the request is taken. REQUEST_EXPIRED: the request was processed after notAfter and no earlier answer was kept for replay. REQUEST_ID_IN_USE: a queued withdrawal holds the requestId. REQUEST_ID_CONFLICT: the requestId was already taken for other terms. INSUFFICIENT_FUNDS: the free balance does not cover the amount, or a repay of all found no debt recorded for the account in the pool yet, or no free balance to repay with. INSUFFICIENT_FUNDS is not final: the request stays alive until notAfter and a later copy can still be taken, so send the same requestId and terms again and do not replace it with a new requestId before then. POSITION_REVISION_EXHAUSTED: the position or account reached its limit. POSITION_REVISION_EXHAUSTED is final and proves the request had no effect. If you replace it, use a new requestId."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/polyester.rest.LendingService.Problem"
+                }
+              }
+            },
+            "description": "UNAUTHENTICATED: no valid session or API-key signature."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/polyester.rest.LendingService.Problem"
+                }
+              }
+            },
+            "description": "PERMISSION_DENIED: the caller lacks the authority."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/polyester.rest.LendingService.Problem"
+                }
+              }
+            },
+            "description": "NOT_FOUND: the requested subaccount could not be found."
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/polyester.rest.LendingService.Problem"
+                }
+              }
+            },
+            "description": "RATE_LIMIT_EXCEEDED: the caller exceeded its request rate, which lending commands share with order entry; retry after the Retry-After header's seconds when present, otherwise later. SYSTEM_RATE_LIMITED: the venue's shared admission capacity is exhausted right now; retry shortly. Neither took the request. REQUEST_RECEIPTS_EXHAUSTED: the account takes no further requests until earlier ones end. POSITIONS_FULL: no new position can open now; nothing was taken."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/polyester.rest.LendingService.Problem"
+                }
+              }
+            },
+            "description": "INTERNAL: an unexpected server error; the request failed."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/polyester.rest.LendingService.Problem"
+                }
+              }
+            },
+            "description": "UNAVAILABLE, POOL_UNAVAILABLE, REPAY_ALREADY_OPEN, REQUEST_IN_PROGRESS, RATE_LIMIT_POLICY_UNAVAILABLE, DEADLINE_EXCEEDED, OVERLOADED or OUTCOME_UNKNOWN. With REPAY_ALREADY_OPEN, another repay of the account is open on the same pool: nothing was taken for this request, which stays alive until notAfter. Keep its requestId and terms and send it again once the open repay has ended. With POOL_UNAVAILABLE on a repay of all, what the account owes may not be sizable up to notAfter: once notAfter has passed, a new request with a nearer one can be sized. With OVERLOADED, this attempt was not sent. With OUTCOME_UNKNOWN, the request may have been taken. Retry with the same requestId and terms. A matching copy can replay the first answer while it is kept, for 15 minutes from when the original request was taken, even after notAfter. A copy processed after that window returns REQUEST_EXPIRED. An attempt processed after notAfter also returns REQUEST_EXPIRED if the original was never taken."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyIdAuth": [],
+            "ApiKeySignatureAuth": [],
+            "ApiKeyTimestampAuth": []
+          }
+        ],
+        "summary": "Repay a lending pool",
+        "tags": [
+          "Lending"
+        ],
+        "x-poly-authentication-methods": [
+          "session_token",
+          "api_key"
+        ],
+        "x-poly-error-catalog": "lendingerrors:lendingerrors:lending.v1.LendingService/Repay",
+        "x-poly-error-proto-pkg": "lending.v1",
+        "x-poly-mfa-requirement": "none",
+        "x-poly-request-type": "lending.v1.RepayRequest",
+        "x-poly-response-type": "lending.v1.RepayResponse",
+        "x-poly-rest": true,
+        "x-poly-rest-note": "This operation uses REST-friendly types: decimal strings for quantities/prices, base58 strings for IDs."
+      }
+    },
     "/v1/lending/supplies": {
       "post": {
         "description": "Supply an amount of the asset from the account's free balance to the named pool. The response says the supply was taken. Read its outcome with the request lookup. The request is taken at most once. A copy with the same requestId and terms can replay the first answer for 15 minutes after the request was taken, even after notAfter. Needs LENDING_SUPPLY.",

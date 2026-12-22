@@ -132,7 +132,7 @@ enum TriggerEventType {
   // still holds. Once the parent order has ended, the position can no
   // longer grow: an attached leg whose exit is then below the minimums ends
   // with EVENT_FAILED and TRIGGER_FAILURE_REASON_MIN_NOTIONAL or
-  // TRIGGER_FAILURE_REASON_MIN_QUANTITY instead (orders.v1.RiskPolicy).
+  // TRIGGER_FAILURE_REASON_MIN_QTY instead (orders.v1.RiskPolicy).
   // Not terminal: the trigger keeps its status. child_seq names
   // the refused attempt, which placed no child order, and fire_refusal_reason
   // says why; the next fire takes the next child_seq.
@@ -153,20 +153,24 @@ enum TriggerEventType {
   // self-trade prevention. Read each level's own child order for its
   // rejection.
   EVENT_FIRE_REFUSED = 7;
-  // The order a take-profit, stop-loss or trailing stop placed when it fired,
-  // an OCO's leg or one attached to an order, was amended or replaced with
-  // ModifyOrder and is still working. child_order_id names the leg's working
-  // order right after the change: the same order after an amend, the
-  // replacement after a replace. That order may end later, so GetOpenOrders
-  // with the leg's trigger_id gives the order working now. child_seq is the
-  // fire's. Not terminal: the leg keeps its
-  // status, its configuration and qty_scaled, the position it protects.
-  // Quantity taken off the order stays protected: while the order works, the
-  // other leg protects it, and once the order ends the leg protects it again,
-  // at its own configuration. Read the working order's price and
-  // remaining quantity from the order itself. A repeated delivery of the same
-  // change publishes no second event, and an order amended to no remaining
-  // quantity ends instead.
+  // Recorded when the order a take-profit, stop-loss or trailing stop placed
+  // when it fired, an OCO's leg or one attached to an order, is amended to a
+  // new quantity or replaced with ModifyOrder, or cut by self-trade prevention
+  // in DECREMENT mode as maker or taker, and the change leaves it quantity to
+  // fill. After an amend or a cut, a leg that ends in the same step publishes
+  // only its end. child_order_id names the leg's order right after the
+  // change: the same order after an amend or a cut, the replacement after a
+  // replace, which may already have filled. The event does not report what
+  // happened to the leg next: a later fire is its own EVENT_FIRED, and the
+  // leg's completion shows in its status. GetOpenOrders with the leg's
+  // trigger_id gives the order working now, if any. child_seq is the fire's.
+  // Not terminal: the leg keeps its status, its configuration and qty_scaled,
+  // the position it protects. Quantity taken off the order stays protected:
+  // while the order works, the other leg protects it, and once the order ends
+  // the leg protects it again, at its own configuration. Read the working
+  // order's price and remaining quantity from the order itself. A repeated
+  // delivery of the same change publishes no second event, and an order
+  // amended or cut to no remaining quantity ends instead.
   EVENT_EXIT_MODIFIED = 8;
 }
 
@@ -230,212 +234,227 @@ enum TriggerCancelReason {
   TRIGGER_CANCEL_REASON_INTERNAL_ERROR = 999;
 }
 
-// TriggerFailureReason identifies why an admitted trigger became failed.
+// TriggerFailureReason identifies why an admitted trigger became failed, or
+// why one of its fires placed no order. Each value has the number and, after
+// its prefix, the name of the orders.v1.ErrorCode of the same cause, so one
+// switch over ErrorCode numbers reads triggers, orders and the trading
+// WebSocket alike. A cause with no value here reads as
+// TRIGGER_FAILURE_REASON_INTERNAL_ERROR.
 enum TriggerFailureReason {
   // No failure reason was provided.
   TRIGGER_FAILURE_REASON_UNSPECIFIED = 0;
+  // The account did not have enough available funds for the child order.
+  TRIGGER_FAILURE_REASON_INSUFFICIENT_FUNDS = 3;
   // The requested trading pair was not recognized.
-  TRIGGER_FAILURE_REASON_UNKNOWN_SYMBOL = 1;
-  // The trading pair was not accepting new orders.
-  TRIGGER_FAILURE_REASON_PAIR_DISABLED = 2;
+  TRIGGER_FAILURE_REASON_UNKNOWN_SYMBOL = 4;
+  // The trigger's limit price was not valid, including a buy trailing stop's
+  // maximum price below the price it watches (the last traded price or the
+  // index price) when it was placed without an activation price.
+  TRIGGER_FAILURE_REASON_BAD_PRICE = 5;
+  // The child order sizing fields did not form a valid sizing request.
+  TRIGGER_FAILURE_REASON_BAD_QTY = 6;
   // The child order value was below the pair's minimum notional. An attached
   // take-profit, stop-loss or trailing stop also ends with it, without
   // firing, when its parent order ends with a filled quantity whose exit
   // would be below the minimum order value (orders.v1.RiskPolicy).
-  TRIGGER_FAILURE_REASON_MIN_NOTIONAL = 3;
-  // The child order price was not aligned to the pair's tick size.
-  TRIGGER_FAILURE_REASON_TICK_SIZE = 4;
-  // The account did not have enough available funds for the child order.
-  TRIGGER_FAILURE_REASON_INSUFFICIENT_FUNDS = 5;
-  // The child order would have exceeded an account risk limit.
-  TRIGGER_FAILURE_REASON_RISK_LIMIT = 6;
-  // The child order reused a client order ID that was already accepted.
-  TRIGGER_FAILURE_REASON_DUPLICATE_CLIENT_ID = 7;
-  // The market refused a child order in halted, cancel-only or reduce-only
-  // trading. This refusal ends a TWAP as failed. A POV that receives it
-  // stays running and can resume sending slices before its deadline.
-  TRIGGER_FAILURE_REASON_MARKET_HALTED = 8;
-  // The market could not accept the child order at that time.
-  TRIGGER_FAILURE_REASON_ENGINE_BUSY = 9;
-  // The account associated with the trigger was not recognized.
-  TRIGGER_FAILURE_REASON_ACCOUNT_UNKNOWN = 10;
-  // An order referenced by the trigger was not found.
-  TRIGGER_FAILURE_REASON_ORDER_UNKNOWN = 11;
-  // The post-only child order would have immediately taken liquidity.
-  TRIGGER_FAILURE_REASON_POST_ONLY_CROSS = 12;
-  // The reduce-only child order would not have reduced the position.
-  TRIGGER_FAILURE_REASON_REDUCE_ONLY_BLOCKED = 13;
-  // The child order price was outside the allowed market price band.
-  TRIGGER_FAILURE_REASON_PRICE_BAND_VIOLATION = 14;
-  // The market child order exceeded the configured execution cap.
-  TRIGGER_FAILURE_REASON_MARKET_CAP_VIOLATION = 15;
-  // The order book had no liquidity available for the child order.
-  TRIGGER_FAILURE_REASON_EMPTY_BOOK = 16;
-  // The order book could not fill the entire fill-or-kill child order.
-  TRIGGER_FAILURE_REASON_FOK_INSUFFICIENT_LIQUIDITY = 17;
-  // The selected fee asset was not permitted for the child order.
-  TRIGGER_FAILURE_REASON_FEE_ASSET_NOT_ALLOWED = 18;
-  // A current market price was unavailable for sizing or validation.
-  TRIGGER_FAILURE_REASON_MARKET_PRICE_UNAVAILABLE = 19;
-  // The quote used to size or validate the child order was no longer current.
-  TRIGGER_FAILURE_REASON_STALE_QUOTE = 20;
-  // The child order quantity was below the pair's minimum quantity.
-  TRIGGER_FAILURE_REASON_MIN_QUANTITY = 21;
+  TRIGGER_FAILURE_REASON_MIN_NOTIONAL = 7;
   // The child order quantity was not aligned to the pair's step size.
-  TRIGGER_FAILURE_REASON_STEP_SIZE = 22;
-  // The child order sizing fields did not form a valid sizing request.
-  TRIGGER_FAILURE_REASON_INVALID_SIZING = 23;
-  // The maximum quote debit could not fund the minimum valid child order.
-  TRIGGER_FAILURE_REASON_QUOTE_SIZE_TOO_SMALL = 24;
-  // The applicable fee rate exceeded the maximum accepted by the trigger.
-  TRIGGER_FAILURE_REASON_FEE_CEILING_EXCEEDED = 25;
-  // The child order's time in force was not accepted.
-  TRIGGER_FAILURE_REASON_INVALID_TIME_IN_FORCE = 26;
+  TRIGGER_FAILURE_REASON_QTY_STEP_SIZE = 8;
+  // The child order reused a client order ID that was already accepted.
+  TRIGGER_FAILURE_REASON_CONFLICT_DUPLICATE_CLIENT_ORDER_ID = 9;
+  // The market could not accept the child order at that time.
+  TRIGGER_FAILURE_REASON_UNAVAILABLE = 10;
+  // The selected fee asset was not permitted for the child order.
+  TRIGGER_FAILURE_REASON_FEE_ASSET_NOT_ALLOWED = 15;
+  // The trading pair was not accepting new orders.
+  TRIGGER_FAILURE_REASON_PAIR_DISABLED = 16;
+  // An order referenced by the trigger was not found.
+  TRIGGER_FAILURE_REASON_ORDER_UNKNOWN = 17;
+  // An internal invariant or processing failure caused the trigger to fail.
+  TRIGGER_FAILURE_REASON_INTERNAL_ERROR = 18;
+  // Account policy did not permit trading in this market.
+  TRIGGER_FAILURE_REASON_POLICY_MARKET_DENY = 20;
+  // The child order would have exceeded the policy notional limit.
+  TRIGGER_FAILURE_REASON_POLICY_MAX_NOTIONAL = 21;
+  // Account policy had halted trading.
+  TRIGGER_FAILURE_REASON_POLICY_TRADING_HALTED = 22;
+  // Account policy did not permit spot trading.
+  TRIGGER_FAILURE_REASON_POLICY_SPOT_TRADE_DENY = 23;
+  // The child order price was not aligned to the pair's tick size.
+  TRIGGER_FAILURE_REASON_PRICE_TICK_SIZE = 30;
+  // The child order quantity was below the pair's minimum quantity.
+  TRIGGER_FAILURE_REASON_MIN_QTY = 31;
+  // The child order would have exceeded the policy open-order limit.
+  TRIGGER_FAILURE_REASON_POLICY_MAX_OPEN_ORDERS = 34;
+  // The requested modification required replacing the trigger instead.
+  TRIGGER_FAILURE_REASON_MODIFICATION_REQUIRES_REPLACE = 35;
+  // An idempotency key was reused with different request details.
+  TRIGGER_FAILURE_REASON_CONFLICT_IDEMPOTENCY_KEY_REUSE = 36;
+  // A current market price was unavailable for sizing or validation.
+  TRIGGER_FAILURE_REASON_MARKET_PRICE_UNAVAILABLE = 37;
   // The configured trigger price was invalid.
   TRIGGER_FAILURE_REASON_TRIGGER_PRICE_INVALID = 40;
   // The selected trigger price source was not supported.
   TRIGGER_FAILURE_REASON_TRIGGER_PRICE_SOURCE_UNSUPPORTED = 41;
   // The configured trailing distance was invalid.
   TRIGGER_FAILURE_REASON_TRAILING_DISTANCE_INVALID = 42;
-  // The requested modification required replacing the trigger instead.
-  TRIGGER_FAILURE_REASON_MODIFICATION_REQUIRES_REPLACE = 43;
-  // The referenced order had already reached a terminal state.
-  TRIGGER_FAILURE_REASON_ORDER_ALREADY_TERMINAL = 44;
-  // An idempotency key was reused with different request details.
-  TRIGGER_FAILURE_REASON_CONFLICT_IDEMPOTENCY_KEY_REUSE = 45;
-  // The request exceeded an applicable rate limit.
-  TRIGGER_FAILURE_REASON_RATE_LIMITED = 46;
-  // Account policy did not permit spot trading.
-  TRIGGER_FAILURE_REASON_POLICY_SPOT_TRADE_DENY = 47;
-  // Account policy did not permit trading in this market.
-  TRIGGER_FAILURE_REASON_POLICY_MARKET_DENY = 48;
-  // The child order would have exceeded the policy notional limit.
-  TRIGGER_FAILURE_REASON_POLICY_MAX_NOTIONAL = 49;
-  // The child order would have exceeded the policy open-order limit.
-  TRIGGER_FAILURE_REASON_POLICY_MAX_OPEN_ORDERS = 50;
-  // Account policy had halted trading.
-  TRIGGER_FAILURE_REASON_POLICY_TRADING_HALTED = 51;
   // The maximum slippage could not produce a valid execution price bound.
-  TRIGGER_FAILURE_REASON_MAX_SLIPPAGE_INVALID = 53;
-  // The child order's identifier was already in use by another order.
-  TRIGGER_FAILURE_REASON_DUPLICATE_ORDER_ID = 57;
-  // The child order quantity was above the pair's maximum.
-  TRIGGER_FAILURE_REASON_MAX_QUANTITY = 60;
-  // The child order notional was above the pair's maximum.
-  TRIGGER_FAILURE_REASON_MAX_NOTIONAL = 61;
+  TRIGGER_FAILURE_REASON_MAX_SLIPPAGE_INVALID = 48;
+  // The market accepted cancellations only when the trigger fired, so the
+  // fire placed no order. An attached take-profit, stop-loss or trailing stop
+  // stays active and fires again once the market trades.
+  TRIGGER_FAILURE_REASON_PAIR_CANCEL_ONLY = 52;
   // The market took only post-only orders when the trigger fired.
-  TRIGGER_FAILURE_REASON_PAIR_POST_ONLY = 62;
-  // The account had its maximum number of open orders.
-  TRIGGER_FAILURE_REASON_MAX_OPEN_ORDERS_TOTAL = 64;
-  // The account had its maximum number of resting orders in this market when
-  // a limit TWAP slice was due.
-  TRIGGER_FAILURE_REASON_MAX_OPEN_ORDERS_PER_PAIR = 65;
-  // The child order's self-trade prevention mode was not accepted.
-  TRIGGER_FAILURE_REASON_STP_MODE_NOT_ALLOWED = 66;
-  // The trading pair was busy with the account's earlier requests.
-  TRIGGER_FAILURE_REASON_PAIR_BACKLOGGED = 67;
-  // The market does not support a trigger of this shape, including a
-  // trailing stop whose child order is not a market order when it fires.
-  TRIGGER_FAILURE_REASON_MODE_NOT_SUPPORTED = 68;
-  // The market's reference quote was too old to price the market child order.
-  TRIGGER_FAILURE_REASON_MARKET_QUOTE_STALE = 69;
-  // The market's reference quote could not be used to price the market child
-  // order.
-  TRIGGER_FAILURE_REASON_MARKET_QUOTE_UNHEALTHY = 70;
-  // The trigger's quantity was not valid.
-  TRIGGER_FAILURE_REASON_QTY_INVALID = 103;
-  // The trigger's limit price was not valid, including a buy trailing stop's
-  // maximum price below the price it watches (the last traded price or the
-  // index price) when it was placed without an activation price.
-  TRIGGER_FAILURE_REASON_LIMIT_PRICE_INVALID = 104;
-  // The TWAP interval was not valid.
-  TRIGGER_FAILURE_REASON_TWAP_INTERVAL_INVALID = 105;
-  // The ladder's price range was too narrow for its number of levels.
-  TRIGGER_FAILURE_REASON_LADDER_RANGE_TOO_NARROW = 106;
-  // The ladder's number of levels was not valid.
-  TRIGGER_FAILURE_REASON_LADDER_LEVELS_INVALID = 107;
-  // The order carried more attached legs than allowed.
-  TRIGGER_FAILURE_REASON_ATTACHED_LEGS_EXCEEDED = 108;
-  // The market held its maximum number of price levels.
-  TRIGGER_FAILURE_REASON_PRICE_LEVELS_EXHAUSTED = 109;
-  // The account had too many filled orders whose settlement had not completed.
-  TRIGGER_FAILURE_REASON_SETTLEMENT_BACKLOGGED = 110;
-  // The account reserved its maximum number of client order IDs.
-  TRIGGER_FAILURE_REASON_CLIENT_ORDER_IDS_EXHAUSTED = 111;
+  TRIGGER_FAILURE_REASON_PAIR_POST_ONLY = 53;
+  // The market accepted no new spot orders when the trigger fired, so the
+  // fire placed no order. An attached take-profit, stop-loss or trailing stop
+  // stays active and fires again once the market trades.
+  TRIGGER_FAILURE_REASON_PAIR_REDUCE_ONLY = 54;
+  // The child order would have exceeded an account risk limit.
+  TRIGGER_FAILURE_REASON_RISK_LIMIT = 55;
+  // The market refused a child order in halted, cancel-only or reduce-only
+  // trading. This refusal ends a TWAP as failed. A POV that receives it
+  // stays running and can resume sending slices before its deadline.
+  TRIGGER_FAILURE_REASON_MARKET_HALTED = 56;
+  // The account associated with the trigger was not recognized.
+  TRIGGER_FAILURE_REASON_ACCOUNT_UNKNOWN = 57;
+  // The post-only child order would have immediately taken liquidity.
+  TRIGGER_FAILURE_REASON_POST_ONLY_CROSS = 58;
+  // The reduce-only child order would not have reduced the position.
+  TRIGGER_FAILURE_REASON_REDUCE_ONLY_BLOCKED = 59;
+  // The child order price was outside the allowed market price band.
+  TRIGGER_FAILURE_REASON_PRICE_BAND_VIOLATION = 60;
+  // The market child order exceeded the configured execution cap.
+  TRIGGER_FAILURE_REASON_MARKET_CAP_VIOLATION = 61;
+  // The order book had no liquidity available for the child order.
+  TRIGGER_FAILURE_REASON_EMPTY_BOOK = 62;
+  // The order book could not fill the entire fill-or-kill child order.
+  TRIGGER_FAILURE_REASON_FOK_INSUFFICIENT_LIQUIDITY = 63;
+  // The referenced order had already reached a terminal state.
+  TRIGGER_FAILURE_REASON_ORDER_ALREADY_TERMINAL = 64;
+  // The quote used to size or validate the child order was no longer current.
+  TRIGGER_FAILURE_REASON_STALE_QUOTE = 65;
+  // The maximum quote debit could not fund the minimum valid child order.
+  TRIGGER_FAILURE_REASON_QUOTE_SIZE_TOO_SMALL = 68;
+  // The request exceeded an applicable rate limit.
+  TRIGGER_FAILURE_REASON_RATE_LIMIT_EXCEEDED = 69;
+  // The child order quantity was above the pair's maximum.
+  TRIGGER_FAILURE_REASON_MAX_QTY = 74;
+  // The child order notional was above the pair's maximum.
+  TRIGGER_FAILURE_REASON_MAX_NOTIONAL = 75;
   // The child order's identifier was not valid.
-  TRIGGER_FAILURE_REASON_INVALID_ORDER_ID = 112;
-  // The child order's identifier was held by a different order.
-  TRIGGER_FAILURE_REASON_ORDER_ID_CONFLICT = 113;
-  // The child order's side was not valid.
-  TRIGGER_FAILURE_REASON_INVALID_SIDE = 114;
-  // The child order's type was not valid.
-  TRIGGER_FAILURE_REASON_INVALID_ORDER_TYPE = 115;
-  // The child order's self-trade prevention mode was not valid.
-  TRIGGER_FAILURE_REASON_INVALID_STP_MODE = 116;
-  // The child order's flags were not valid.
-  TRIGGER_FAILURE_REASON_INVALID_ORDER_FLAGS = 117;
-  // The child order would take the total quantity resting at its price past
-  // the most a price level can hold, even if some quantity still fits; it was
-  // not placed.
-  TRIGGER_FAILURE_REASON_PRICE_LEVEL_QUANTITY_LIMIT = 121;
+  TRIGGER_FAILURE_REASON_INVALID_ORDER_ID = 80;
   // A ladder's fills would have gone past its total quantity, so the ladder
   // ended. Each level can be raised up to its planned quantity, never above
   // it.
-  TRIGGER_FAILURE_REASON_CHILD_QTY_RAISE_NOT_ALLOWED = 122;
-  // The market held its maximum number of triggers.
-  TRIGGER_FAILURE_REASON_TRIGGERS_EXHAUSTED = 140;
-  // The account used every order identifier available to it in this market.
-  TRIGGER_FAILURE_REASON_ORDER_SEQUENCE_EXHAUSTED = 144;
-  // The fees that apply to the child order could not be determined.
-  TRIGGER_FAILURE_REASON_FEE_SCHEDULE_UNAVAILABLE = 146;
-  // The account's trading policy could not be evaluated.
-  TRIGGER_FAILURE_REASON_POLICY_UNAVAILABLE = 148;
-  // The trigger could not be installed on its market's current route.
-  TRIGGER_FAILURE_REASON_ACCOUNT_ROUTING_INVALID = 164;
-  // The client trigger ID was not valid.
-  TRIGGER_FAILURE_REASON_CLIENT_TRIGGER_ID_INVALID = 165;
-  // The trigger direction was not valid.
-  TRIGGER_FAILURE_REASON_TRIGGER_DIRECTION_INVALID = 166;
+  TRIGGER_FAILURE_REASON_CHILD_QTY_RAISE_NOT_ALLOWED = 81;
+  // The account had too many filled orders whose settlement had not completed.
+  TRIGGER_FAILURE_REASON_SETTLEMENT_BACKLOGGED = 84;
+  // The order carried more attached legs than allowed.
+  TRIGGER_FAILURE_REASON_ATTACHED_LEGS_EXCEEDED = 86;
   // The fee asset was not valid.
-  TRIGGER_FAILURE_REASON_FEE_ASSET_INVALID = 167;
+  TRIGGER_FAILURE_REASON_FEE_ASSET_INVALID = 87;
   // The trigger's maximum fee rate was not valid.
-  TRIGGER_FAILURE_REASON_FEE_CEILING_INVALID = 168;
+  TRIGGER_FAILURE_REASON_FEE_CEILING_INVALID = 88;
   // The trigger set a field that must be left unset.
-  TRIGGER_FAILURE_REASON_UNSUPPORTED_FIELD_SET = 169;
+  TRIGGER_FAILURE_REASON_UNSUPPORTED_FIELD_SET = 89;
   // The trigger could not fire again.
-  TRIGGER_FAILURE_REASON_TRIGGER_FIRE_LIMIT_REACHED = 176;
+  TRIGGER_FAILURE_REASON_TRIGGER_FIRE_LIMIT_REACHED = 90;
   // The trigger's condition flags were not valid.
-  TRIGGER_FAILURE_REASON_CONDITION_FLAGS_INVALID = 202;
+  TRIGGER_FAILURE_REASON_CONDITION_FLAGS_INVALID = 91;
   // The trigger set a condition parameter its condition does not take.
-  TRIGGER_FAILURE_REASON_CONDITION_PARAMETER_SET = 203;
-  // The trigger's slippage bound in ticks was not valid.
-  TRIGGER_FAILURE_REASON_SLIPPAGE_TICKS_INVALID = 204;
-  // The trigger's slippage bound in basis points was not valid.
-  TRIGGER_FAILURE_REASON_SLIPPAGE_BPS_INVALID = 205;
-  // The trigger set both slippage bounds where only one is accepted.
-  TRIGGER_FAILURE_REASON_SLIPPAGE_BOUNDS_CONFLICT = 206;
-  // The trigger set a slippage bound on a LIMIT child order.
-  TRIGGER_FAILURE_REASON_LIMIT_CHILD_SLIPPAGE_SET = 207;
-  // The venue could not admit the account to this market.
-  TRIGGER_FAILURE_REASON_NEW_ACCOUNT_CAPACITY_REACHED = 216;
-  // The trigger's order type isn't taken while the market is in an auction
-  // call.
-  TRIGGER_FAILURE_REASON_ORDER_TYPE_NOT_ALLOWED_IN_AUCTION = 225;
-  // The trigger's post-only order isn't taken while the market is in an auction
-  // call.
-  TRIGGER_FAILURE_REASON_POST_ONLY_NOT_ALLOWED_IN_AUCTION = 226;
+  TRIGGER_FAILURE_REASON_CONDITION_PARAMETER_SET = 92;
   // The market had no room for another TWAP or POV order.
-  TRIGGER_FAILURE_REASON_TWAP_CAPACITY_REACHED = 227;
+  TRIGGER_FAILURE_REASON_TWAP_CAPACITY_REACHED = 93;
   // The trigger's child order did not match the order the trigger requested,
   // so the trigger failed and the child order was canceled.
-  TRIGGER_FAILURE_REASON_CHILD_ORDER_INCONSISTENT = 235;
+  TRIGGER_FAILURE_REASON_CHILD_ORDER_INCONSISTENT = 94;
+  // The trigger watches the index price and the market has no index price.
+  TRIGGER_FAILURE_REASON_INDEX_PRICE_UNAVAILABLE = 99;
+  // The account's cancel-all, or its dead-man switch, with triggers included
+  // was stopping the trigger, so the fire placed no order; the trigger then
+  // ends canceled with reason TRIGGER_CANCEL_REASON_CANCEL_ALL. Only on
+  // EVENT_FIRE_REFUSED.
+  TRIGGER_FAILURE_REASON_TRIGGER_STOPPING = 100;
+  // The child order would take the total quantity resting at its price past
+  // the most a price level can hold, even if some quantity still fits; it was
+  // not placed.
+  TRIGGER_FAILURE_REASON_PRICE_LEVEL_QUANTITY_LIMIT = 127;
+  // The market's reference quote was too old to price the market child order.
+  TRIGGER_FAILURE_REASON_MARKET_QUOTE_STALE = 200;
+  // The market's reference quote could not be used to price the market child
+  // order.
+  TRIGGER_FAILURE_REASON_MARKET_QUOTE_UNHEALTHY = 201;
+  // The child order's time in force was not accepted.
+  TRIGGER_FAILURE_REASON_INVALID_TIME_IN_FORCE = 202;
+  // The child order's identifier was already in use by another order.
+  TRIGGER_FAILURE_REASON_DUPLICATE_ORDER_ID = 204;
+  // The account had its maximum number of open orders.
+  TRIGGER_FAILURE_REASON_MAX_OPEN_ORDERS_TOTAL = 205;
+  // The child order's self-trade prevention mode was not accepted.
+  TRIGGER_FAILURE_REASON_STP_MODE_NOT_ALLOWED = 206;
+  // The trading pair was busy with the account's earlier requests.
+  TRIGGER_FAILURE_REASON_PAIR_BACKLOGGED = 207;
+  // The market held its maximum number of price levels.
+  TRIGGER_FAILURE_REASON_PRICE_LEVELS_EXHAUSTED = 208;
+  // The account reserved its maximum number of client order IDs.
+  TRIGGER_FAILURE_REASON_CLIENT_ORDER_IDS_EXHAUSTED = 209;
+  // The child order's identifier was held by a different order.
+  TRIGGER_FAILURE_REASON_ORDER_ID_CONFLICT = 210;
+  // The child order's side was not valid.
+  TRIGGER_FAILURE_REASON_INVALID_SIDE = 211;
+  // The child order's type was not valid.
+  TRIGGER_FAILURE_REASON_INVALID_ORDER_TYPE = 212;
+  // The child order's self-trade prevention mode was not valid.
+  TRIGGER_FAILURE_REASON_INVALID_STP_MODE = 213;
+  // The child order's flags were not valid.
+  TRIGGER_FAILURE_REASON_INVALID_ORDER_FLAGS = 214;
+  // The account used every order identifier available to it in this market.
+  TRIGGER_FAILURE_REASON_ORDER_SEQUENCE_EXHAUSTED = 218;
+  // The fees that apply to the child order could not be determined.
+  TRIGGER_FAILURE_REASON_FEE_SCHEDULE_UNAVAILABLE = 220;
+  // The account's trading policy could not be evaluated.
+  TRIGGER_FAILURE_REASON_POLICY_UNAVAILABLE = 221;
+  // The venue could not admit the account to this market.
+  TRIGGER_FAILURE_REASON_NEW_ACCOUNT_CAPACITY_REACHED = 235;
+  // The market does not support a trigger of this shape, including a
+  // trailing stop whose child order is not a market order when it fires.
+  TRIGGER_FAILURE_REASON_TRIGGER_TYPE_NOT_SUPPORTED = 240;
+  // The trigger direction was not valid.
+  TRIGGER_FAILURE_REASON_TRIGGER_DIRECTION_INVALID = 242;
+  // The trigger's quantity was not valid.
+  TRIGGER_FAILURE_REASON_TRIGGER_QTY_INVALID = 243;
+  // The trigger could not be installed on its market's current route.
+  TRIGGER_FAILURE_REASON_ACCOUNT_ROUTING_INVALID = 245;
+  // The client trigger ID was not valid.
+  TRIGGER_FAILURE_REASON_CLIENT_TRIGGER_ID_INVALID = 249;
+  // The trigger's slippage bound in ticks was not valid.
+  TRIGGER_FAILURE_REASON_SLIPPAGE_TICKS_INVALID = 251;
+  // The trigger's slippage bound in basis points was not valid.
+  TRIGGER_FAILURE_REASON_SLIPPAGE_BPS_INVALID = 252;
+  // The market held its maximum number of triggers.
+  TRIGGER_FAILURE_REASON_TRIGGER_CAPACITY_REACHED = 254;
+  // The trigger set a slippage bound on a LIMIT child order.
+  TRIGGER_FAILURE_REASON_LIMIT_CHILD_SLIPPAGE_SET = 267;
+  // The trigger set both slippage bounds where only one is accepted.
+  TRIGGER_FAILURE_REASON_SLIPPAGE_BOUNDS_CONFLICT = 268;
+  // The TWAP interval was not valid.
+  TRIGGER_FAILURE_REASON_TWAP_INTERVAL_INVALID = 269;
+  // The ladder's price range was too narrow for its number of levels.
+  TRIGGER_FAILURE_REASON_LADDER_RANGE_TOO_NARROW = 271;
+  // The ladder's number of levels was not valid.
+  TRIGGER_FAILURE_REASON_LADDER_LEVELS_INVALID = 272;
   // The market's order limits weren't set yet when the trigger fired.
-  TRIGGER_FAILURE_REASON_ORDER_LIMITS_UNAVAILABLE = 238;
+  TRIGGER_FAILURE_REASON_ORDER_LIMITS_UNAVAILABLE = 273;
+  // The trigger's order type isn't taken while the market is in an auction
+  // call.
+  TRIGGER_FAILURE_REASON_ORDER_TYPE_NOT_ALLOWED_IN_AUCTION = 274;
+  // The trigger's post-only order isn't taken while the market is in an auction
+  // call.
+  TRIGGER_FAILURE_REASON_POST_ONLY_NOT_ALLOWED_IN_AUCTION = 275;
   // The account was under an automatic repair, so the fire was retried
   // shortly instead of placing its child order.
-  TRIGGER_FAILURE_REASON_ACCOUNT_REPAIRING = 239;
-  // The trigger watches the index price and the market has no index price.
-  TRIGGER_FAILURE_REASON_INDEX_PRICE_UNAVAILABLE = 241;
+  TRIGGER_FAILURE_REASON_ACCOUNT_REPAIRING = 300;
   // The trigger price, or a trailing stop's activation price, was already
   // reached by the price the trigger watches (at or past it) when the trigger
   // took effect, a few milliseconds after it was submitted, so the trigger
@@ -443,15 +462,10 @@ enum TriggerFailureReason {
   // its reserved funds were released. A price that reaches it after the
   // trigger is armed, or for a trailing stop created, fires or activates the
   // trigger normally.
-  TRIGGER_FAILURE_REASON_TRIGGER_WOULD_TRIGGER_IMMEDIATELY = 244;
-  // The market accepted cancellations only when the trigger fired, so the
-  // fire placed no order. An attached take-profit, stop-loss or trailing stop
-  // stays active and fires again once the market trades.
-  TRIGGER_FAILURE_REASON_PAIR_CANCEL_ONLY = 246;
-  // The market accepted no new spot orders when the trigger fired, so the
-  // fire placed no order. An attached take-profit, stop-loss or trailing stop
-  // stays active and fires again once the market trades.
-  TRIGGER_FAILURE_REASON_PAIR_REDUCE_ONLY = 247;
+  TRIGGER_FAILURE_REASON_TRIGGER_WOULD_TRIGGER_IMMEDIATELY = 302;
+  // The account had its maximum number of resting orders in this market when
+  // a limit TWAP slice was due.
+  TRIGGER_FAILURE_REASON_MAX_OPEN_ORDERS_PER_PAIR = 306;
   // Self-trade prevention expired the order of an attached take-profit,
   // stop-loss or trailing stop because it would have traded with another of
   // the account's resting orders. Reported only as a fire refusal reason
@@ -459,31 +473,42 @@ enum TriggerFailureReason {
   // updates do not fire it while the other order is first in line at the best
   // price; once that order is gone or no longer first there, it fires again if
   // its trigger condition still holds.
-  TRIGGER_FAILURE_REASON_SELF_TRADE_PREVENTED = 249;
-  // The account's cancel-all, or its dead-man switch, with triggers included
-  // was stopping the trigger, so the fire placed no order; the trigger then
-  // ends canceled with reason TRIGGER_CANCEL_REASON_CANCEL_ALL. Only on
-  // EVENT_FIRE_REFUSED.
-  TRIGGER_FAILURE_REASON_TRIGGER_STOPPING = 263;
+  TRIGGER_FAILURE_REASON_SELF_TRADE_PREVENTED = 307;
   // The POV order's participation rate was outside 100 to 5000 basis points.
-  TRIGGER_FAILURE_REASON_POV_RATE_INVALID = 254;
+  TRIGGER_FAILURE_REASON_POV_RATE_INVALID = 316;
   // The POV order's duration was outside 60000 to 86400000 milliseconds.
-  TRIGGER_FAILURE_REASON_POV_DURATION_INVALID = 255;
+  TRIGGER_FAILURE_REASON_POV_DURATION_INVALID = 317;
   // A standalone OCO leg's fourth admitted exit order ended with quantity still
   // left to trade. That leg failed and places no more exits. The other leg can
   // still protect the remainder while it is running. A paused leg protects
   // nothing until it is resumed. When the last leg ends, the OCO releases its
   // remaining reserve and ceases to protect any untraded quantity.
-  TRIGGER_FAILURE_REASON_LEG_CHILD_LIMIT = 318;
+  TRIGGER_FAILURE_REASON_LEG_CHILD_LIMIT = 331;
   // The market's order book held its maximum number of resting orders, so
   // the child order could not rest.
-  TRIGGER_FAILURE_REASON_CELL_BOOK_FULL = 322;
+  TRIGGER_FAILURE_REASON_CELL_BOOK_FULL = 338;
   // The TWAP's slice size variance was above 2000 basis points.
-  TRIGGER_FAILURE_REASON_TWAP_SIZE_VARIANCE_INVALID = 329;
-  // The terminal state did not contain a failure reason.
-  TRIGGER_FAILURE_REASON_MISSING_REASON_CODE = 998;
-  // An internal invariant or processing failure caused the trigger to fail.
-  TRIGGER_FAILURE_REASON_INTERNAL_ERROR = 999;
+  TRIGGER_FAILURE_REASON_TWAP_SIZE_VARIANCE_INVALID = 343;
+  // The account has borrowed, and the child order, which adds risk, would
+  // have left its collateral below the initial margin its debt needs. The
+  // trigger failed and placed no child order.
+  TRIGGER_FAILURE_REASON_INSUFFICIENT_MARGIN = 355;
+  // The account has borrowed, and a price needed to check the child order's
+  // margin was not available or not current. Reported as a fire refusal
+  // (EVENT_FIRE_REFUSED): the trigger stays active and fires again shortly.
+  TRIGGER_FAILURE_REASON_INDEX_PRICE_STALE = 356;
+  // The account has borrowed or lends in a lending pool whose current state
+  // could not be read, so the child order's margin could not be checked.
+  // Reported as a fire refusal (EVENT_FIRE_REFUSED): the trigger stays active
+  // and fires again shortly.
+  TRIGGER_FAILURE_REASON_LENDING_POOL_UNAVAILABLE = 357;
+  // The account was being liquidated when the trigger fired, so its order was
+  // not placed. The trigger ended and its reserved funds were released.
+  TRIGGER_FAILURE_REASON_ACCOUNT_LIQUIDATING = 359;
+  // The account has borrowed, and its balance could not be confirmed, so the
+  // child order's margin could not be checked. Reported as a fire refusal
+  // (EVENT_FIRE_REFUSED): the trigger stays active and fires again shortly.
+  TRIGGER_FAILURE_REASON_CAPITAL_VIEW_UNAVAILABLE = 360;
 }
 
 // LadderDistribution defines how quantity is distributed across ladder levels.
@@ -762,7 +787,8 @@ message TwapTrigger {
   // Total execution duration in milliseconds, at least 1000.
   int64 duration_ms = 2 [(buf.validate.field).int64.gte = 1000];
   // Interval between slices in milliseconds, at least 100 and at most
-  // duration_ms.
+  // duration_ms. duration_ms divided by it, rounded up, must be at most
+  // 1,000,000 slices.
   int64 slice_interval_ms = 3 [(buf.validate.field).int64.gte = 100];
   // Proven slice execution behavior. Required: exactly one variant.
   oneof execution {
@@ -1186,6 +1212,22 @@ message CancelOcoRequest {
   // subaccount-scoped API keys use their bound subaccount; other callers use
   // their authenticated root account.
   optional fixed64 subaccount_id = 2 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
+  // True checks the cancel without making it: the response's
+  // `dry_run_result` says what the same request would do now, and nothing
+  // is canceled or released. Default false. A dry run is charged to the
+  // account's trading read budget, never its cancel budget, and needs only
+  // the spot read action; a refusal the cancel itself would get, the trade
+  // action's included, is reported in `dry_run_result` with the same code.
+  // The result lists both legs as ENDS and the OCO in
+  // `ended_order_list_ids`; a leg's LIMIT exit resting on the book, which
+  // the cancel cancels, as CANCELED; and per asset what the free balance
+  // gets back once the cancel applies, if nothing fills before. The checks
+  // the trading pair makes of a trigger are not evaluated (its
+  // TRIGGER_STATE check is NOT_CHECKED): a leg that already fired or ended
+  // at the trading pair can still refuse the submit with
+  // ERROR_CODE_TRIGGER_STATUS_INVALID. Read the legs' status for their
+  // current state.
+  bool dry_run = 3;
 }
 
 // CancelOcoResponse confirms the cancellation: both legs end CANCELED, and
@@ -1193,12 +1235,16 @@ message CancelOcoRequest {
 message CancelOcoResponse {
   // OCO ID that was canceled: the request's order_list_id, exactly as sent.
   fixed64 order_list_id = 1 [(polyester.api.id_kind) = ID_KIND_ORDER_LIST];
-  // Both legs' status after the cancel, which is always canceled.
+  // Both legs' status after the cancel, which is always canceled;
+  // unspecified for a dry run.
   TriggerStatus status = 2;
   // Server timestamp.
   google.protobuf.Timestamp ts = 3;
   // Server timestamp in nanoseconds since epoch (UTC).
   uint64 ts_ns = 4;
+  // What the cancel would do. Set only when the request set `dry_run`;
+  // `status` is then unspecified.
+  orders.v1.DryRunResult dry_run_result = 5;
 }
 
 // =============================================================================
@@ -1409,18 +1455,39 @@ message CancelTriggerRequest {
   // subaccount-scoped API keys use their bound subaccount; other callers use
   // their authenticated root account.
   optional fixed64 subaccount_id = 2 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
+  // True checks the cancel without making it: the response's
+  // `dry_run_result` says what the same request would do now, and nothing
+  // is canceled or released. Default false. A dry run is charged to the
+  // account's trading read budget, never its cancel budget, and needs only
+  // the spot read action; a refusal the cancel itself would get, the trade
+  // action's included, is reported in `dry_run_result` with the same code.
+  // The result lists the trigger as ENDS, and for a standalone OCO's leg
+  // the other leg and the OCO, which end with it; each order of the
+  // trigger's resting on the book, which the cancel cancels, as CANCELED (a
+  // ladder's levels, a TWAP's LIMIT slice, a leg's LIMIT exit); and per
+  // asset what the free balance gets back once the cancel applies, if
+  // nothing fills before. The checks the trading pair makes of a trigger
+  // are not evaluated (its TRIGGER_STATE check is NOT_CHECKED): a trigger
+  // that already fired or ended at the trading pair can still refuse the
+  // submit with ERROR_CODE_TRIGGER_STATUS_INVALID. Read the trigger's
+  // status for its current state.
+  bool dry_run = 3;
 }
 
 // CancelTriggerResponse returns the final status after cancellation.
 message CancelTriggerResponse {
   // Trigger ID that was canceled: the request's trigger_id, exactly as sent.
   fixed64 trigger_id = 1 [(polyester.api.id_kind) = ID_KIND_TRIGGER];
-  // The trigger's status after the cancel, which is always canceled.
+  // The trigger's status after the cancel, which is always canceled;
+  // unspecified for a dry run.
   TriggerStatus status = 2;
   // Server timestamp.
   google.protobuf.Timestamp ts = 3;
   // Server timestamp in nanoseconds since epoch (UTC).
   uint64 ts_ns = 4;
+  // What the cancel would do. Set only when the request set `dry_run`;
+  // `status` is then unspecified.
+  orders.v1.DryRunResult dry_run_result = 5;
 }
 
 // =============================================================================
@@ -1682,6 +1749,19 @@ message ModifyTriggerRequest {
     // ERROR_CODE_SLIPPAGE_BPS_INVALID.
     int32 max_slippage_bps = 16 [(buf.validate.field).int32.gte = 0];
   }
+  // True checks the modification without making it: the response's
+  // `dry_run_result` says what the same request would do now, and nothing
+  // is changed or reserved. Default false. A dry run is charged to the
+  // account's trading read budget, never its order placement budget, and
+  // needs only the spot read action; a refusal the modification itself would
+  // get, the trade action's included, is reported in `dry_run_result` with
+  // the same code. The checks the trading pair makes of a trigger are not
+  // evaluated (its TRIGGER_STATE check is NOT_CHECKED): a fire already in
+  // flight, a pause or change made just before, or a trigger price the last
+  // trade has already crossed, which the submit refuses with
+  // ERROR_CODE_TRIGGER_WOULD_TRIGGER_IMMEDIATELY, can still refuse the
+  // submit. Read the trigger's status for its current state.
+  bool dry_run = 17;
 }
 
 // ModifyTriggerResponse returns the trigger status after modification.
@@ -1694,6 +1774,9 @@ message ModifyTriggerResponse {
   google.protobuf.Timestamp ts = 3;
   // Server timestamp in nanoseconds since epoch (UTC).
   uint64 ts_ns = 4;
+  // What the modification would do. Set only when the request set `dry_run`;
+  // `status` is then unspecified.
+  orders.v1.DryRunResult dry_run_result = 5;
 }
 
 // PauseTriggerRequest pauses an active trigger by ID. Supported for
@@ -1708,6 +1791,19 @@ message PauseTriggerRequest {
   // subaccount-scoped API keys use their bound subaccount; other callers use
   // their authenticated root account.
   optional fixed64 subaccount_id = 2 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
+  // True checks the pause without making it: the response's
+  // `dry_run_result` says what the same request would do now, and nothing
+  // is changed or reserved. Default false. A dry run is charged to the
+  // account's trading read budget, never its cancel budget, and
+  // needs only the spot read action; a refusal the pause itself would
+  // get, the trade action's included, is reported in `dry_run_result` with
+  // the same code. The checks the trading pair makes of a trigger are not
+  // evaluated (its TRIGGER_STATE check is NOT_CHECKED): a fire already in
+  // flight, a pause or change made just before, or a trigger price the last
+  // trade has already crossed, which the submit refuses with
+  // ERROR_CODE_TRIGGER_WOULD_TRIGGER_IMMEDIATELY, can still refuse the
+  // submit. Read the trigger's status for its current state.
+  bool dry_run = 3;
 }
 
 // PauseTriggerResponse returns the trigger status after pausing.
@@ -1720,6 +1816,9 @@ message PauseTriggerResponse {
   google.protobuf.Timestamp ts = 3;
   // Server timestamp in nanoseconds since epoch (UTC).
   uint64 ts_ns = 4;
+  // What the pause would do. Set only when the request set `dry_run`;
+  // `status` is then unspecified.
+  orders.v1.DryRunResult dry_run_result = 5;
 }
 
 // ResumeTriggerRequest resumes a paused trigger by ID. Supported for
@@ -1743,6 +1842,19 @@ message ResumeTriggerRequest {
   // request names it: any other trigger, or a named pair outside those
   // markets, is rejected with ERROR_CODE_API_KEY_MARKET_DENY.
   uint32 symbol_id = 3;
+  // True checks the resume without making it: the response's
+  // `dry_run_result` says what the same request would do now, and nothing
+  // is changed or reserved. Default false. A dry run is charged to the
+  // account's trading read budget, never its order placement budget, and
+  // needs only the spot read action; a refusal the resume itself would
+  // get, the trade action's included, is reported in `dry_run_result` with
+  // the same code. The checks the trading pair makes of a trigger are not
+  // evaluated (its TRIGGER_STATE check is NOT_CHECKED): a fire already in
+  // flight, a pause or change made just before, or a trigger price the last
+  // trade has already crossed, which the submit refuses with
+  // ERROR_CODE_TRIGGER_WOULD_TRIGGER_IMMEDIATELY, can still refuse the
+  // submit. Read the trigger's status for its current state.
+  bool dry_run = 4;
 }
 
 // ResumeTriggerResponse returns the trigger status after resuming.
@@ -1755,6 +1867,9 @@ message ResumeTriggerResponse {
   google.protobuf.Timestamp ts = 3;
   // Server timestamp in nanoseconds since epoch (UTC).
   uint64 ts_ns = 4;
+  // What the resume would do. Set only when the request set `dry_run`;
+  // `status` is then unspecified.
+  orders.v1.DryRunResult dry_run_result = 5;
 }
 
 // =============================================================================
@@ -1930,7 +2045,7 @@ message Trigger {
   // keeps the quantity it had when it was paused until it resumes. For the
   // total a leg executed, add up the filled quantities of the orders
   // GetOrderHistory returns for its trigger_id. A leg that ends with
-  // TRIGGER_FAILURE_REASON_MIN_NOTIONAL or TRIGGER_FAILURE_REASON_MIN_QUANTITY
+  // TRIGGER_FAILURE_REASON_MIN_NOTIONAL or TRIGGER_FAILURE_REASON_MIN_QTY
   // when its parent order ends shows that rounded filled quantity, the one
   // it was checked at. While a leg's order is working, an OCO leg and an
   // attached leg still show the whole remaining position, the working
