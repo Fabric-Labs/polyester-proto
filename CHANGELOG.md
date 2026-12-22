@@ -3,6 +3,15 @@
 Public contract publications to `develop`, newest first. Each entry lists
 the change notes it published; read them under `changes/`.
 
+## 2026-12-22 — develop-20261222T103210Z
+
+0.94.14: REST order dry runs answer only their preview, margin orders for owner, admin and leveraged trader roles, directly returned deposits end their flow, a Telegram approval reason for a trigger changed before sending.
+
+- [2026-12-21T1154Z-orders-v1](changes/2026-12-21T1154Z-orders-v1.md): changed `orders.v1.OrdersService`. **Breaking.**
+- [2026-12-21T2220Z-orders-v1](changes/2026-12-21T2220Z-orders-v1.md): changed `orders.v1.OrdersService`, `auth.v1.SubaccountRoleService`.
+- [2026-12-21T2305Z-chain-lifecycle-v1](changes/2026-12-21T2305Z-chain-lifecycle-v1.md): changed `chain.lifecycle.v1.LifecycleReadService`, `swap.quickswap.v1.QuickSwapService`.
+- [2026-12-22T0645Z-notifications-v1](changes/2026-12-22T0645Z-notifications-v1.md): changed `notifications.v1.NotificationService`.
+
 ## 2026-12-21 — develop-20261221T213456Z
 
 call auction trades and market data stream 2.0.0, dry runs on order and trigger modify and cancel, and new order, trigger and bot refusal codes and bot pause reasons.
