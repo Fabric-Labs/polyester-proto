@@ -42,14 +42,17 @@ enum FundEntryKind {
   // A payment toward a loss the pool was covering. Out; loss_id names the
   // loss.
   COVER_OUT = 3;
-  // A pool claim bought in a liquidation's claim sale. Out; receipt_id names
-  // the liquidation and lot_id the holding it opened.
+  // What a backstop paid for a pool claim or for collateral in a
+  // liquidation. Out. receipt_id names the liquidation and lot_id the holding
+  // it opened.
   PURCHASE_OUT = 4;
   // Proceeds of the disposal of a holding. In; lot_id names the holding.
   DISPOSAL_PROCEEDS_IN = 5;
-  // Money added to the backstop on an operator's instruction. In.
+  // Money added to the backstop on an operator's instruction. In. Not
+  // returned yet (see ListEmergencyFundEntries).
   FUNDING_IN = 6;
-  // Money released from the backstop on an operator's instruction. Out.
+  // Money released from the backstop on an operator's instruction. Out. Not
+  // returned yet (see ListEmergencyFundEntries).
   RELEASE_OUT = 7;
 }
 
@@ -317,7 +320,9 @@ message ListEmergencyFundEntriesRequest {
       nanos: 999999999
     }
   }];
-  // Maximum number of entries to return; 0 means 100, at most 500.
+  // Maximum number of entries to return; 0 means 100, at most 500. A page
+  // can hold fewer entries than this, or none, and still not be the last
+  // (see next_page_token).
   uint32 limit = 7 [(buf.validate.field).uint32.lte = 500];
   // Opaque keyset cursor from a previous next_page_token, exclusive. It is
   // bound to the pool, the filters, the time bounds and the newest-first
@@ -340,7 +345,11 @@ message ListEmergencyFundEntriesRequest {
 message ListEmergencyFundEntriesResponse {
   // The entries, newest first.
   repeated FundEntry entries = 1;
-  // Cursor for the next page. Empty when no more results exist.
+  // Cursor for the next page. Empty when no more results exist. Keep asking
+  // while there is a next_page_token, whatever the number of entries a page
+  // holds. A request that filters by kind reads a bounded number of
+  // movements, so one of its pages can hold fewer entries than limit, or
+  // none, and still have a next_page_token.
   string next_page_token = 2;
 }
 
@@ -499,8 +508,12 @@ message FundLot {
   // What the backstop paid for it, in units of the debt asset × 10^18; 0
   // for collateral taken over without payment.
   polyester.type.v1.U128 consideration_e18 = 7;
-  // What its disposal has recovered so far, in units of the debt asset ×
-  // 10^18.
+  // What its sales have brought in so far, in units of the debt asset ×
+  // 10^18. It can be above what has reached its owner's backstop. Proceeds
+  // are credited once, when the whole holding is sold, so a holding that
+  // is partly sold shows proceeds that are not credited yet. A credit can
+  // be on its way. And a credit is a whole number of the debt asset's
+  // smallest unit, so a remainder below one unit stays with the holding.
   polyester.type.v1.U128 recovered_e18 = 8;
   // The holding this one was left over from, when a disposal left part of
   // an intermediate asset unconverted; unset otherwise.
@@ -921,7 +934,15 @@ service LendingExplorerService {
   }
 
   // List the committed movements into and out of one pool's emergency fund
-  // and the treasury's backstop of it, newest first.
+  // and the treasury's backstop of it, newest first. The entries of an owner
+  // add up to its cash: each entry's balance_after_e18 is the sum of the
+  // owner's entries up to it. They reach as far as the cash GetEmergencyFund
+  // reports.
+  //
+  // No movement is left out. A movement of a kind this list does not return
+  // yet (FUNDING_IN, RELEASE_OUT) ends the list there with UNAVAILABLE, for
+  // every filter, so the entries never add up to another figure than the
+  // cash. So does a pool whose backstop cash is not reconciled.
   //
   // Errors: POOL_NOT_FOUND when no pool exists for the asset and kind;
   // PAGE_TOKEN_INVALID for a well-formed page_token that is not a token of
@@ -932,8 +953,6 @@ service LendingExplorerService {
     option (polyester.api.error_codes) = "POOL_NOT_FOUND";
     option (polyester.api.error_codes) = "PAGE_TOKEN_INVALID";
     option (polyester.api.public) = true;
-    // Not served yet: left out of the published reference until it is.
-    option (polyester.api.hidden) = true;
     option (gnostic.openapi.v3.operation) = {
       summary: "List emergency fund entries"
       description: "List the committed movements into and out of one pool's emergency fund and the treasury's backstop of it, newest first."
@@ -984,8 +1003,6 @@ service LendingExplorerService {
   rpc ListFundHoldings(ListFundHoldingsRequest) returns (ListFundHoldingsResponse) {
     option (polyester.api.error_codes) = "PAGE_TOKEN_INVALID";
     option (polyester.api.public) = true;
-    // Not served yet: left out of the published reference until it is.
-    option (polyester.api.hidden) = true;
     option (gnostic.openapi.v3.operation) = {
       summary: "List fund holdings"
       description: "List what the emergency funds and the treasury hold in kind, one holding at a time, newest first."
@@ -1002,8 +1019,6 @@ service LendingExplorerService {
   rpc GetFundLot(GetFundLotRequest) returns (GetFundLotResponse) {
     option (polyester.api.error_codes) = "LOT_NOT_FOUND";
     option (polyester.api.public) = true;
-    // Not served yet: left out of the published reference until it is.
-    option (polyester.api.hidden) = true;
     option (gnostic.openapi.v3.operation) = {
       summary: "Get a fund holding"
       description: "Get one holding of the emergency funds or the treasury by its public ID."

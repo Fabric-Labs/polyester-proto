@@ -303,15 +303,30 @@ message Subaccount {
   // kind of caller that can create one; real-time updates omit it. Empty when
   // none was given.
   string idempotency_key = 17;
-  // True once a strategy bot has held this sub-account; never cleared, also
-  // after the bot's access ends or the sub-account's policy is cleared. Use it
-  // to keep bot sub-accounts out of funding-source choices. Real-time updates
-  // carry it too.
+  // True for a sub-account created for a strategy bot or ever held by one;
+  // never cleared, also after the bot's access ends, the sub-account's policy
+  // is cleared, or a deploy fails before its bot starts. Use it to keep bot
+  // sub-accounts out of funding-source choices. Real-time updates carry it
+  // too.
   bool strategy_bot = 18;
 }
 
 // Request to list sub-accounts owned by or shared with the caller.
 message ListSubaccountsRequest {}
+
+// How many sub-accounts a main account may create for itself.
+message SubaccountLimit {
+  // Most sub-accounts the main account may have. It grows with its VIP level,
+  // from 3 at VIP 0 to 1,000 at VIP 10, and can be higher or lower for some
+  // main accounts. At or below used, creating another one fails with
+  // AUTH_SUBACCOUNT_LIMIT_REACHED; existing sub-accounts are never affected,
+  // even when the limit falls below used.
+  uint32 limit = 1;
+  // Sub-accounts counted against the limit: those the main account created for
+  // itself, disabled ones included. Sub-accounts created for strategy bots do
+  // not count.
+  uint32 used = 2;
+}
 
 // Response containing sub-accounts visible to the caller.
 message ListSubaccountsResponse {
@@ -323,6 +338,10 @@ message ListSubaccountsResponse {
   // Request CreateSubaccountChallenge to obtain the canonical next
   // smart-account address and salt.
   uint32 total_created = 2;
+  // How many sub-accounts the caller's main account may create, and how many
+  // it has. Absent for sub-account-scoped API keys, and while the limit cannot
+  // be read: creating a sub-account can still succeed then.
+  SubaccountLimit subaccount_limit = 3;
 }
 
 // Request an authorization for the canonical next sub-account. Requires a
@@ -1642,7 +1661,12 @@ service SubaccountService {
 
   // Create a new sub-account under the caller's root account. Requires current
   // terms acceptance; otherwise FailedPrecondition with AUTH_TERMS_NOT_ACCEPTED
-  // is returned.
+  // is returned. A main account creates a limited number of sub-accounts, which
+  // grows with its VIP level (ListSubaccounts returns the limit and the number
+  // used); past it, ResourceExhausted with AUTH_SUBACCOUNT_LIMIT_REACHED is
+  // returned and nothing is created. Repeating a request that created a
+  // sub-account, under its idempotency_key, returns that sub-account at the
+  // limit too. Unavailable means the limit could not be checked: retry.
   rpc CreateSubaccount(CreateSubaccountRequest) returns (CreateSubaccountResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (google.api.http) = {
@@ -1651,7 +1675,7 @@ service SubaccountService {
     };
     option (gnostic.openapi.v3.operation) = {
       summary: "Create Subaccount"
-      description: "Create a new sub-account under the caller's root account. Requires the caller to have accepted the current terms."
+      description: "Create a new sub-account under the caller's root account. Requires the caller to have accepted the current terms. The number a main account may create grows with its VIP level."
       tags: "Auth Service"
     };
   }

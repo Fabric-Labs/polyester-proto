@@ -3,6 +3,28 @@
 Public contract publications to `develop`, newest first. Each entry lists
 the change notes it published; read them under `changes/`.
 
+## 2026-12-23 — develop-20261223T090425Z
+
+0.94.15: lending account health and pool amount decimals, subaccount limit, liquidation and borrow-paused cancel reasons, credit order modify refusal.
+
+- [2026-12-19T1100Z-lending-v1](changes/2026-12-19T1100Z-lending-v1.md): changed `lending.v1.LendingReadService`.
+- [2026-12-19T1640Z-orders-v1](changes/2026-12-19T1640Z-orders-v1.md): changed `orders.v1.OrdersService`.
+- [2026-12-20T1333Z-orders-v1](changes/2026-12-20T1333Z-orders-v1.md): added `orders.v1.OrdersReadService`, `orders.v1.OrdersService`, `triggers.v1.TriggersService`.
+- [2026-12-22T0222Z-orders-v1](changes/2026-12-22T0222Z-orders-v1.md): added `orders.v1.OrdersReadService`, `orders.v1.OrdersService`.
+- [2026-12-22T0750Z-marketdata-v1](changes/2026-12-22T0750Z-marketdata-v1.md): changed `marketdata.v1.HeatmapService`.
+- [2026-12-22T0921Z-marketdata-v1](changes/2026-12-22T0921Z-marketdata-v1.md): changed `marketdata.v1.HeatmapService`.
+- [2026-12-22T1021Z-auth-v1](changes/2026-12-22T1021Z-auth-v1.md): changed `auth.v1.SubaccountService`.
+- [2026-12-22T1049Z-lending-v1](changes/2026-12-22T1049Z-lending-v1.md): added `lending.v1.LendingExplorerService`.
+- [2026-12-22T1250Z-ai-v1](changes/2026-12-22T1250Z-ai-v1.md): changed `ai.v1.AssistantService`.
+- [2026-12-22T1328Z-marketdata-v1](changes/2026-12-22T1328Z-marketdata-v1.md): changed `marketdata.v1.HeatmapService`.
+- [2026-12-22T1438Z-lending-v1](changes/2026-12-22T1438Z-lending-v1.md): added `lending.v1.LendingExplorerService`.
+- [2026-12-22T1506Z-lending-v1](changes/2026-12-22T1506Z-lending-v1.md): changed `lending.v1.LendingReadService`, `lending.v1.LendingService`.
+- [2026-12-22T1636Z-marketdata-v1](changes/2026-12-22T1636Z-marketdata-v1.md): changed `marketdata.v1.HeatmapService`.
+- [2026-12-22T1715Z-auth-v1](changes/2026-12-22T1715Z-auth-v1.md): changed `auth.v1.SubaccountService`. **Breaking.**
+- [2026-12-22T1833Z-lending-v1](changes/2026-12-22T1833Z-lending-v1.md): changed `lending.v1.LendingService`, `lending.v1.LendingSettingsService`, `rewards.v1.RewardCampaignService`, `strategies.v1.StrategiesService`, `swap.quickswap.v1.QuickSwapReferralService`.
+- [2026-12-22T1952Z-triggers-v1](changes/2026-12-22T1952Z-triggers-v1.md): changed `triggers.v1.TriggersService`.
+- [2026-12-23T0723Z-strategies-v1](changes/2026-12-23T0723Z-strategies-v1.md): changed `strategies.v1.StrategiesService`.
+
 ## 2026-12-22 — develop-20261222T103210Z
 
 0.94.14: REST order dry runs answer only their preview, margin orders for owner, admin and leveraged trader roles, directly returned deposits end their flow, a Telegram approval reason for a trigger changed before sending.
