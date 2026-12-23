@@ -149,6 +149,18 @@ message Pool {
   // fractional digits, rounded down. Use it to estimate live position
   // value. It does not determine the amount booked or paid.
   string lender_ratio = 22;
+  // The least amount one supply may carry, in units of the asset × 10^18;
+  // 0 when the pool sets none. A supply below it is never booked. When
+  // nothing else stops the request first, it is answered as taken and the
+  // pool then refuses it: its request reads ADMITTED with POOL_REFUSED and
+  // AMOUNT_BELOW_MINIMUM, and nothing moves. Check it before sending.
+  polyester.type.v1.U128 min_supply_e18 = 23;
+  // The most decimal places an amount of this asset may carry, in whole
+  // units of the asset; 0 for an asset counted in whole units only. A
+  // supply, a withdrawal by amount and a repay of an amount with more are
+  // refused INVALID_ARGUMENT before they are taken. It never changes for an
+  // asset. Whether the pool takes supply now is supply_available.
+  uint32 amount_decimals = 24;
 }
 
 // ListPoolsRequest lists the lending pools.
@@ -377,8 +389,8 @@ enum PoolRefusal {
   POOL_COVERING = 2;
   // The pool is not open.
   POOL_NOT_ENABLED = 3;
-  // The amount is below the pool's minimum, or too small to buy or pay
-  // anything.
+  // The amount is below the pool's minimum (Pool.min_supply_e18), or too
+  // small to buy or pay anything.
   AMOUNT_BELOW_MINIMUM = 4;
   // Rounding the amount to the pool's shares would cost the lender too
   // much; a nearby amount is accepted.
@@ -587,6 +599,43 @@ message LendingPosition {
   string pool_version = 9;
 }
 
+// HealthStatus says whether the account's margin health has a figure.
+enum HealthStatus {
+  // Not set.
+  HEALTH_STATUS_UNSPECIFIED = 0;
+  // The account owes and its health is valued: `health` is set.
+  VALUED = 1;
+  // The account owes nothing, so no health figure applies. `health` is
+  // unset.
+  NO_DEBT = 2;
+  // An asset the account holds or owes has no current index price, so its
+  // health cannot be valued. `health` is unset. The positions are still
+  // answered. Transient: read again after a second.
+  PRICE_UNAVAILABLE = 3;
+  // The account owes and its health has no figure right now, for a reason
+  // other than a missing price: for example it started to owe within the
+  // last second. `health` is unset. The positions are still answered.
+  // Transient: read again after a second.
+  HEALTH_UNAVAILABLE = 4;
+}
+
+// LendingAccountHealth is the margin health of an account that owes, as
+// the venue last valued it.
+message LendingAccountHealth {
+  // What the account holds, each asset at its index price and its
+  // maintenance threshold, divided by what it owes at index prices. Open
+  // orders count at what they hold now. A liquidation can start only when
+  // it is below "1". A decimal string with up to 6 fractional digits,
+  // rounded down, for example "1.7": a factor below 1 never reads as "1".
+  string health_factor = 1;
+  // When the venue valued `health_factor`. An account that owes is normally
+  // valued about once a second, so `health` is usually at most about a
+  // second older than the positions in the same answer. `health_factor` is
+  // as of this time and can be older than the answer. Show this time with
+  // the factor, or treat a factor with an old time as unknown.
+  google.protobuf.Timestamp valued_at = 2;
+}
+
 // GetLendingAccountRequest names the account whose lending side to read.
 message GetLendingAccountRequest {
   // Subaccount to read; omit for the caller's root account. Above 0 when
@@ -599,7 +648,9 @@ message GetLendingAccountRequest {
 
 // GetLendingAccountResponse is the account's lending side read at one point
 // in time: no position in it comes from another moment of the account than
-// the others. It carries no balance: read balances with the balance API.
+// the others. `health` is of the account's last valuation, at
+// `health.valued_at`, which can be about a second before the positions. It
+// carries no balance: read balances with the balance API.
 message GetLendingAccountResponse {
   // Opaque version of the figures below, at most 64 characters. Two answers
   // for the same account with the same version carry the same figures.
@@ -610,6 +661,11 @@ message GetLendingAccountResponse {
   // finite list, not paginated, ordered by asset_id ascending, then by pool
   // kind. A pool that is not listed has nothing supplied or borrowed.
   repeated LendingPosition positions = 2;
+  // Whether the account's margin health has a figure. A status other than
+  // `VALUED` never fails the read.
+  HealthStatus health_status = 3;
+  // The account's margin health. Set only when `health_status` is `VALUED`.
+  LendingAccountHealth health = 4;
 }
 
 // LendingReadService serves the lending pools, public and read-only, and
@@ -718,9 +774,11 @@ service LendingReadService {
   }
 
   // Get the account's lending side at one point in time: what it has
-  // supplied to and borrowed from each pool. A request in progress is not
-  // netted out: see ListLendingRequests. Just after a supply or a withdrawal
-  // the answer can take up to a second, while the new figures settle.
+  // supplied to and borrowed from each pool, and the margin health of an
+  // account that owes. A request in progress is not netted out: see
+  // ListLendingRequests. Just after a supply or a withdrawal the answer can
+  // take up to a second, while the new figures settle. Health that has no
+  // figure does not fail the read: see `health_status`.
   //
   // Needs the READ_LENDING_POSITIONS action, which every role has, viewers
   // included.
@@ -734,7 +792,7 @@ service LendingReadService {
     option (polyester.api.authentication_methods) = API_KEY;
     option (gnostic.openapi.v3.operation) = {
       summary: "Get the lending account"
-      description: "Get what the account has supplied to and borrowed from each lending pool, read at one point in time."
+      description: "Get what the account has supplied to and borrowed from each lending pool, read at one point in time, and its margin health when it owes."
       tags: "Lending"
     };
   }
