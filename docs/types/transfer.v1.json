@@ -25,7 +25,7 @@
             "name": "expected_request_hash",
             "jsonName": "expectedRequestHash",
             "number": 2,
-            "doc": "Optional 32-byte create fingerprint, computed as documented for\n GetInternalTransferBatchRequest.expected_request_hash. A different\n existing batch is refused with BATCH_REQUEST_HASH_MISMATCH and stays\n unchanged. An unused or already abandoned key answers BATCH_ABANDONED.",
+            "doc": "Optional 32-byte create fingerprint, computed as documented for\n GetInternalTransferBatchRequest.expected_request_hash. A different\n existing batch is refused with BATCH_REQUEST_HASH_MISMATCH and stays\n unchanged. An unused or already abandoned key answers BATCH_ABANDONED, and so\n does the key of a matching batch that still waits for its MFA proof.",
             "protoScalar": "bytes",
             "jsonType": "string",
             "format": "byte",
@@ -786,17 +786,17 @@
           {
             "name": "ERROR_CODE_RATE_LIMIT_EXCEEDED",
             "number": 5,
-            "doc": "Request exceeded the applicable admission rate limit."
+            "doc": "Too many requests. Wait, then send the same request again with the same\n idempotency key, never with a new one."
           },
           {
             "name": "ERROR_CODE_SERVICE_UNAVAILABLE",
             "number": 6,
-            "doc": "A required dependency is temporarily unavailable."
+            "doc": "A required service is temporarily unavailable, or the outcome of a transfer\n is not known yet. Send a transfer again with the same idempotency key, never\n with a new one."
           },
           {
             "name": "ERROR_CODE_INTERNAL_ERROR",
             "number": 7,
-            "doc": "The request failed because of an unexpected server error."
+            "doc": "The request failed because of an unexpected server error. The outcome of a\n transfer is not known: send it again with the same idempotency key, never\n with a new one."
           },
           {
             "name": "ERROR_CODE_INVALID_SUBACCOUNT_ID",
@@ -856,7 +856,7 @@
           {
             "name": "ERROR_CODE_STEP_UP_UNAVAILABLE",
             "number": 19,
-            "doc": "Fresh step-up verification is temporarily unavailable."
+            "doc": "Fresh step-up verification is temporarily unavailable. Send the same\n request again with the same idempotency key, never with a new one."
           },
           {
             "name": "ERROR_CODE_IDEMPOTENCY_CONFLICT",
@@ -866,17 +866,17 @@
           {
             "name": "ERROR_CODE_FUNDS_LOCK_CONFLICT",
             "number": 21,
-            "doc": "The funds lock conflicts with an existing or finalized reservation."
+            "doc": "The funds could not be locked because of another transfer, withdrawal or\n attempt. A single transfer may have gone through: send the same request again\n with the same idempotency key, never with a new one, and contact support if\n the answer does not change. A refused batch moved nothing: send it again with\n a new idempotency key."
           },
           {
             "name": "ERROR_CODE_CAPITAL_VIEW_UNAVAILABLE",
             "number": 22,
-            "doc": "The account's available balance cannot be confirmed right now. Retry\n later."
+            "doc": "The account's available balance cannot be confirmed right now. Send the\n same request again later with the same idempotency key, never with a new\n one."
           },
           {
             "name": "ERROR_CODE_ACCOUNT_SHARD_UNAVAILABLE",
             "number": 23,
-            "doc": "Funds movement for this account is temporarily unavailable. Retry later."
+            "doc": "Funds movement for this account is temporarily unavailable. Send the same\n request again later with the same idempotency key, never with a new one."
           },
           {
             "name": "ERROR_CODE_POLICY_DENIED",
@@ -892,11 +892,6 @@
             "name": "ERROR_CODE_NOT_FOUND",
             "number": 26,
             "doc": "The requested resource was not found."
-          },
-          {
-            "name": "ERROR_CODE_CONFLICT",
-            "number": 27,
-            "doc": "The request conflicts with existing state."
           },
           {
             "name": "ERROR_CODE_DUST_QUOTE_EXPIRED",
@@ -951,7 +946,7 @@
           {
             "name": "ERROR_CODE_IDEMPOTENCY_KEY_ABANDONED",
             "number": 38,
-            "doc": "The idempotency key was abandoned with AbandonInternalTransferBatch\n before any batch was submitted under it. Nothing moved under the key,\n and nothing ever will: submit the batch under a new idempotency key."
+            "doc": "Nothing moved under this idempotency key, and nothing ever will. Send the\n transfer or batch again with a new idempotency key. The key was abandoned\n with AbandonInternalTransferBatch, or a transfer was refused because its\n funds could not be reserved, and a check then refused the retry."
           },
           {
             "name": "ERROR_CODE_BATCH_REQUEST_HASH_MISMATCH",
@@ -971,7 +966,12 @@
           {
             "name": "ERROR_CODE_ACCOUNT_LIQUIDATING",
             "number": 42,
-            "doc": "The source account is being liquidated, so no collateral can leave it.\n Nothing moved. Retrying does not help while the liquidation runs: send\n the request again once it has ended."
+            "doc": "The source account is being liquidated, so no collateral can leave it.\n Nothing moved. Retrying does not help while the liquidation runs. Once it\n has ended, send a transfer again with the same idempotency key, or a batch\n with a new one."
+          },
+          {
+            "name": "ERROR_CODE_REQUEST_DEADLINE_EXCEEDED",
+            "number": 43,
+            "doc": "The request's time limit passed before the request was committed. The\n limit is X-API-TIMESTAMP plus X-API-RECV-WINDOW (5000 ms by default) plus\n 1 ms when you send a timestamp, or your own timeout, with or without one.\n This attempt moved no funds. An earlier attempt with the same\n idempotency_key may have: send the same request again with the same\n idempotency_key, and a fresh timestamp if you sent one. Never use a new\n key."
           }
         ]
       }
@@ -1441,7 +1441,7 @@
             "name": "error_code",
             "jsonName": "errorCode",
             "number": 11,
-            "doc": "Why the leg caused its batch's refusal. Unset for every other leg.",
+            "doc": "Why the leg caused its batch's refusal: a code CreateInternalTransfer\n refuses the same transfer with, such as INSUFFICIENT_FUNDS. The batch call\n itself succeeds. Unset for every other leg.",
             "protoRef": "transfer.v1.ErrorCode"
           },
           {
@@ -1503,7 +1503,7 @@
           {
             "name": "BATCH_ABANDONED",
             "number": 8,
-            "doc": "The idempotency key was abandoned before any batch was submitted under\n it (AbandonInternalTransferBatch). This is final: no funds moved under\n the key, and none ever will; a later batch under it is refused. The\n answer carries no request ID and no legs."
+            "doc": "The idempotency key was abandoned (AbandonInternalTransferBatch) before any\n batch was submitted under it, or while its batch still waited for the MFA\n proof it needs. This is final: no funds moved under the key, and none ever\n will. A later batch under it is refused. The answer carries no request ID\n and no legs."
           }
         ]
       }
@@ -1830,21 +1830,23 @@
         "fields": [
           {
             "idKind": "acc",
-            "name": "root_account_public_id",
-            "jsonName": "rootAccountPublicId",
+            "name": "root_account_id",
+            "jsonName": "rootAccountId",
             "number": 1,
-            "doc": "Destination root account public id.\n\nPublic account ID, carried as a bare base58 string on ConnectRPC.",
-            "protoScalar": "string",
-            "jsonType": "string"
+            "doc": "Public ID of the main account that owns the receiving account.\n\nPublic ID. ConnectRPC carries it as fixed64 (a decimal string in JSON).",
+            "protoScalar": "fixed64",
+            "jsonType": "string",
+            "format": "uint64"
           },
           {
             "idKind": "acc",
-            "name": "subaccount_public_id",
-            "jsonName": "subaccountPublicId",
+            "name": "account_id",
+            "jsonName": "accountId",
             "number": 2,
-            "doc": "Destination subaccount public id when the destination targets a subaccount.\n\nPublic account ID, carried as a bare base58 string on ConnectRPC.",
-            "protoScalar": "string",
-            "jsonType": "string"
+            "doc": "Public ID of the account that receives the transfer: a subaccount, or the\n main account itself. Always set.\n\nPublic ID. ConnectRPC carries it as fixed64 (a decimal string in JSON).",
+            "protoScalar": "fixed64",
+            "jsonType": "string",
+            "format": "uint64"
           },
           {
             "name": "smart_account_address",

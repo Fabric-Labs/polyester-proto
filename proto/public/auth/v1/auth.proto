@@ -114,6 +114,11 @@ message LoginWithWalletRequest {
   // and is never shown back. Generate a new value when local storage is
   // cleared. Empty or all zeros means the session is not grouped.
   string installation_id = 9 [(buf.validate.field).string.pattern = "^([a-f0-9]{32})?$"];
+  // Optional single-use code for creating a new account when signup requires
+  // an invitation. Only this case checks the 64-character limit after wallet
+  // verification. Existing logins and open signup ignore it. Sub-account
+  // invitations and Quick Swap referral codes are separate.
+  string invitation_code = 10;
 }
 
 // LoginWithWalletResponse returns a session token for the authenticated root
@@ -200,7 +205,10 @@ enum AuthErrorCode {
   AUTH_POLICY_INVALID = 15;
   // Smart-account address is already linked to another account.
   AUTH_SMART_ACCOUNT_ALREADY_LINKED = 16;
-  // Caller does not have access to the requested invite.
+  // Caller can see the invite but may not give this answer to it. Only the
+  // invited account accepts or declines an invite, and only the sub-account's
+  // owner or an admin cancels it. An invite the caller cannot see is
+  // AUTH_RESOURCE_NOT_FOUND.
   AUTH_INVITE_ACCESS_DENIED = 17;
   // Invite cannot be used in its current state.
   AUTH_INVITE_INVALID_STATE = 18;
@@ -435,6 +443,18 @@ enum AuthErrorCode {
   // the limit rises. ResourceExhausted, HTTP 429,
   // AUTH_SUBACCOUNT_LIMIT_REACHED.
   AUTH_SUBACCOUNT_LIMIT_REACHED = 84;
+  // When signup requires an invitation, a missing, invalid (including over
+  // 64 characters), unknown, expired, used, revoked or no longer approved
+  // code gives the same PermissionDenied (HTTP 403). No account or session
+  // is created. This refusal does not consume the wallet challenge. You can
+  // retry with a valid code while the challenge is still valid.
+  AUTH_INVITATION_CODE_REQUIRED = 85;
+  // Polyester cannot take another account right now. This is not a limit of
+  // the caller's own, unlike AUTH_SUBACCOUNT_LIMIT_REACHED. Nothing was
+  // created, and retrying at once does not help. A sign-in that would create an
+  // account, and the creation of a sub-account, can return it.
+  // HTTP 429, AUTH_ACCOUNT_CAPACITY_REACHED.
+  AUTH_ACCOUNT_CAPACITY_REACHED = 86;
 }
 
 // AuthErrorDetail describes an authentication or account-domain failure.
@@ -498,8 +518,10 @@ service AuthService {
     };
   }
 
-  // Verify a signed EIP-4361 message and issue an access token. Login and account creation
-  // do not accept terms; explicit consent is recorded only by AcceptTerms.
+  // Verify a signed EIP-4361 message and issue an access token. When signup
+  // requires an invitation, creating an account consumes a valid code or fails
+  // with AUTH_INVITATION_CODE_REQUIRED (HTTP 403). Login and account creation
+  // do not accept terms. Explicit consent is recorded only by AcceptTerms.
   rpc LoginWithWallet(LoginWithWalletRequest) returns (LoginWithWalletResponse) {
     option (polyester.api.public) = true;
     option (google.api.http) = {
@@ -508,7 +530,7 @@ service AuthService {
     };
     option (gnostic.openapi.v3.operation) = {
       summary: "Login With Wallet"
-      description: "Verify a server-issued EIP-4361 wallet message and issue an access token for the caller account. This does not accept terms."
+      description: "Verify a server-issued EIP-4361 wallet message and issue an access token. When signup requires an invitation, provide a single-use code of at most 64 characters. Existing logins and open signup ignore it. Sub-account invitations and Quick Swap referral codes are separate. All invitation refusals return AUTH_INVITATION_CODE_REQUIRED (PermissionDenied, HTTP 403) without creating an account or session. This refusal does not consume the wallet challenge. You can retry with a valid code while the challenge is still valid. This does not accept terms."
       tags: "Auth Service"
     };
   }

@@ -531,18 +531,89 @@
       }
     },
     {
+      "name": "marketdata.v1.ErrorCode",
+      "kind": "enum",
+      "doc": "ErrorCode identifies the stable, machine-readable errors of\n MarketDataService and HeatmapService. REST answers the value name as the\n problem code; a ConnectRPC error carries it in ErrorDetail. Each value says\n whether a retry can help.",
+      "enum": {
+        "values": [
+          {
+            "name": "BAD_REQUEST",
+            "number": 1,
+            "doc": "REST only: a value cannot be read, or the request names a query parameter\n the route does not take. Do not retry unchanged; correct the request."
+          },
+          {
+            "name": "INVALID_ARGUMENT",
+            "number": 2,
+            "doc": "A value is missing or empty, or it can be read but is not allowed. Do not\n retry unchanged; correct the request."
+          },
+          {
+            "name": "INVALID_DEPTH",
+            "number": 3,
+            "doc": "The heatmap does not serve the depth. Do not retry unchanged; send a tier\n of DepthTier other than DEPTH_5000, on REST its number of levels."
+          },
+          {
+            "name": "PAGE_TOKEN_INVALID",
+            "number": 4,
+            "doc": "The page token is malformed, or it was issued for another request. Do not\n retry unchanged; request the first page again without a page token."
+          },
+          {
+            "name": "UNKNOWN_SYMBOL",
+            "number": 5,
+            "doc": "No trading pair has the symbol or pair ID named. Do not retry unchanged;\n take the pair from GetSpotConfig."
+          },
+          {
+            "name": "PRICE_BAND_STALE",
+            "number": 6,
+            "doc": "The pair's price band was not confirmed current within the last 5\n seconds. Retry after a second."
+          },
+          {
+            "name": "PRICE_BAND_UNKNOWN",
+            "number": 7,
+            "doc": "No price band of the pair is known yet. Retry after a second."
+          },
+          {
+            "name": "AUCTION_STALE",
+            "number": 8,
+            "doc": "The pair's call auction was not confirmed current within the last 5\n seconds. Do not read it as closed. Retry after a second."
+          },
+          {
+            "name": "AUCTION_UNKNOWN",
+            "number": 9,
+            "doc": "The pair's call auction state is not known, and its price band is not\n current. Do not read it as closed. Retry after a second."
+          },
+          {
+            "name": "UNAVAILABLE",
+            "number": 10,
+            "doc": "The data cannot be read right now. Retry with a growing delay."
+          },
+          {
+            "name": "INTERNAL_ERROR",
+            "number": 11,
+            "doc": "The request failed because of an unexpected server error. It is not an\n outage that retrying resolves."
+          }
+        ]
+      }
+    },
+    {
       "name": "marketdata.v1.ErrorDetail",
       "kind": "message",
-      "doc": "ErrorDetail is attached to a ConnectRPC error the caller can correct:\n BAD_REQUEST, INVALID_ARGUMENT, UNKNOWN_SYMBOL, NOT_FOUND and\n PAGE_TOKEN_INVALID. The error message is the stable error code; branch on\n it. Other errors carry no ErrorDetail.",
+      "doc": "ErrorDetail carries the code of a MarketDataService or HeatmapService error\n over ConnectRPC. Branch on the code. For MarketDataService the error message\n is the code too; for HeatmapService it is text for people and can change.\n An error that carries no ErrorDetail was refused before the request was\n read, such as a body that cannot be decoded, or its call was canceled or ran\n out of time.",
       "message": {
         "fields": [
           {
             "name": "reason",
             "jsonName": "reason",
             "number": 1,
-            "doc": "Why the request was refused, for display, for example \"timeframe SEC_1\n has no index price candles\". For PAGE_TOKEN_INVALID it tells a malformed\n page_token (\"bad page_token\") from one issued for another request\n (\"page_token does not match request\"); either way, request the first\n page again. The wording can change: never branch on it.",
+            "doc": "Why MarketDataService refused a request the caller can correct\n (INVALID_ARGUMENT, UNKNOWN_SYMBOL and PAGE_TOKEN_INVALID), for display, for\n example \"timeframe SEC_1 has no index price candles\". Empty for any other\n error. For PAGE_TOKEN_INVALID it tells a malformed page_token (\"bad\n page_token\") from one issued for another request (\"page_token does not\n match request\"); either way, request the first page again. The wording can\n change: never branch on it.",
             "protoScalar": "string",
             "jsonType": "string"
+          },
+          {
+            "name": "code",
+            "jsonName": "code",
+            "number": 2,
+            "doc": "Stable error code for programmatic matching.",
+            "protoRef": "marketdata.v1.ErrorCode"
           }
         ]
       }
@@ -1060,7 +1131,7 @@
             "name": "timeframe",
             "jsonName": "timeframe",
             "number": 2,
-            "doc": "Candle bucket size. Required. Every candle timeframe except SEC_1, which\n has no index price candles and fails with invalid_argument (BAD_REQUEST).",
+            "doc": "Candle bucket size. Required. Every candle timeframe except SEC_1, which\n has no index price candles and fails with invalid_argument\n (INVALID_ARGUMENT).",
             "protoRef": "marketdata.v1.Timeframe",
             "validate": {
               "required": true,
@@ -1218,6 +1289,11 @@
             "id": "get_orderbook_heatmap.anchor_required",
             "message": "time_range or page_token is required",
             "expression": "has(this.time_range) || this.page_token != ''"
+          },
+          {
+            "id": "get_orderbook_heatmap.limit_1s",
+            "message": "limit must be at most 5000 for one-second buckets",
+            "expression": "this.interval != 1 || this.limit \u003c= 5000"
           }
         ],
         "fields": [
@@ -1252,7 +1328,7 @@
             "name": "depth",
             "jsonName": "depth",
             "number": 3,
-            "doc": "Top-N levels per side that the returned chain replays. Every tier except\n DEPTH_5000, which is refused with INVALID_ARGUMENT.",
+            "doc": "Top-N levels per side that the returned chain replays. Every tier except\n DEPTH_5000, which is refused with INVALID_DEPTH.",
             "protoRef": "polyester.type.v1.DepthTier",
             "validate": {
               "required": true,
@@ -1288,7 +1364,7 @@
             "name": "limit",
             "jsonName": "limit",
             "number": 6,
-            "doc": "Maximum number of delta buckets returned (min 1, max 20000).\n This limit counts only `chain.deltas`; `chain.base_keyframe` is not counted.",
+            "doc": "Maximum number of delta buckets returned: at least 1, and at most 5000 at\n INTERVAL_1S or 20000 at the other intervals. A higher limit is refused.\n This limit counts only `chain.deltas`; `chain.base_keyframe` is not counted.",
             "protoScalar": "uint32",
             "jsonType": "integer",
             "format": "uint32",

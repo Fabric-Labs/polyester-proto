@@ -122,8 +122,11 @@ enum TriggerEventType {
   // through its trigger price, or, refused because its order would be below
   // the market's minimums while its parent order is still open, waits until
   // its position grows; a trigger refused for a rate limit or an account
-  // repair fires again shortly. An
-  // attached take-profit, stop-loss or trailing stop whose order self-trade
+  // repair retries when eligible. When a price, balance, lending pool or margin
+  // check delays the fire, you receive one event when the wait starts and one
+  // when the reason changes. Retries with the same reason spend attempt
+  // numbers without another event, so `child_seq` can have gaps.
+  // An attached take-profit, stop-loss or trailing stop whose order self-trade
   // prevention expired against another of the account's resting orders stays
   // live too (TRIGGER_FAILURE_REASON_SELF_TRADE_PREVENTED), reported once
   // while that order blocks it. New trades and price updates do not fire it
@@ -135,7 +138,7 @@ enum TriggerEventType {
   // TRIGGER_FAILURE_REASON_MIN_QTY instead (orders.v1.RiskPolicy).
   // Not terminal: the trigger keeps its status. child_seq names
   // the refused attempt, which placed no child order, and fire_refusal_reason
-  // says why; the next fire takes the next child_seq.
+  // says why. A later attempt has a higher child_seq.
   // With TRIGGER_FAILURE_REASON_SELF_TRADE_PREVENTED, child_seq names the
   // expired child order instead, which was placed and canceled by self-trade
   // prevention. A ladder level the order book rejected when it arrived (for
@@ -220,11 +223,13 @@ enum TriggerCancelReason {
   // open trigger, including attached legs and POV orders, and released their
   // remaining reserved funds. It also canceled the market's open orders and
   // refuses new triggers until the market trades again. A pair status of
-  // halted, cancel-only or reduce-only does not itself cancel triggers. A
+  // halted, cancel-only or reduce-only does not itself cancel triggers: a
+  // stop-loss, take-profit or trailing stop stays active and fires at the
+  // first price that satisfies it once the market trades again. A
   // TWAP whose slice comes due in one of those states ends failed with
   // TRIGGER_FAILURE_REASON_MARKET_HALTED, and a POV stops sending slices.
   TRIGGER_CANCEL_REASON_MARKET_HALTED = 13;
-  // The account's cancel-all, or its dead-man switch, with triggers included
+  // A cancel-all, or a dead-man switch, with triggers included
   // stopped the trigger: its reserved funds were released and its open
   // orders were canceled with the account's other orders.
   TRIGGER_CANCEL_REASON_CANCEL_ALL = 16;
@@ -305,21 +310,29 @@ enum TriggerFailureReason {
   TRIGGER_FAILURE_REASON_TRAILING_DISTANCE_INVALID = 42;
   // The maximum slippage could not produce a valid execution price bound.
   TRIGGER_FAILURE_REASON_MAX_SLIPPAGE_INVALID = 48;
-  // The market accepted cancellations only when the trigger fired, so the
-  // fire placed no order. An attached take-profit, stop-loss or trailing stop
-  // stays active and fires again once the market trades.
+  // The market accepted cancellations only, so the trigger's order was not
+  // placed. A stop-loss, take-profit or trailing stop whose price is reached
+  // while the market is already cancel-only does not fail: it stays active
+  // with its reserved funds, and once the market trades again the next price
+  // that satisfies it fires it. A standalone one that fired just before the
+  // market closed can still end failed with this reason; an attached one
+  // stays active then too.
   TRIGGER_FAILURE_REASON_PAIR_CANCEL_ONLY = 52;
-  // The market took only post-only orders when the trigger fired.
+  // The market took only post-only orders, and the trigger's order was not
+  // one. A stop-loss, take-profit or trailing stop stays active as for
+  // `TRIGGER_FAILURE_REASON_PAIR_CANCEL_ONLY`.
   TRIGGER_FAILURE_REASON_PAIR_POST_ONLY = 53;
-  // The market accepted no new spot orders when the trigger fired, so the
-  // fire placed no order. An attached take-profit, stop-loss or trailing stop
-  // stays active and fires again once the market trades.
+  // The market accepted no new spot orders, so the trigger's order was not
+  // placed. A stop-loss, take-profit or trailing stop stays active as for
+  // `TRIGGER_FAILURE_REASON_PAIR_CANCEL_ONLY`.
   TRIGGER_FAILURE_REASON_PAIR_REDUCE_ONLY = 54;
   // The child order would have exceeded an account risk limit.
   TRIGGER_FAILURE_REASON_RISK_LIMIT = 55;
   // The market refused a child order in halted, cancel-only or reduce-only
   // trading. This refusal ends a TWAP as failed. A POV that receives it
-  // stays running and can resume sending slices before its deadline.
+  // stays running and can resume sending slices before its deadline. A
+  // stop-loss, take-profit or trailing stop stays active as for
+  // `TRIGGER_FAILURE_REASON_PAIR_CANCEL_ONLY`.
   TRIGGER_FAILURE_REASON_MARKET_HALTED = 56;
   // The account associated with the trigger was not recognized.
   TRIGGER_FAILURE_REASON_ACCOUNT_UNKNOWN = 57;
@@ -353,7 +366,8 @@ enum TriggerFailureReason {
   // ended. Each level can be raised up to its planned quantity, never above
   // it.
   TRIGGER_FAILURE_REASON_CHILD_QTY_RAISE_NOT_ALLOWED = 81;
-  // The account had too many filled orders whose settlement had not completed.
+  // Settlement of recent fills was behind, for this account or for the
+  // exchange.
   TRIGGER_FAILURE_REASON_SETTLEMENT_BACKLOGGED = 84;
   // The order carried more attached legs than allowed.
   TRIGGER_FAILURE_REASON_ATTACHED_LEGS_EXCEEDED = 86;
@@ -376,7 +390,7 @@ enum TriggerFailureReason {
   TRIGGER_FAILURE_REASON_CHILD_ORDER_INCONSISTENT = 94;
   // The trigger watches the index price and the market has no index price.
   TRIGGER_FAILURE_REASON_INDEX_PRICE_UNAVAILABLE = 99;
-  // The account's cancel-all, or its dead-man switch, with triggers included
+  // A cancel-all, or a dead-man switch, with triggers included
   // was stopping the trigger, so the fire placed no order; the trigger then
   // ends canceled with reason TRIGGER_CANCEL_REASON_CANCEL_ALL. Only on
   // EVENT_FIRE_REFUSED.
@@ -500,20 +514,29 @@ enum TriggerFailureReason {
   TRIGGER_FAILURE_REASON_INSUFFICIENT_MARGIN = 355;
   // The account has borrowed, and a price needed to check the child order's
   // margin was not available or not current. Reported as a fire refusal
-  // (EVENT_FIRE_REFUSED): the trigger stays active and fires again shortly.
+  // (EVENT_FIRE_REFUSED): the trigger stays active and retries when eligible.
   TRIGGER_FAILURE_REASON_INDEX_PRICE_STALE = 356;
   // The account has borrowed or lends in a lending pool whose current state
   // could not be read, so the child order's margin could not be checked.
   // Reported as a fire refusal (EVENT_FIRE_REFUSED): the trigger stays active
-  // and fires again shortly.
+  // and retries when eligible.
   TRIGGER_FAILURE_REASON_LENDING_POOL_UNAVAILABLE = 357;
   // The account was being liquidated when the trigger fired, so its order was
   // not placed. The trigger ended and its reserved funds were released.
   TRIGGER_FAILURE_REASON_ACCOUNT_LIQUIDATING = 359;
   // The account has borrowed, and its balance could not be confirmed, so the
   // child order's margin could not be checked. Reported as a fire refusal
-  // (EVENT_FIRE_REFUSED): the trigger stays active and fires again shortly.
+  // (EVENT_FIRE_REFUSED): the trigger stays active and retries when eligible.
   TRIGGER_FAILURE_REASON_CAPITAL_VIEW_UNAVAILABLE = 360;
+
+  // The market price is too far from the index price, so the order was not sent. The trigger stays active and will try again.
+  // Only reported when a trigger tries to send its order.
+  TRIGGER_FAILURE_REASON_EXIT_PRICE_OUT_OF_BOUNDS = 339;
+
+  // Not enough margin to execute this trigger now. It stays active and will try again.
+  // If a wide slippage limit makes a stop wait near maintenance margin, a tighter limit or more margin can let it fire.
+  // Only reported when a trigger tries to send its order.
+  TRIGGER_FAILURE_REASON_EXIT_MARGIN_INSUFFICIENT = 362;
 }
 
 // LadderDistribution defines how quantity is distributed across ladder levels.
@@ -926,7 +949,10 @@ message LadderTrigger {
 // While the pair is halted, cancel-only, reduce-only or post-only, or in an
 // auction call, the POV sends no slices and its duration keeps running. It
 // resumes when the pair returns to continuous trading before its duration
-// ends. If its duration ends before its quantity fills, the POV is canceled
+// ends. A slice that the pair refuses because it closed while the slice was on
+// its way counts as one that filled nothing: the POV sends the next one only
+// after new eligible volume, for the whole quantity it is behind. If its
+// duration ends before its quantity fills, the POV is canceled
 // with TRIGGER_CANCEL_REASON_EXPIRED and its remaining reserve is released.
 // Disabling the pair ends the POV with TRIGGER_CANCEL_REASON_PAIR_DRAIN_POV.
 // If the exchange stops the market to protect its integrity, the POV ends
@@ -1030,7 +1056,8 @@ message TriggerIntent {
 }
 
 // CreateTriggerRequest submits one standalone trigger intent for admission.
-// A create sent but not confirmed in time fails with
+// A create sent but not confirmed in time, or whose answer could not be
+// read, fails with
 // TRIGGER_CREATE_OUTCOME_UNKNOWN: the trigger may have been created, so find
 // it with the ListTriggers client_trigger_id filter before retrying.
 // UNAVAILABLE means
@@ -1166,7 +1193,8 @@ message OcoIntent {
 // the last price has already reached is rejected with
 // TRIGGER_WOULD_TRIGGER_IMMEDIATELY on both legs, after the create is
 // acknowledged: read the legs for their status. A create sent but not
-// confirmed in time fails with TRIGGER_CREATE_OUTCOME_UNKNOWN: the OCO may
+// confirmed in time, or whose answer could not be read, fails with
+// TRIGGER_CREATE_OUTCOME_UNKNOWN: the OCO may
 // have been created, so list the triggers with its client_list_id
 // (ListTriggers client_list_id) before retrying.
 message CreateOcoRequest {
@@ -1469,7 +1497,9 @@ message CancelTriggerRequest {
   // The result lists the trigger as ENDS, and for a standalone OCO's leg
   // the other leg and the OCO, which end with it; each order of the
   // trigger's resting on the book, which the cancel cancels, as CANCELED (a
-  // ladder's levels, a TWAP's LIMIT slice, a leg's LIMIT exit); and per
+  // ladder's levels, a TWAP's LIMIT slice, a leg's LIMIT exit); as
+  // ENDS_BELOW_MINIMUM the exits of a ladder's level that filled too little
+  // for them; and per
   // asset what the free balance gets back once the cancel applies, if
   // nothing fills before. The checks the trading pair makes of a trigger
   // are not evaluated (its TRIGGER_STATE check is NOT_CHECKED): a trigger
@@ -1804,10 +1834,9 @@ message PauseTriggerRequest {
   // get, the trade action's included, is reported in `dry_run_result` with
   // the same code. The checks the trading pair makes of a trigger are not
   // evaluated (its TRIGGER_STATE check is NOT_CHECKED): a fire already in
-  // flight, a pause or change made just before, or a trigger price the last
-  // trade has already crossed, which the submit refuses with
-  // ERROR_CODE_TRIGGER_WOULD_TRIGGER_IMMEDIATELY, can still refuse the
-  // submit. Read the trigger's status for its current state.
+  // flight, or a pause or change made just before, can still refuse the
+  // submit. A pause is never refused because the market has crossed the
+  // trigger price. Read the trigger's status for its current state.
   bool dry_run = 3;
 }
 
@@ -1855,10 +1884,11 @@ message ResumeTriggerRequest {
   // get, the trade action's included, is reported in `dry_run_result` with
   // the same code. The checks the trading pair makes of a trigger are not
   // evaluated (its TRIGGER_STATE check is NOT_CHECKED): a fire already in
-  // flight, a pause or change made just before, or a trigger price the last
-  // trade has already crossed, which the submit refuses with
-  // ERROR_CODE_TRIGGER_WOULD_TRIGGER_IMMEDIATELY, can still refuse the
-  // submit. Read the trigger's status for its current state.
+  // flight, or a pause or change made just before, can still refuse the
+  // submit. A resume is not refused because the market has crossed the
+  // trigger price: the trigger then places its order at once. Compare
+  // `trigger_price_ticks` of the result's `RESUMED` entry with the current
+  // price before resuming. Read the trigger's status for its current state.
   bool dry_run = 4;
 }
 
@@ -2120,13 +2150,45 @@ message Trigger {
   // Per-trigger state version: 1 for the trigger's first state, then higher
   // for every later published state change, whether a request or the market
   // caused it. A higher version is always newer, and two copies of a trigger
-  // with the same version show the same state. GetTrigger, ListTriggers and
-  // realtime trigger updates carry the same version for the same state. List
+  // with the same version show the same state, except hold, which can change
+  // between two versions: take it from your latest read, whatever that read's
+  // version. GetTrigger, ListTriggers and realtime trigger updates carry the
+  // same version for the same state. List
   // results can briefly lag realtime updates, and after a reconnect or a
   // service recovery a realtime update can repeat an earlier state, so keep
   // the copy of each trigger with the highest version and ignore any copy
   // whose version is not higher than the one you hold.
   uint32 version = 65;
+  // What the trigger holds of the trading balance at the time of the read.
+  // GetTrigger and ListTriggers set it while the trigger is live. It is
+  // absent once the trigger ended, and in realtime trigger updates, where
+  // absent means not reported, not zero. Triggers that protect one position
+  // share one hold: the two triggers of an OCO, which carry the same
+  // order_list_id, and the triggers attached to one order, which carry the
+  // same parent_order_id. Each shows the whole amount, so count it once per
+  // order_list_id or parent_order_id.
+  optional TriggerHold hold = 67;
+  // Why the latest fire was refused while the trigger stays live. The status
+  // does not change just because a fire was refused. A ladder shows the last
+  // refused level's reason while its other levels keep working. Cleared by
+  // the next accepted fire, including an accepted level, or when the trigger ends.
+  optional TriggerFailureReason fire_refusal_reason = 68;
+}
+
+// TriggerHold is the part of the account's reserved trading balance that a
+// trigger holds itself.
+message TriggerHold {
+  // Held asset: the pair's base asset for a SELL trigger, its quote asset for
+  // a BUY trigger.
+  uint32 asset_id = 1;
+  // Amount held, at fixed 18-decimal scale, fees included where the hold
+  // covers them. Zero for a TWAP or a ladder, and for the SELL triggers
+  // attached to a BUY order until its first fill settles. The BUY triggers
+  // attached to a SELL order can hold part of their cost before it fills. It
+  // leaves out what the orders the trigger placed hold. So the triggers of an
+  // OCO, or those attached to one order, can show zero while the exit order
+  // one of them placed is working, because that order holds the funds.
+  polyester.type.v1.U128 amount = 2;
 }
 
 // =============================================================================
@@ -2325,7 +2387,11 @@ service TriggersService {
   // already ended. Each trigger counts one against the account's cancel rate
   // limit, as a CancelTrigger does. A request_id identifies the request for 90
   // seconds from the first attempt: a retry with the same trigger_ids returns
-  // the original results, so retry a request that timed out unchanged.
+  // the original results, so retry a request that timed out unchanged. It has
+  // no dry run: to see what it would do, send CancelTrigger with `dry_run` for
+  // each trigger. Each dry run evaluates one cancel alone. Triggers that
+  // protect the same order or belong to the same OCO share their funds, so the
+  // `release` amounts of separate dry runs do not add up.
   rpc BatchCancelTriggers(BatchCancelTriggersRequest) returns (BatchCancelTriggersResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
@@ -2443,6 +2509,23 @@ service TriggersService {
   // STATUS_RUNNING once its parent order has a settled fill, else
   // STATUS_CREATED; an OCO leg resumes STATUS_RUNNING. A running ladder,
   // TWAP or POV supports only cancel and answers TRIGGER_NOT_MODIFIABLE.
+  //
+  // A resumed trigger is checked at once against the latest price. If that
+  // price has already passed the trigger price, it places its order
+  // immediately. An exit attached to an order that has no settled fill waits
+  // for that fill.
+  //
+  // A standalone stop-loss, take-profit or trailing stop is not resumed on a
+  // trading pair that would refuse creating it now: a halted, cancel-only,
+  // reduce-only or disabled pair, a pair that is not listed yet or already
+  // delisted, and a post-only pair unless the trigger's order is post-only.
+  // The request is refused with the code that a create gets there, such as
+  // ERROR_CODE_MARKET_HALTED or ERROR_CODE_PAIR_CANCEL_ONLY, whatever the
+  // trigger's current status, and nothing changes. A paused trigger stays
+  // paused and does not resume by itself when the market opens: resume it
+  // then. A trigger that is left running through a halt needs no resume; it
+  // waits and can fire once the market trades again. Exits attached to an
+  // order and the legs of an OCO are not refused for the pair's state.
   rpc ResumeTrigger(ResumeTriggerRequest) returns (ResumeTriggerResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;

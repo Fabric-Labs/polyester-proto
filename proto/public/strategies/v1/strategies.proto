@@ -210,6 +210,11 @@ enum ErrorCode {
   // days (ten years); ListBotActivityHours' at most 744 whole hours, its
   // start floored and its end rounded up to the hour.
   WINDOW_TOO_LONG = 51;
+  // The bot has stopped, and none of its decisions placed or was refused an
+  // order with this client order ID. None can arrive later, so a retry
+  // answers the same. field_path names client_order_id. A bot that hasn't
+  // stopped answers DECISION_PENDING instead: it may still decide one.
+  DECISION_NOT_FOUND = 52;
 }
 
 // BotCapDetail explains BOT_CAP_REACHED.
@@ -1023,7 +1028,11 @@ message BacktestMetrics {
   string max_drawdown_percent = 2;
   // Trades made.
   uint32 trades = 3;
-  // Share of closed trades that made a profit, in percent.
+  // Share of the period's sells that made a profit, in percent: those whose
+  // BacktestTrade.realized_pnl is above 0. "0" without a sell. A sell is
+  // compared with the average cost of what the bot held, never with the one
+  // buy it was meant to close, so a bot that buys and sells in steps, such as
+  // a grid, can sell above that buy and still count a loss.
   string win_rate_percent = 4;
   // Fees paid, in the quote asset.
   Money fees = 5;
@@ -1034,8 +1043,9 @@ message BacktestMetrics {
   // returns, or when they never vary.
   optional string sharpe_ratio = 7;
   // Profit and loss realized by the period's sells, in the quote asset, after
-  // their fees. Signed base-10 decimal string, for example "12.5" or
-  // "-3.25".
+  // fees: the sum of their BacktestTrade.realized_pnl, at average cost. What
+  // the bot still holds isn't in it: return_percent and end_equity count both.
+  // Signed base-10 decimal string, for example "12.5" or "-3.25".
   string realized_pnl = 8;
   // When the largest fall started: its peak.
   google.protobuf.Timestamp max_drawdown_start = 9;
@@ -1116,9 +1126,13 @@ message BacktestTrade {
   Money fee = 6;
   // The reason the bot gave for the order.
   string reason = 7;
-  // Profit and loss this trade realized, in the quote asset, after its fee.
-  // Signed base-10 decimal string, for example "4.1" or "-0.75". Empty on a
-  // buy, which only opens or adds to a position.
+  // Profit and loss this sell realized, in the quote asset: what it brought
+  // in after its fee, less the average cost of the quantity it sold. The
+  // average is over everything the bot held in the market just before the
+  // sell, buy fees included, so it isn't the profit over any one buy. A
+  // starting balance of the base asset is part of it, at the window's first
+  // reference open. Signed base-10 decimal string, for example "4.1" or
+  // "-0.75". Empty on a buy, which only opens or adds to a position.
   string realized_pnl = 8;
   // The trade's position among the backtest's trades, numbered from 0 in
   // the order they filled. ListBacktestTrades pages in this order.
@@ -3730,8 +3744,9 @@ message BotHistoryArchive {
 message GetBotOrderDecisionRequest {
   // Public bot ID.
   fixed64 bot_id = 1 [(polyester.api.id_kind) = ID_KIND_BOT, (buf.validate.field).fixed64.gt = 0];
-  // The order's client order ID, as the bot's code placed it and the
-  // exchange's order shows it.
+  // The client order ID the bot's order call returned. The exchange's order
+  // shows the same one; an order the bot's own limits refused has none on
+  // the exchange.
   string client_order_id = 2 [(buf.validate.field).string = {
     min_len: 1
     max_len: 36
@@ -3744,10 +3759,14 @@ enum BotOrderDecisionState {
   // Not set. Never returned.
   DECISION_STATE_UNSPECIFIED = 0;
   // The decision is read: created_by, and cancelled_by when the bot's code
-  // cancelled the order.
+  // cancelled the order. An order the bot's own limits refused before it was
+  // sent is found too: created_by's refused action says why.
   DECISION_FOUND = 1;
   // The decision is not readable yet, as with an order placed moments ago:
-  // retry shortly.
+  // retry shortly. A bot that hasn't stopped may still decide an order under
+  // an ID it hasn't used yet, so such an ID reads pending too. Once the bot
+  // has stopped and all its decisions are readable, an ID none of them names
+  // answers DECISION_NOT_FOUND instead, usually within a minute of the stop.
   DECISION_PENDING = 2;
   // The bot's record of this decision was lost in a recovery: the order is
   // the bot's, which took it over when it found it on the exchange. Read
@@ -3762,7 +3781,8 @@ enum BotOrderDecisionState {
 message GetBotOrderDecisionResponse {
   // Whether the decision is read.
   BotOrderDecisionState state = 1;
-  // DECISION_FOUND: the call that placed the order.
+  // DECISION_FOUND: the call that placed the order, or whose order the bot's
+  // own limits refused.
   BotDecision created_by = 2;
   // DECISION_FOUND: the bot's calls that cancelled the order, oldest first,
   // at most 20. Cancels made by a stop or by a recovery are not decisions
@@ -5451,12 +5471,16 @@ service StrategiesService {
   // - ALREADY_EXISTS: IDEMPOTENCY_CONFLICT; the original strategy stands.
   // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry the same request.
   // - PERMISSION_DENIED: AUTH_API_KEY_ACCESS_DENIED when the API key's policy
-  //   does not grant DRAFT_STRATEGIES or the key is scoped to a subaccount.
+  //   does not grant DRAFT_STRATEGIES or the key is scoped to a subaccount;
+  //   AUTH_SESSION_KIND_NOT_ALLOWED for a session a connected app holds on
+  //   the user's behalf without the strategies:manage scope.
   // - UNAUTHENTICATED: missing or invalid credentials.
   rpc CreateStrategy(CreateStrategyRequest) returns (CreateStrategyResponse) {
     option idempotency_level = IDEMPOTENT;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "AUTH_API_KEY_ACCESS_DENIED";
+    option (polyester.api.error_codes) = "AUTH_SESSION_KIND_NOT_ALLOWED";
     option (polyester.api.error_codes) = "IDEMPOTENCY_CONFLICT";
     option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (polyester.api.error_codes) = "STRATEGY_CAP_REACHED";
@@ -5495,12 +5519,16 @@ service StrategiesService {
   // - ALREADY_EXISTS: IDEMPOTENCY_CONFLICT; the original save stands.
   // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry the same request.
   // - PERMISSION_DENIED: AUTH_API_KEY_ACCESS_DENIED when the API key's policy
-  //   does not grant DRAFT_STRATEGIES or the key is scoped to a subaccount.
+  //   does not grant DRAFT_STRATEGIES or the key is scoped to a subaccount;
+  //   AUTH_SESSION_KIND_NOT_ALLOWED for a session a connected app holds on
+  //   the user's behalf without the strategies:manage scope.
   // - UNAUTHENTICATED: missing or invalid credentials.
   rpc SaveDraftVersion(SaveDraftVersionRequest) returns (SaveDraftVersionResponse) {
     option idempotency_level = IDEMPOTENT;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "AUTH_API_KEY_ACCESS_DENIED";
+    option (polyester.api.error_codes) = "AUTH_SESSION_KIND_NOT_ALLOWED";
     option (polyester.api.error_codes) = "DRAFT_REVISION_CONFLICT";
     option (polyester.api.error_codes) = "IDEMPOTENCY_CONFLICT";
     option (polyester.api.error_codes) = "MANIFEST_TOO_LARGE";
@@ -5530,6 +5558,7 @@ service StrategiesService {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "AUTH_API_KEY_ACCESS_DENIED";
     option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (polyester.api.error_codes) = "STRATEGY_NOT_FOUND";
     option (gnostic.openapi.v3.operation) = {
@@ -5553,6 +5582,7 @@ service StrategiesService {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "AUTH_API_KEY_ACCESS_DENIED";
     option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (gnostic.openapi.v3.operation) = {
       summary: "List Strategies"
@@ -5576,6 +5606,7 @@ service StrategiesService {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "AUTH_API_KEY_ACCESS_DENIED";
     option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (polyester.api.error_codes) = "STRATEGY_NOT_FOUND";
     option (gnostic.openapi.v3.operation) = {
@@ -5594,12 +5625,16 @@ service StrategiesService {
   //   an unknown one.
   // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry.
   // - PERMISSION_DENIED: AUTH_API_KEY_ACCESS_DENIED when the API key's policy
-  //   does not grant DRAFT_STRATEGIES or the key is scoped to a subaccount.
+  //   does not grant DRAFT_STRATEGIES or the key is scoped to a subaccount;
+  //   AUTH_SESSION_KIND_NOT_ALLOWED for a session a connected app holds on
+  //   the user's behalf without the strategies:manage scope.
   // - UNAUTHENTICATED: missing or invalid credentials.
   rpc RenameStrategy(RenameStrategyRequest) returns (RenameStrategyResponse) {
     option idempotency_level = IDEMPOTENT;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "AUTH_API_KEY_ACCESS_DENIED";
+    option (polyester.api.error_codes) = "AUTH_SESSION_KIND_NOT_ALLOWED";
     option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (polyester.api.error_codes) = "STRATEGY_NOT_FOUND";
     option (gnostic.openapi.v3.operation) = {
@@ -5618,8 +5653,9 @@ service StrategiesService {
   // stay, and show no strategy once it is deleted. Its unpublished listing
   // stays unpublished, with the versions it published. A version only the
   // strategy's revisions kept then expires like any other. The idempotency
-  // keys the strategy's writes used stay used: the same request again is
-  // STRATEGY_NOT_FOUND, and another request is IDEMPOTENCY_CONFLICT.
+  // keys the strategy's earlier writes used stay used: repeating one of those
+  // writes answers STRATEGY_NOT_FOUND, and a new write needs a new key. This
+  // call takes no idempotency key.
   //
   // Errors:
   // - INVALID_ARGUMENT: malformed request.
@@ -5629,12 +5665,16 @@ service StrategiesService {
   //   holds the strategy's listing.
   // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry.
   // - PERMISSION_DENIED: AUTH_API_KEY_ACCESS_DENIED when the API key's policy
-  //   does not grant DRAFT_STRATEGIES or the key is scoped to a subaccount.
+  //   does not grant DRAFT_STRATEGIES or the key is scoped to a subaccount;
+  //   AUTH_SESSION_KIND_NOT_ALLOWED for a session a connected app holds on
+  //   the user's behalf without the strategies:manage scope.
   // - UNAUTHENTICATED: missing or invalid credentials.
   rpc DeleteStrategy(DeleteStrategyRequest) returns (DeleteStrategyResponse) {
     option idempotency_level = IDEMPOTENT;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "AUTH_API_KEY_ACCESS_DENIED";
+    option (polyester.api.error_codes) = "AUTH_SESSION_KIND_NOT_ALLOWED";
     option (polyester.api.error_codes) = "LISTING_HELD";
     option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (polyester.api.error_codes) = "STRATEGY_IN_USE";
@@ -5661,6 +5701,7 @@ service StrategiesService {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "AUTH_API_KEY_ACCESS_DENIED";
     option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (polyester.api.error_codes) = "STRATEGY_NOT_FOUND";
     option (gnostic.openapi.v3.operation) = {
@@ -5687,12 +5728,16 @@ service StrategiesService {
   // - ALREADY_EXISTS: IDEMPOTENCY_CONFLICT; the original save stands.
   // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry the same request.
   // - PERMISSION_DENIED: AUTH_API_KEY_ACCESS_DENIED when the API key's policy
-  //   does not grant DRAFT_STRATEGIES or the key is scoped to a subaccount.
+  //   does not grant DRAFT_STRATEGIES or the key is scoped to a subaccount;
+  //   AUTH_SESSION_KIND_NOT_ALLOWED for a session a connected app holds on
+  //   the user's behalf without the strategies:manage scope.
   // - UNAUTHENTICATED: missing or invalid credentials.
   rpc SaveStrategyNotes(SaveStrategyNotesRequest) returns (SaveStrategyNotesResponse) {
     option idempotency_level = IDEMPOTENT;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "AUTH_API_KEY_ACCESS_DENIED";
+    option (polyester.api.error_codes) = "AUTH_SESSION_KIND_NOT_ALLOWED";
     option (polyester.api.error_codes) = "DRAFT_REVISION_CONFLICT";
     option (polyester.api.error_codes) = "IDEMPOTENCY_CONFLICT";
     option (polyester.api.error_codes) = "NOTES_REVISION_CONFLICT";
@@ -5720,6 +5765,7 @@ service StrategiesService {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "AUTH_API_KEY_ACCESS_DENIED";
     option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (polyester.api.error_codes) = "STRATEGY_NOT_FOUND";
     option (gnostic.openapi.v3.operation) = {
@@ -5747,6 +5793,7 @@ service StrategiesService {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "AUTH_API_KEY_ACCESS_DENIED";
     option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (polyester.api.error_codes) = "STRATEGY_NOT_FOUND";
     option (gnostic.openapi.v3.operation) = {
@@ -5781,12 +5828,16 @@ service StrategiesService {
   //   retry_after.
   // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry.
   // - PERMISSION_DENIED: AUTH_API_KEY_ACCESS_DENIED when the API key's policy
-  //   does not grant DRAFT_STRATEGIES or the key is scoped to a subaccount.
+  //   does not grant DRAFT_STRATEGIES or the key is scoped to a subaccount;
+  //   AUTH_SESSION_KIND_NOT_ALLOWED for a session a connected app holds on
+  //   the user's behalf without the strategies:manage scope.
   // - UNAUTHENTICATED: missing or invalid credentials.
   rpc RunScenarios(RunScenariosRequest) returns (RunScenariosResponse) {
     option idempotency_level = IDEMPOTENT;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "AUTH_API_KEY_ACCESS_DENIED";
+    option (polyester.api.error_codes) = "AUTH_SESSION_KIND_NOT_ALLOWED";
     option (polyester.api.error_codes) = "RUNTIME_VERSION_UNSUPPORTED";
     option (polyester.api.error_codes) = "SCENARIO_RUN_LIMIT_REACHED";
     option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
@@ -5821,12 +5872,16 @@ service StrategiesService {
   // - ALREADY_EXISTS: IDEMPOTENCY_CONFLICT; the original backtest stands.
   // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry the same request.
   // - PERMISSION_DENIED: AUTH_API_KEY_ACCESS_DENIED when the API key's policy
-  //   does not grant DRAFT_STRATEGIES or the key is scoped to a subaccount.
+  //   does not grant DRAFT_STRATEGIES or the key is scoped to a subaccount;
+  //   AUTH_SESSION_KIND_NOT_ALLOWED for a session a connected app holds on
+  //   the user's behalf without the strategies:manage scope.
   // - UNAUTHENTICATED: missing or invalid credentials.
   rpc StartBacktest(StartBacktestRequest) returns (StartBacktestResponse) {
     option idempotency_level = IDEMPOTENT;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "AUTH_API_KEY_ACCESS_DENIED";
+    option (polyester.api.error_codes) = "AUTH_SESSION_KIND_NOT_ALLOWED";
     option (polyester.api.error_codes) = "BACKTEST_LIMIT_REACHED";
     option (polyester.api.error_codes) = "FUNDING_BELOW_SPEND";
     option (polyester.api.error_codes) = "FUNDING_INVALID";
@@ -5862,6 +5917,7 @@ service StrategiesService {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "AUTH_API_KEY_ACCESS_DENIED";
     option (polyester.api.error_codes) = "BACKTEST_NOT_FOUND";
     option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (gnostic.openapi.v3.operation) = {
@@ -5888,6 +5944,7 @@ service StrategiesService {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "AUTH_API_KEY_ACCESS_DENIED";
     option (polyester.api.error_codes) = "BACKTEST_NOT_DONE";
     option (polyester.api.error_codes) = "BACKTEST_NOT_FOUND";
     option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
@@ -5915,6 +5972,7 @@ service StrategiesService {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "AUTH_API_KEY_ACCESS_DENIED";
     option (polyester.api.error_codes) = "RUNTIME_VERSION_UNSUPPORTED";
     option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (polyester.api.error_codes) = "SETTINGS_INVALID";
@@ -5953,12 +6011,16 @@ service StrategiesService {
   // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry the same request.
   // - PERMISSION_DENIED: AUTH_API_KEY_ACCESS_DENIED when the API key's policy
   //   does not grant PROPOSE_STRATEGY_DEPLOY or the key is scoped to a
-  //   subaccount.
+  //   subaccount;
+  //   AUTH_SESSION_KIND_NOT_ALLOWED for a session a connected app holds on
+  //   the user's behalf without the strategies:manage scope.
   // - UNAUTHENTICATED: missing or invalid credentials.
   rpc ProposeDeploy(ProposeDeployRequest) returns (ProposeDeployResponse) {
     option idempotency_level = IDEMPOTENT;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "AUTH_API_KEY_ACCESS_DENIED";
+    option (polyester.api.error_codes) = "AUTH_SESSION_KIND_NOT_ALLOWED";
     option (polyester.api.error_codes) = "BOT_CAP_REACHED";
     option (polyester.api.error_codes) = "FUNDING_BELOW_SPEND";
     option (polyester.api.error_codes) = "FUNDING_INVALID";
@@ -6012,10 +6074,15 @@ service StrategiesService {
   // - FAILED_PRECONDITION: PROPOSAL_EXPIRED, BOT_CAP_REACHED, or
   //   MARKET_NOT_ALLOWED with the markets no longer open to bots (nothing
   //   was started), or SUBACCOUNT_AUTHORIZATION_REQUIRED (the deploy keeps
-  //   its progress).
+  //   its progress). AUTH_TERMS_NOT_ACCEPTED while the user has not accepted
+  //   the current terms: accept them and call again. The deploy keeps its
+  //   progress.
   // - PERMISSION_DENIED: MFA_ELEVATION_REQUIRED; or
   //   AUTH_SESSION_KIND_NOT_ALLOWED for an API key or a session a connected
-  //   app holds on the user's behalf.
+  //   app holds on the user's behalf. AUTH_STEP_UP_REQUIRED or
+  //   AUTH_MFA_ELEVATION_REQUIRED when the session's MFA stopped being recent
+  //   during the call: complete MFA and call again. The deploy keeps its
+  //   progress.
   // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry the same request.
   //   AUTH_TEMPORARILY_UNAVAILABLE when the session could not be confirmed
   //   before the bot was funded: this attempt moved no funds and the deploy
@@ -6027,6 +6094,12 @@ service StrategiesService {
     option idempotency_level = IDEMPOTENT;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.mfa_requirement) = MFA_RECENT;
+    option (polyester.api.error_codes) = "AUTH_MFA_ELEVATION_REQUIRED";
+    option (polyester.api.error_codes) = "AUTH_SESSION_ENDED";
+    option (polyester.api.error_codes) = "AUTH_SESSION_KIND_NOT_ALLOWED";
+    option (polyester.api.error_codes) = "AUTH_STEP_UP_REQUIRED";
+    option (polyester.api.error_codes) = "AUTH_TEMPORARILY_UNAVAILABLE";
+    option (polyester.api.error_codes) = "AUTH_TERMS_NOT_ACCEPTED";
     option (polyester.api.error_codes) = "BOT_CAP_REACHED";
     option (polyester.api.error_codes) = "MARKET_NOT_ALLOWED";
     option (polyester.api.error_codes) = "MFA_ELEVATION_REQUIRED";
@@ -6055,6 +6128,7 @@ service StrategiesService {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "AUTH_API_KEY_ACCESS_DENIED";
     option (polyester.api.error_codes) = "PROPOSAL_NOT_FOUND";
     option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (gnostic.openapi.v3.operation) = {
@@ -6079,6 +6153,7 @@ service StrategiesService {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "AUTH_API_KEY_ACCESS_DENIED";
     option (polyester.api.error_codes) = "PROPOSAL_NOT_FOUND";
     option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (gnostic.openapi.v3.operation) = {
@@ -6102,6 +6177,7 @@ service StrategiesService {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "AUTH_API_KEY_ACCESS_DENIED";
     option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (gnostic.openapi.v3.operation) = {
       summary: "List Bots"
@@ -6128,6 +6204,7 @@ service StrategiesService {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "AUTH_API_KEY_ACCESS_DENIED";
     option (polyester.api.error_codes) = "BOT_NOT_FOUND";
     option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (gnostic.openapi.v3.operation) = {
@@ -6153,6 +6230,7 @@ service StrategiesService {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "AUTH_API_KEY_ACCESS_DENIED";
     option (polyester.api.error_codes) = "BOT_NOT_FOUND";
     option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (gnostic.openapi.v3.operation) = {
@@ -6179,6 +6257,7 @@ service StrategiesService {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "AUTH_API_KEY_ACCESS_DENIED";
     option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (polyester.api.error_codes) = "VERSION_NOT_FOUND";
     option (gnostic.openapi.v3.operation) = {
@@ -6204,6 +6283,7 @@ service StrategiesService {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "AUTH_API_KEY_ACCESS_DENIED";
     option (polyester.api.error_codes) = "BOT_NOT_FOUND";
     option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (gnostic.openapi.v3.operation) = {
@@ -6236,6 +6316,7 @@ service StrategiesService {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "AUTH_API_KEY_ACCESS_DENIED";
     option (polyester.api.error_codes) = "BOT_NOT_FOUND";
     option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (gnostic.openapi.v3.operation) = {
@@ -6246,9 +6327,11 @@ service StrategiesService {
   }
 
   // GetBotOrderDecision finds the decision behind one of a bot's orders, by
-  // the order's client order ID: the call that placed it and the bot's own
-  // calls that cancelled it. Read the order itself, its status and fills,
-  // from the exchange by the same client order ID. Only the caller's main
+  // the order's client order ID: the call that placed it, or whose order the
+  // bot's own limits refused before it was sent, and the bot's own calls that
+  // cancelled it. Read the order itself, its status and fills, from the
+  // exchange by the same client order ID; a refused order has none there.
+  // Retry only while the answer is DECISION_PENDING. Only the caller's main
   // account reads its bots.
   //
   // Errors:
@@ -6256,7 +6339,8 @@ service StrategiesService {
   //   one this bot's code places (field_path client_order_id): another
   //   bot's, a trigger's child order's, or one placed by hand.
   // - NOT_FOUND: BOT_NOT_FOUND, for another account's bot as for an unknown
-  //   one.
+  //   one; or DECISION_NOT_FOUND (field_path client_order_id) when the bot has
+  //   stopped and none of its decisions names the order.
   // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry. Also while the bot's history
   //   is not served yet.
   // - PERMISSION_DENIED: AUTH_API_KEY_ACCESS_DENIED when the API key's policy
@@ -6266,11 +6350,13 @@ service StrategiesService {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "AUTH_API_KEY_ACCESS_DENIED";
     option (polyester.api.error_codes) = "BOT_NOT_FOUND";
+    option (polyester.api.error_codes) = "DECISION_NOT_FOUND";
     option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (gnostic.openapi.v3.operation) = {
       summary: "Get Bot Order Decision"
-      description: "Find the decision behind one of a bot's orders by its client order ID: the call that placed it, with its reason and log lines, and the bot's calls that cancelled it. An API key needs READ_STRATEGIES and must be scoped to the main account."
+      description: "Find the decision behind one of a bot's orders by its client order ID: the call that placed it, or whose order the bot's own limits refused, with its reason and log lines, and the bot's calls that cancelled it. An API key needs READ_STRATEGIES and must be scoped to the main account."
       tags: "Strategies Service"
     };
   }
@@ -6296,6 +6382,7 @@ service StrategiesService {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "AUTH_API_KEY_ACCESS_DENIED";
     option (polyester.api.error_codes) = "BOT_NOT_FOUND";
     option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (polyester.api.error_codes) = "WINDOW_TOO_LONG";
@@ -6337,6 +6424,8 @@ service StrategiesService {
     option idempotency_level = IDEMPOTENT;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "AUTH_API_KEY_ACCESS_DENIED";
+    option (polyester.api.error_codes) = "AUTH_SESSION_KIND_NOT_ALLOWED";
     option (polyester.api.error_codes) = "BOT_NOT_FOUND";
     option (polyester.api.error_codes) = "BOT_NOT_STOPPED";
     option (polyester.api.error_codes) = "IDEMPOTENCY_CONFLICT";
@@ -6365,6 +6454,7 @@ service StrategiesService {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "AUTH_API_KEY_ACCESS_DENIED";
     option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (gnostic.openapi.v3.operation) = {
       summary: "Get Bot Funds Return"
@@ -6442,6 +6532,9 @@ service StrategiesService {
     option idempotency_level = IDEMPOTENT;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.mfa_requirement) = MFA_RECENT;
+    option (polyester.api.error_codes) = "AUTH_SESSION_ENDED";
+    option (polyester.api.error_codes) = "AUTH_SESSION_KIND_NOT_ALLOWED";
+    option (polyester.api.error_codes) = "AUTH_TEMPORARILY_UNAVAILABLE";
     option (polyester.api.error_codes) = "BOT_FUNDING_CLOSED";
     option (polyester.api.error_codes) = "BOT_NOT_FOUND";
     option (polyester.api.error_codes) = "BOT_NOT_RUNNING";
@@ -6476,6 +6569,7 @@ service StrategiesService {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "AUTH_API_KEY_ACCESS_DENIED";
     option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (gnostic.openapi.v3.operation) = {
       summary: "Get Bot Funding Change"
@@ -6498,6 +6592,7 @@ service StrategiesService {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "AUTH_API_KEY_ACCESS_DENIED";
     option (polyester.api.error_codes) = "BOT_NOT_FOUND";
     option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (gnostic.openapi.v3.operation) = {
@@ -6557,6 +6652,8 @@ service StrategiesService {
     option idempotency_level = IDEMPOTENT;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "AUTH_API_KEY_ACCESS_DENIED";
+    option (polyester.api.error_codes) = "AUTH_SESSION_KIND_NOT_ALLOWED";
     option (polyester.api.error_codes) = "BOT_ALREADY_STOPPING";
     option (polyester.api.error_codes) = "BOT_NOT_FOUND";
     option (polyester.api.error_codes) = "BOT_NOT_RUNNING";
@@ -6617,6 +6714,8 @@ service StrategiesService {
     option idempotency_level = IDEMPOTENT;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "AUTH_API_KEY_ACCESS_DENIED";
+    option (polyester.api.error_codes) = "AUTH_SESSION_KIND_NOT_ALLOWED";
     option (polyester.api.error_codes) = "BOT_ALREADY_STOPPING";
     option (polyester.api.error_codes) = "BOT_NOT_FOUND";
     option (polyester.api.error_codes) = "BOT_NOT_PAUSED";
@@ -6664,6 +6763,7 @@ service StrategiesService {
   rpc PublishStrategyVersion(PublishStrategyVersionRequest) returns (PublishStrategyVersionResponse) {
     option idempotency_level = IDEMPOTENT;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.error_codes) = "AUTH_SESSION_KIND_NOT_ALLOWED";
     option (polyester.api.error_codes) = "IDEMPOTENCY_CONFLICT";
     option (polyester.api.error_codes) = "LISTING_CAP_REACHED";
     option (polyester.api.error_codes) = "LISTING_HELD";
@@ -6701,6 +6801,7 @@ service StrategiesService {
   rpc UnpublishStrategy(UnpublishStrategyRequest) returns (UnpublishStrategyResponse) {
     option idempotency_level = IDEMPOTENT;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.error_codes) = "AUTH_SESSION_KIND_NOT_ALLOWED";
     option (polyester.api.error_codes) = "LISTING_HELD";
     option (polyester.api.error_codes) = "LISTING_NOT_FOUND";
     option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
@@ -6753,6 +6854,7 @@ service StrategiesService {
   rpc ReportCommunityStrategy(ReportCommunityStrategyRequest) returns (ReportCommunityStrategyResponse) {
     option idempotency_level = IDEMPOTENT;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.error_codes) = "AUTH_SESSION_KIND_NOT_ALLOWED";
     option (polyester.api.error_codes) = "CANNOT_REPORT_OWN_LISTING";
     option (polyester.api.error_codes) = "LISTING_NOT_FOUND";
     option (polyester.api.error_codes) = "REPORT_LIMIT_REACHED";
@@ -6791,6 +6893,8 @@ service StrategiesService {
     option idempotency_level = IDEMPOTENT;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "AUTH_API_KEY_ACCESS_DENIED";
+    option (polyester.api.error_codes) = "AUTH_SESSION_KIND_NOT_ALLOWED";
     option (polyester.api.error_codes) = "IDEMPOTENCY_CONFLICT";
     option (polyester.api.error_codes) = "LISTING_NOT_FOUND";
     option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
@@ -6846,6 +6950,7 @@ service StrategiesService {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "AUTH_API_KEY_ACCESS_DENIED";
     option (polyester.api.error_codes) = "RUNTIME_VERSION_UNSUPPORTED";
     option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (polyester.api.error_codes) = "SETTINGS_INVALID";

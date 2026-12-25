@@ -115,8 +115,9 @@ enum CancelReason {
   // trailing-stop legs, so the order's remainder and its other legs were
   // canceled.
   CANCEL_REASON_ATTACHED_RISK_REFUSED = 11;
-  // The account's cancel-all-after timer reached its deadline without a
-  // heartbeat.
+  // A cancel-all-after timer on the account reached its deadline without a
+  // heartbeat. Each API key arms its own timer, and an expired timer cancels
+  // the account's orders in its scope, whichever API key placed them.
   CANCEL_REASON_CANCEL_ALL_AFTER = 12;
   // Canceled by the exchange while it recovered the account. Place new orders
   // once the account trades again.
@@ -151,16 +152,23 @@ enum CancelReason {
   // beyond the band. Fills before the cancel stand.
   CANCEL_REASON_PRICE_BAND = 20;
   // Cancel-on-disconnect canceled the order: the trading WebSocket
-  // connections of the account that opted in to cancel-on-disconnect all
-  // closed, and no session of the account opted in again before each one's
-  // grace period passed. An order the account's own cancel-all-after timer
-  // canceled reads CANCEL_REASON_CANCEL_ALL_AFTER instead. Fills before the
-  // cancel stand.
+  // connections that one API key opened with cancel-on-disconnect all ended,
+  // and that key opened no new one with it before each one's grace period
+  // passed. Each API key's connections count on their own, so this can happen
+  // while another API key is still connected, and it cancels the account's
+  // orders on every pair, whichever API key placed them. An order that a
+  // cancel-all-after timer canceled reads CANCEL_REASON_CANCEL_ALL_AFTER
+  // instead. Fills before the cancel stand.
   CANCEL_REASON_CANCEL_ON_DISCONNECT = 21;
   // The order was canceled because the account was being liquidated: the
   // exchange cancels a liquidating account's open orders before it sells any
   // collateral. Fills before the cancel stand.
   CANCEL_REASON_LIQUIDATION = 22;
+  // The order was canceled because the account's margin may not cover it: if
+  // its open orders filled, the account could fall below its maintenance
+  // level. The exchange cancels a borrowing account's open orders that add
+  // risk before any liquidation. Any fills before the cancel stand.
+  CANCEL_REASON_MARGIN_GUARD = 23;
   // Cancelled because borrowing for this asset was paused. Once borrowing
   // resumes, you may submit a new order for the remaining quantity.
   CANCEL_REASON_BORROW_PAUSED = 24;
@@ -568,8 +576,8 @@ message Order {
   int64 price_ticks = 15;
   // Creation time of the order's replace lineage, in nanoseconds since epoch
   // (UTC): when the lineage's first order was placed. Every successor of a
-  // replace keeps it, so a replaced order keeps its place in order lists,
-  // which sort by it. The time of a replace is the terminal_ts_ns of the
+  // replace keeps it, so a replaced order keeps its place among the open
+  // orders, which sort by it. The time of a replace is the terminal_ts_ns of the
   // order it replaced: GetOrderHistory with lineage_id = lineage.id returns
   // the lineage's ended generations.
   uint64 created_ts_ns = 16;
@@ -858,12 +866,14 @@ message GetOrderHistoryRequest {
 
 // GetOrderHistoryResponse returns historical orders and an optional next-page cursor.
 message GetOrderHistoryResponse {
-  // Historical orders, newest created_ts_ns first, which a replace successor
-  // keeps from its lineage; the time range filters terminal time.
+  // Historical orders, newest terminal_ts_ns first: the order that ended last
+  // comes first, however long it was open. The time range filters the same
+  // time.
   repeated Order orders = 1;
   // Opaque cursor for the next page. A page may hold fewer orders than
-  // requested, or none; continue while this token is non-empty. Empty when no
-  // more results exist: only an empty token ends the list.
+  // requested, or none, above all when a filter matches few orders; continue
+  // while this token is non-empty. Empty when no more results exist: only an
+  // empty token ends the list.
   string next_page_token = 2 [(buf.validate.field).string.max_len = 512];
 }
 
@@ -1117,7 +1127,8 @@ message BatchReplaceStatusItem {
   BatchReplacePhase phase = 2;
   // Original order targeted by the replacement.
   fixed64 old_order_id = 3 [(polyester.api.id_kind) = ID_KIND_ORDER];
-  // Assigned successor order ID. Zero for an amended item or rejection before assignment.
+  // Assigned successor order ID. Zero for an amended item, for a rejected one,
+  // and once the order ended at its filled quantity with no successor.
   fixed64 replacement_order_id = 4 [(polyester.api.id_kind) = ID_KIND_ORDER];
   // Current successor status, or the amended order's status, when available.
   OrderStatus order_status = 5;
@@ -1131,6 +1142,9 @@ message BatchReplaceStatusItem {
   uint64 updated_ts_ns = 7;
   // REPLACED admits a successor. AMENDED keeps the order under old_order_id with
   // no successor, and order_status describes it. Unspecified for rejected items.
+  // An item admitted as REPLACED becomes AMENDED when a fill had brought its
+  // order to the item's new total before it applied: the order ends CANCELED
+  // with CANCEL_REASON_QTY_AT_OR_BELOW_FILLED and has no successor.
   ModifyActionTaken action_taken = 8;
 }
 
@@ -1190,9 +1204,12 @@ service OrdersReadService {
 
   // Retrieve terminal order history for an account.
   // Supports optional subaccount, trigger, logical-order, symbol, side, status, and time-range filters with cursor pagination.
-  // Without a start the list covers the whole order history, newest creation
-  // time first, and its page tokens lead through all of it. With one, the
-  // range is at most 31 days and its page tokens stay inside it.
+  // The order that ended last comes first. Without a start the list covers the
+  // whole order history, and its page tokens lead through all of it. With one,
+  // the range is at most 31 days and its page tokens stay inside it.
+  // An order with a filled quantity stays in the history. One that ended with a
+  // cum_qty_scaled of zero stays for at least 90 days after its terminal_ts_ns.
+  // It has no exact end after that: it can still be listed, or be gone.
   // While the current state of an order on the page is temporarily unavailable, the call
   // fails with a retryable UNAVAILABLE rather than returning a stale state; retry the
   // same request.
@@ -1222,12 +1239,18 @@ service OrdersReadService {
   // through_generation = order.lineage.generation, and no start or a time
   // range of at most 31 days; a GetOrder execution cursor does not continue it.
   // Recent accepted orders may wait briefly for read availability; retry UNAVAILABLE with the same lookup key.
-  // The successor of a BatchReplaceOrders item refused when it applied reads
-  // REJECTED with the refusal's code, at version 1, for 90 seconds from the
+  // An order that ended with a cum_qty_scaled of zero is found for at least 90
+  // days after its terminal_ts_ns. After that it can still be returned, or be
+  // not found.
+  // The successor of a BatchReplaceOrders item refused when it applied, or
+  // left out because its order ended at its filled quantity
+  // (ERROR_CODE_QTY_AT_OR_BELOW_FILLED), reads
+  // REJECTED with that code, at version 1, for 90 seconds from the
   // batch's acceptance: its order ID, batch_request_id, the batch's admission
   // as its created time, and its own lineage at generation 1. It has no
   // terminal time: the refusal's own time is its BatchReplaceItemReject's
-  // eventTsNs on the trading WebSocket. It never existed as an order, so it
+  // eventTsNs on the trading WebSocket, or the end of the order it would have
+  // replaced. It never existed as an order, so it
   // carries no order terms: its pair, side, type, time in force, self-trade
   // prevention mode and fee asset are unset, and its price and quantities read
   // 0 as placeholders. The client takes its terms from the batch it sent.

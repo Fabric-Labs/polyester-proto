@@ -51,8 +51,8 @@ enum ErrorCode {
   APPROVAL_ALREADY_DECIDED = 7;
   // The approval expired before it was decided. Nothing was executed.
   APPROVAL_EXPIRED = 8;
-  // The caller sent too many messages or used up their assistant allowance;
-  // retry later.
+  // The caller has too many assistant key setups pending. Complete one, or
+  // wait until it expires, then prepare the keys again.
   USAGE_LIMIT_REACHED = 9;
   // A required service is temporarily unavailable; retry the same request.
   SERVICE_UNAVAILABLE = 10;
@@ -115,6 +115,19 @@ enum ErrorCode {
   // The caller's Telegram approval limits changed since the last read.
   // Read them again and review the change before submitting it.
   TELEGRAM_APPROVAL_LIMITS_REVISION_CONFLICT = 28;
+  // OpenAI is limiting requests made with the OpenAI API key right now, so
+  // the key could not be checked. Nothing was saved. Wait a minute, then try
+  // again.
+  MODEL_KEY_RATE_LIMITED = 29;
+  // OpenAI refused the test request for the OpenAI API key for a reason other
+  // than the key itself, its quota or its model access, for example an
+  // organization that is not verified. Nothing was saved. Retrying does not
+  // help until the key's project and organization settings in the OpenAI
+  // dashboard are corrected.
+  MODEL_KEY_CHECK_REFUSED = 30;
+  // OpenAI accepted the OpenAI API key, but it is not known whether it was
+  // saved. Trying again with the same key is safe.
+  MODEL_KEY_SAVE_UNCONFIRMED = 31;
 }
 
 // ErrorDetail is attached to Assistant API errors as an error detail of type
@@ -412,8 +425,8 @@ message OrdersTable {
   repeated orders.v1.Order orders = 1;
   // True when more orders matched than the table shows.
   bool truncated = 2;
-  // Trading account (subaccount) the orders were read from: the run's account, as
-  // SendMessageRequest.subaccount_id named it.
+  // Account the orders were read from: the subaccount named by
+  // SendMessageRequest.subaccount_id, or the caller's Main Account if omitted.
   fixed64 account_id = 3 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
 }
 
@@ -429,19 +442,44 @@ message TriggersTable {
   repeated triggers.v1.Trigger triggers = 1;
   // True when more triggers matched than the table shows.
   bool truncated = 2;
-  // Trading account (subaccount) the triggers were read from: the run's account, as
-  // SendMessageRequest.subaccount_id named it.
+  // Account the triggers were read from: the subaccount named by
+  // SendMessageRequest.subaccount_id, or the caller's Main Account if omitted.
   fixed64 account_id = 3 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
 }
 
-// BalancesTable shows the caller's balances.
+// BalanceSide is which of an account's two balances a view shows.
+enum BalanceSide {
+  // Both: the Funding and the Trading balance.
+  SIDE_UNSPECIFIED = 0;
+  // Only the Funding balance, where deposits arrive and withdrawals leave from.
+  FUNDING = 1;
+  // Only the Trading balance, which orders, triggers and swaps use.
+  TRADING = 2;
+}
+
+// BalancesTable shows the caller's balances: the Funding balance, the Trading
+// balance or both, as side says. Label the table with its side.
 message BalancesTable {
-  // Balances, one per asset, highest available trading amount first.
+  // Balances, one per asset held on the side shown. The highest funding amount
+  // comes first when only the Funding balance is shown, otherwise the highest
+  // available trading amount. A table of the Funding balance sets only
+  // AssetBalance.funding, and one of the Trading balance only trading, reserved
+  // and available: an amount left out belongs to the side not shown and is not
+  // zero.
   repeated ledger.read.v1.AssetBalance balances = 1;
-  // Account the balances were read from: the run's trading account, as
-  // SendMessageRequest.subaccount_id named it, or the caller's main account
-  // when the request named none.
+  // Account the balances were read from. This defaults to the subaccount named by
+  // SendMessageRequest.subaccount_id, or the caller's Main Account if omitted.
+  // If the user asks for another subaccount's balances, this identifies that subaccount.
   fixed64 account_id = 2 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
+  // The balance the table shows. Unspecified means both.
+  BalanceSide side = 3;
+  // What the balances of the side shown are worth together, or of both sides
+  // when side is unspecified: a decimal string in USDT at the index price,
+  // rounded down to cents, the figure the assistant's answer quotes. A total
+  // under one cent keeps two significant digits. Show it as given instead of
+  // adding up the rows. It counts only assets that are part of total equity and
+  // have an index price. Omitted when the balances could not be valued.
+  optional string total_value = 4;
 }
 
 // PriceChart shows candles of one spot market.
@@ -483,8 +521,8 @@ message DepositAddressCard {
   // deposit to this address. Omitted when the card shows the address without
   // one asset, for example in a list of the caller's addresses.
   optional uint32 asset_id = 2;
-  // Trading account (subaccount) the address belongs to: the run's account, as
-  // SendMessageRequest.subaccount_id named it.
+  // Account the address belongs to: the subaccount named by
+  // SendMessageRequest.subaccount_id, or the caller's Main Account if omitted.
   fixed64 account_id = 3 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
 }
 
@@ -495,8 +533,9 @@ message BalanceHistoryChart {
   // caller's trading account. A series whose every point is zero is left out,
   // so an account that held nothing in the window has no series.
   ledger.read.v1.GetBalanceHistoryResponse history = 1;
-  // Trading account (subaccount) the history was read from: the run's account, as
-  // SendMessageRequest.subaccount_id named it.
+  // Account the history was read from. This defaults to the subaccount named by
+  // SendMessageRequest.subaccount_id, or the caller's Main Account if omitted.
+  // If the user asks for another subaccount's history, this identifies that subaccount.
   fixed64 account_id = 2 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
 }
 
@@ -508,8 +547,9 @@ message EquityHistoryChart {
   // btc_prices_q is not set. The account's total equity at a point is the sum
   // of every series at that point.
   ledger.read.v1.GetEquityHistorySeriesResponse history = 1;
-  // Trading account (subaccount) the history was read from: the run's account, as
-  // SendMessageRequest.subaccount_id named it.
+  // Account the history was read from. This defaults to the subaccount named by
+  // SendMessageRequest.subaccount_id, or the caller's Main Account if omitted.
+  // If the user asks for another subaccount's history, this identifies that subaccount.
   fixed64 account_id = 2 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
 }
 
@@ -520,8 +560,9 @@ message TransfersTable {
   repeated ledger.read.v1.TransferRow transfers = 1;
   // True when more transfers matched than the table shows.
   bool truncated = 2;
-  // Trading account (subaccount) the transfers were read from: the run's account, as
-  // SendMessageRequest.subaccount_id named it.
+  // Account the transfers were read from. This defaults to the subaccount named by
+  // SendMessageRequest.subaccount_id, or the caller's Main Account if omitted.
+  // If the user asks for another subaccount's transfers, this identifies that subaccount.
   fixed64 account_id = 3 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
 }
 
@@ -1745,8 +1786,9 @@ message ApprovalRequested {
   // written from the same exact action as the summary. Show them with the
   // summary.
   repeated ApprovalParameter parameters = 4;
-  // Trading account (subaccount) the action acts on: the run's account, as
-  // SendMessageRequest.subaccount_id named it.
+  // Account used by the run that proposed the action: the subaccount named by
+  // SendMessageRequest.subaccount_id, or the caller's Main Account if omitted.
+  // A bot action or daily reward claim can affect a different account.
   fixed64 account_id = 11 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
   // The action as typed values to draw it, from the same exact action as the
   // summary; approving approves exactly it. At most one is set. Omitted when
@@ -2210,13 +2252,11 @@ message SendMessageRequest {
   string idempotency_key = 3 [(buf.validate.field).string.pattern = "^[A-Za-z0-9._:-]{1,128}$"];
   // Trading account (subaccount) the run reads and acts on. It must be one
   // the caller's account owns; any other value, also one that does not
-  // exist, is INVALID_ARGUMENT. Omit it for the main account (unless
-  // account_selection is ACCOUNT_SELECTION_NONE): the run then
-  // reads the main account (its balances, funding included, every trading
-  // account with its equity, API keys, price alerts, fee rates and
-  // permissions) and places, changes or cancels no order, trigger or swap;
-  // asked to trade, it asks the user to select a trading account. It is part
-  // of the request the idempotency key covers.
+  // exist, is INVALID_ARGUMENT. If omitted, the run reads and acts on the
+  // Main Account unless account_selection is ACCOUNT_SELECTION_NONE.
+  // The assistant can trade on the Main Account. As on a subaccount, it
+  // waits for the user's approval before placing, changing or cancelling
+  // any order, trigger or swap. The idempotency key covers this field.
   optional fixed64 subaccount_id = 4 [
     (polyester.api.id_kind) = ID_KIND_ACCOUNT,
     (buf.validate.field).fixed64.gt = 0
@@ -2783,16 +2823,27 @@ service AssistantService {
   //   IMAGE_TYPE_UNSUPPORTED or TOO_MANY_IMAGES for the attached images.
   //   Nothing is recorded.
   // - NOT_FOUND: CONVERSATION_NOT_FOUND.
-  // - FAILED_PRECONDITION: RUN_ACTIVE, or CONVERSATION_ADVANCED when
-  //   expected_latest_run_id is no longer the conversation's latest run;
-  //   nothing is recorded.
+  // - FAILED_PRECONDITION: RUN_ACTIVE, CONVERSATION_ADVANCED when
+  //   expected_latest_run_id is no longer the conversation's latest run, or
+  //   CONVERSATION_SUBJECT_MISMATCH when subject is not the conversation's.
+  //   Nothing is recorded.
   // - ALREADY_EXISTS: IDEMPOTENCY_CONFLICT; the original run stands.
-  // - RESOURCE_EXHAUSTED: USAGE_LIMIT_REACHED; retry later.
+  // - RESOURCE_EXHAUSTED: too many requests, without a code of this API. Retry
+  //   after the Retry-After header's seconds.
   // - UNAVAILABLE, DEADLINE_EXCEEDED: SERVICE_UNAVAILABLE or an unknown
   //   outcome; retry the same request.
   // - UNAUTHENTICATED: missing or invalid credentials.
   rpc SendMessage(SendMessageRequest) returns (SendMessageResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.error_codes) = "CONVERSATION_NOT_FOUND";
+    option (polyester.api.error_codes) = "RUN_ACTIVE";
+    option (polyester.api.error_codes) = "CONVERSATION_ADVANCED";
+    option (polyester.api.error_codes) = "CONVERSATION_SUBJECT_MISMATCH";
+    option (polyester.api.error_codes) = "IDEMPOTENCY_CONFLICT";
+    option (polyester.api.error_codes) = "IMAGE_TOO_LARGE";
+    option (polyester.api.error_codes) = "IMAGE_TYPE_UNSUPPORTED";
+    option (polyester.api.error_codes) = "TOO_MANY_IMAGES";
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (gnostic.openapi.v3.operation) = {
       summary: "Send Message"
       description: "Send a message to the assistant and start the run that answers it."
@@ -2811,10 +2862,11 @@ service AssistantService {
   // Errors:
   // - INVALID_ARGUMENT: malformed request.
   // - NOT_FOUND: RUN_NOT_FOUND.
-  // - UNAVAILABLE: SERVICE_UNAVAILABLE; reconnect with the last seq.
+  // - UNAVAILABLE: temporarily unavailable. Reconnect with the last seq.
   // - UNAUTHENTICATED: missing or invalid credentials.
   rpc WatchRun(WatchRunRequest) returns (stream WatchRunResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.error_codes) = "RUN_NOT_FOUND";
     option (gnostic.openapi.v3.operation) = {
       summary: "Watch Run"
       description: "Stream a run's events from a given position, then live until the run ends."
@@ -2831,11 +2883,12 @@ service AssistantService {
   // Errors:
   // - INVALID_ARGUMENT: malformed request.
   // - NOT_FOUND: RUN_NOT_FOUND.
-  // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry the same request.
+  // - UNAVAILABLE: temporarily unavailable. Retry the same request.
   // - UNAUTHENTICATED: missing or invalid credentials.
   rpc CancelRun(CancelRunRequest) returns (CancelRunResponse) {
     option idempotency_level = IDEMPOTENT;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.error_codes) = "RUN_NOT_FOUND";
     option (gnostic.openapi.v3.operation) = {
       summary: "Cancel Run"
       description: "Ask an active run to stop."
@@ -2852,12 +2905,16 @@ service AssistantService {
   // - NOT_FOUND: APPROVAL_NOT_FOUND.
   // - FAILED_PRECONDITION: APPROVAL_ALREADY_DECIDED, APPROVAL_EXPIRED or
   //   APPROVAL_RUN_ENDED.
-  // - UNAVAILABLE, DEADLINE_EXCEEDED: SERVICE_UNAVAILABLE or an unknown
+  // - UNAVAILABLE, DEADLINE_EXCEEDED: temporarily unavailable or an unknown
   //   outcome; retry the same request.
   // - UNAUTHENTICATED: missing or invalid credentials.
   rpc DecideApproval(DecideApprovalRequest) returns (DecideApprovalResponse) {
     option idempotency_level = IDEMPOTENT;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.error_codes) = "APPROVAL_NOT_FOUND";
+    option (polyester.api.error_codes) = "APPROVAL_ALREADY_DECIDED";
+    option (polyester.api.error_codes) = "APPROVAL_EXPIRED";
+    option (polyester.api.error_codes) = "APPROVAL_RUN_ENDED";
     option (gnostic.openapi.v3.operation) = {
       summary: "Decide Approval"
       description: "Approve or reject an action the assistant asked to take."
@@ -2883,6 +2940,11 @@ service AssistantService {
   rpc SubmitUiToolResult(SubmitUiToolResultRequest) returns (SubmitUiToolResultResponse) {
     option idempotency_level = IDEMPOTENT;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.error_codes) = "UI_TOOL_CALL_NOT_FOUND";
+    option (polyester.api.error_codes) = "UI_TOOL_ALREADY_RESOLVED";
+    option (polyester.api.error_codes) = "UI_TOOL_SESSION_MISMATCH";
+    option (polyester.api.error_codes) = "UI_TOOL_RESULT_TOO_LARGE";
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (gnostic.openapi.v3.operation) = {
       summary: "Submit UI Tool Result"
       description: "Return the result of a UI tool call the assistant asked the browser tab to run."
@@ -2896,11 +2958,12 @@ service AssistantService {
   // Errors:
   // - INVALID_ARGUMENT: malformed request; PAGE_TOKEN_INVALID for a page_token
   //   no previous page returned.
-  // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry later.
+  // - UNAVAILABLE: temporarily unavailable. Retry later.
   // - UNAUTHENTICATED: missing or invalid credentials.
   rpc ListConversations(ListConversationsRequest) returns (ListConversationsResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.error_codes) = "PAGE_TOKEN_INVALID";
     option (gnostic.openapi.v3.operation) = {
       summary: "List Conversations"
       description: "List the caller's conversations, most recently updated first."
@@ -2915,11 +2978,13 @@ service AssistantService {
   // - INVALID_ARGUMENT: malformed request; PAGE_TOKEN_INVALID for a page_token
   //   no previous page returned.
   // - NOT_FOUND: CONVERSATION_NOT_FOUND.
-  // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry later.
+  // - UNAVAILABLE: temporarily unavailable. Retry later.
   // - UNAUTHENTICATED: missing or invalid credentials.
   rpc ListMessages(ListMessagesRequest) returns (ListMessagesResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.error_codes) = "CONVERSATION_NOT_FOUND";
+    option (polyester.api.error_codes) = "PAGE_TOKEN_INVALID";
     option (gnostic.openapi.v3.operation) = {
       summary: "List Messages"
       description: "List the messages of one conversation, newest first."
@@ -2933,11 +2998,12 @@ service AssistantService {
   // Errors:
   // - INVALID_ARGUMENT: malformed request.
   // - NOT_FOUND: IMAGE_NOT_FOUND.
-  // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry later.
+  // - UNAVAILABLE: temporarily unavailable. Retry later.
   // - UNAUTHENTICATED: missing or invalid credentials.
   rpc GetMessageImage(GetMessageImageRequest) returns (GetMessageImageResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.error_codes) = "IMAGE_NOT_FOUND";
     option (gnostic.openapi.v3.operation) = {
       summary: "Get Message Image"
       description: "Read one image of the caller's messages."
@@ -2952,11 +3018,12 @@ service AssistantService {
   // Errors:
   // - INVALID_ARGUMENT: malformed request; PAGE_TOKEN_INVALID for a page_token
   //   no previous page returned.
-  // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry later.
+  // - UNAVAILABLE: temporarily unavailable. Retry later.
   // - UNAUTHENTICATED: missing or invalid credentials.
   rpc ListMemories(ListMemoriesRequest) returns (ListMemoriesResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.error_codes) = "PAGE_TOKEN_INVALID";
     option (gnostic.openapi.v3.operation) = {
       summary: "List Memories"
       description: "List what the assistant remembers about the caller, newest first."
@@ -2970,11 +3037,12 @@ service AssistantService {
   // Errors:
   // - INVALID_ARGUMENT: malformed request.
   // - NOT_FOUND: MEMORY_NOT_FOUND.
-  // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry the same request.
+  // - UNAVAILABLE: temporarily unavailable. Retry the same request.
   // - UNAUTHENTICATED: missing or invalid credentials.
   rpc DeleteMemory(DeleteMemoryRequest) returns (DeleteMemoryResponse) {
     option idempotency_level = IDEMPOTENT;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.error_codes) = "MEMORY_NOT_FOUND";
     option (gnostic.openapi.v3.operation) = {
       summary: "Delete Memory"
       description: "Make the assistant forget one memory."
@@ -2999,6 +3067,8 @@ service AssistantService {
   // - UNAUTHENTICATED: missing or invalid credentials.
   rpc PrepareAssistantKeys(PrepareAssistantKeysRequest) returns (PrepareAssistantKeysResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.error_codes) = "USAGE_LIMIT_REACHED";
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (gnostic.openapi.v3.operation) = {
       summary: "Prepare Assistant Keys"
       description: "Generate the assistant's key pairs for the given accounts and return their public keys to register."
@@ -3020,6 +3090,9 @@ service AssistantService {
   rpc CompleteAssistantKeys(CompleteAssistantKeysRequest) returns (CompleteAssistantKeysResponse) {
     option idempotency_level = IDEMPOTENT;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.error_codes) = "KEY_SETUP_NOT_FOUND";
+    option (polyester.api.error_codes) = "KEY_SETUP_NOT_REGISTERED";
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (gnostic.openapi.v3.operation) = {
       summary: "Complete Assistant Keys"
       description: "Start using the keys of a setup once their registration succeeded."
@@ -3038,6 +3111,7 @@ service AssistantService {
   rpc ListAssistantKeys(ListAssistantKeysRequest) returns (ListAssistantKeysResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (gnostic.openapi.v3.operation) = {
       summary: "List Assistant Keys"
       description: "List the keys the assistant holds for the caller's accounts."
@@ -3050,11 +3124,12 @@ service AssistantService {
   // Telegram in the last 24 hours.
   //
   // Errors:
-  // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry later.
+  // - UNAVAILABLE: temporarily unavailable. Retry later.
   // - UNAUTHENTICATED: missing or invalid credentials.
   rpc GetTelegramApprovalLimits(GetTelegramApprovalLimitsRequest) returns (GetTelegramApprovalLimitsResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.transport_errors_only) = true;
     option (gnostic.openapi.v3.operation) = {
       summary: "Get Telegram Approval Limits"
       description: "Read the caller's limits on what they may approve from Telegram."
@@ -3076,12 +3151,14 @@ service AssistantService {
   //   complete an MFA challenge and retry with the elevated session it returns.
   // - ABORTED: TELEGRAM_APPROVAL_LIMITS_REVISION_CONFLICT. Read the current
   //   limits and review the change again, even if the values look the same.
-  // - UNAVAILABLE: SERVICE_UNAVAILABLE. Read the limits to check the outcome.
+  // - UNAVAILABLE: temporarily unavailable. Read the limits to check the
+  //   outcome.
   // - UNAUTHENTICATED: missing or invalid credentials.
   rpc SetTelegramApprovalLimits(SetTelegramApprovalLimitsRequest) returns (SetTelegramApprovalLimitsResponse) {
     option idempotency_level = IDEMPOTENT;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.mfa_requirement) = MFA_CONDITIONAL;
+    option (polyester.api.error_codes) = "TELEGRAM_APPROVAL_LIMITS_REVISION_CONFLICT";
     option (gnostic.openapi.v3.operation) = {
       summary: "Set Telegram Approval Limits"
       description: "Change selected Telegram approval limits at the revision the caller read."
@@ -3105,15 +3182,27 @@ service AssistantService {
   // Errors:
   // - INVALID_ARGUMENT: malformed request, including a value that is not an
   //   OpenAI secret API key.
-  // - FAILED_PRECONDITION: MODEL_KEY_REJECTED, MODEL_KEY_NO_QUOTA or
-  //   MODEL_KEY_MODEL_UNAVAILABLE; nothing was saved.
-  // - RESOURCE_EXHAUSTED: USAGE_LIMIT_REACHED; retry later.
-  // - UNAVAILABLE: SERVICE_UNAVAILABLE, including when OpenAI could not be
-  //   reached to check the key; nothing was saved. Retry the request.
+  // - FAILED_PRECONDITION: MODEL_KEY_REJECTED, MODEL_KEY_NO_QUOTA,
+  //   MODEL_KEY_MODEL_UNAVAILABLE or MODEL_KEY_CHECK_REFUSED. Nothing was
+  //   saved.
+  // - RESOURCE_EXHAUSTED: too many requests, without a code of this API. Retry
+  //   after the Retry-After header's seconds.
+  // - UNAVAILABLE: MODEL_KEY_RATE_LIMITED or SERVICE_UNAVAILABLE, including
+  //   when OpenAI could not be reached to check the key. Nothing was saved.
+  //   Retry the request, after a minute for MODEL_KEY_RATE_LIMITED. Or
+  //   MODEL_KEY_SAVE_UNCONFIRMED: the key may or may not have been saved, and
+  //   retrying with the same key is safe.
   // - UNAUTHENTICATED: missing or invalid credentials.
   // - PERMISSION_DENIED: the request was made with an API key.
   rpc SetModelKey(SetModelKeyRequest) returns (SetModelKeyResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.error_codes) = "MODEL_KEY_REJECTED";
+    option (polyester.api.error_codes) = "MODEL_KEY_NO_QUOTA";
+    option (polyester.api.error_codes) = "MODEL_KEY_MODEL_UNAVAILABLE";
+    option (polyester.api.error_codes) = "MODEL_KEY_RATE_LIMITED";
+    option (polyester.api.error_codes) = "MODEL_KEY_CHECK_REFUSED";
+    option (polyester.api.error_codes) = "MODEL_KEY_SAVE_UNCONFIRMED";
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (gnostic.openapi.v3.operation) = {
       summary: "Set Model Key"
       description: "Save the caller's own OpenAI API key, checked with OpenAI first, for the assistant to use instead of its own allowance."
@@ -3126,12 +3215,13 @@ service AssistantService {
   // itself is never returned.
   //
   // Errors:
-  // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry later.
+  // - UNAVAILABLE: temporarily unavailable. Retry later.
   // - UNAUTHENTICATED: missing or invalid credentials.
   // - PERMISSION_DENIED: the request was made with an API key.
   rpc GetModelKey(GetModelKeyRequest) returns (GetModelKeyResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.transport_errors_only) = true;
     option (gnostic.openapi.v3.operation) = {
       summary: "Get Model Key"
       description: "Read the status of the caller's own OpenAI API key, never the key itself."
@@ -3146,12 +3236,13 @@ service AssistantService {
   // succeeds.
   //
   // Errors:
-  // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry the request.
+  // - UNAVAILABLE: temporarily unavailable. Retry the request.
   // - UNAUTHENTICATED: missing or invalid credentials.
   // - PERMISSION_DENIED: the request was made with an API key.
   rpc DeleteModelKey(DeleteModelKeyRequest) returns (DeleteModelKeyResponse) {
     option idempotency_level = IDEMPOTENT;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.transport_errors_only) = true;
     option (gnostic.openapi.v3.operation) = {
       summary: "Delete Model Key"
       description: "Delete the caller's own OpenAI API key; the assistant uses its own allowance again."
@@ -3167,13 +3258,15 @@ service AssistantService {
   // session reads it.
   //
   // Errors:
-  // - RESOURCE_EXHAUSTED: USAGE_LIMIT_REACHED; retry later.
+  // - RESOURCE_EXHAUSTED: too many requests, without a code of this API. Retry
+  //   after the Retry-After header's seconds.
   // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry later.
   // - UNAUTHENTICATED: missing or invalid credentials.
   // - PERMISSION_DENIED: the request was made with an API key.
   rpc GetUsage(GetUsageRequest) returns (GetUsageResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (gnostic.openapi.v3.operation) = {
       summary: "Get Usage"
       description: "Read the caller's assistant credits today: free credits by VIP tier, used, left, when they reset and what pays for the next messages."

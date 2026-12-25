@@ -6,6 +6,7 @@ import "buf/validate/validate.proto";
 import "gnostic/openapi/v3/annotations.proto";
 import "google/protobuf/timestamp.proto";
 import "lending/v1/lending.proto";
+import "lending/v1/lending_explorer.proto";
 import "polyester/api/options.proto";
 import "polyester/type/v1/u128.proto";
 
@@ -79,8 +80,9 @@ message PoolCovering {
   google.protobuf.Timestamp next_cut_decision_time = 2;
 }
 
-// Pool is one lending pool, its figures read together from one state of the
-// pool, which version names. Amounts are in units of the pool's asset × 10^18.
+// Pool is one lending pool read at one state of the pool, which version
+// names. Its figures are read together from that state or, when the pool has
+// stopped, from its last state before the stop. Amounts are in units of the pool's asset × 10^18.
 // Rates and ratios are decimal strings in percent, for example "4.5" for
 // 4.5%. Fields may be added; clients ignore the ones they do not know.
 message Pool {
@@ -139,10 +141,14 @@ message Pool {
   // The loss the pool is covering. Present only while the pool covers a
   // loss; absent otherwise.
   PoolCovering covering = 20;
-  // Opaque version of the pool's figures, at most 64 characters: every
-  // figure of this pool was read at it, the caps and the curve included. Two
-  // reads of the pool with the same version carry the same figures. Compare
-  // for equality only: a version says nothing about which read is the later.
+  // Opaque version of this read of the pool, at most 64 characters: its
+  // status and every figure of this pool were read at it, the caps and the
+  // curve included. Two reads of the pool with the same version carry the
+  // same status and figures. A pool that has stopped is read at the stop,
+  // DISABLED, with the figures of its last state before it: its version is
+  // the stop's, not the one those figures had while the pool was open.
+  // Compare for equality only: a version says nothing about which read is
+  // the later.
   string version = 21;
   // Approximate value of one supply share, in asset atoms per share. An
   // asset atom is 10^-18 of the asset. This decimal string has up to 27
@@ -317,6 +323,10 @@ enum LendingCommand {
   SUPPLY = 1;
   // A withdrawal from a pool.
   WITHDRAW = 2;
+  // The client's Repay command: a repay of what the account borrowed from
+  // a pool. A repay a liquidation makes from the sale of the account's
+  // collateral is not a request of the account and never shows here.
+  REPAY_DEBT = 3;
 }
 
 // LendingRequestAnswer is what the request lookup can prove about a
@@ -369,8 +379,8 @@ enum LendingRequestResult {
   // in the pool's queue. A queued supply is waiting to be priced and has
   // yet to be booked.
   QUEUED = 2;
-  // Booked in full (a supply) or paid in full (a withdrawal), for
-  // settled_e18.
+  // Booked in full (a supply), paid in full (a withdrawal) or taken by
+  // the pool (a repay), for settled_e18.
   DONE = 3;
   // A withdrawal whose queued rest was cancelled, after paying settled_e18.
   CANCELLED = 4;
@@ -400,7 +410,8 @@ enum PoolRefusal {
   // The supply would give the account more of the pool's shares than one
   // account may hold.
   SUPPLY_SHARES_LIMIT = 7;
-  // The pool had too many operations in progress to take the supply.
+  // The pool had too many operations in progress to take the request.
+  // Nothing moved: send the intent again as a new request.
   POOL_BUSY = 8;
   // The pool could not price its shares for the supply.
   SHARE_PRICE_UNAVAILABLE = 9;
@@ -416,8 +427,9 @@ enum PoolRefusal {
   // The request named a position that has since been replaced. Nothing
   // moved. Read the account and send a new request.
   POSITION_OUTDATED = 13;
-  // The pool did not process the request and never will. Nothing moved. Send
-  // the intent again as a new request.
+  // The pool did not process the request and never will, or took a repay
+  // and could not settle it. Nothing moved. Send the intent again as a new
+  // request.
   NOT_PROCESSED = 14;
   // The pool's queue was full: it already holds as many waiting withdrawals,
   // or as many supplies waiting to be priced, as it takes. Nothing moved;
@@ -426,6 +438,16 @@ enum PoolRefusal {
   // The full withdrawal could not be paid. The funds are supplied again
   // and available to withdraw. To try again, send a new request.
   WITHDRAWAL_RESUPPLIED = 16;
+  // The pool found nothing the account owes it to repay. Nothing moved.
+  // Read what the account owes with the lending account read before
+  // repaying again.
+  NOTHING_OWED = 17;
+  // A repay of everything found the debt above what the request set aside
+  // for it: the debt grew past it before the pool took the repay. Nothing
+  // moved, and the whole amount set aside is free again. Send a new
+  // request with a nearer not_after, which sets aside less interest, or
+  // repay an amount instead.
+  REPAY_ALL_NOT_COVERED = 18;
 }
 
 // LendingRequestTerms are a request's terms, as it was sent.
@@ -446,13 +468,15 @@ message LendingRequestTerms {
     (buf.validate.field).enum.defined_only = true
   ];
   // The amount, in whole units of the asset scaled by 10^18. Absent for a
-  // withdrawal of everything.
+  // withdrawal or a repay of everything.
   polyester.type.v1.U128 amount_e18 = 4;
-  // A withdrawal of everything the position held free.
+  // A withdrawal of everything the position held free, or a repay of
+  // everything the account owed the pool.
   bool all = 5;
   // The request's deadline, inclusive. Required.
   google.protobuf.Timestamp not_after = 6 [(buf.validate.field).required = true];
-  // A withdrawal's expected_position_revision, when it had one.
+  // A withdrawal's expected_position_revision, when it had one. Absent for
+  // a supply and a repay.
   optional fixed64 expected_position_revision = 7;
 }
 
@@ -469,7 +493,12 @@ message LendingRequest {
   LendingRequestResult result = 4;
   // What the request has booked or paid so far, in whole units of the
   // asset scaled by 10^18: the supply booked with DONE, the withdrawal paid
-  // with QUEUED, DONE or CANCELLED. Absent otherwise.
+  // with QUEUED, DONE or CANCELLED, and the repay taken with DONE: what the
+  // pool took, interest first and then principal. For a repay of everything
+  // it is the amount really taken, the whole debt when the pool took it,
+  // which can be less than the request set aside; the rest is back in the
+  // free balance. Read what the account still owes with the lending account
+  // read. Absent otherwise.
   polyester.type.v1.U128 settled_e18 = 5;
   // Why the pool refused it, with POOL_REFUSED.
   PoolRefusal pool_refusal = 6;
@@ -594,8 +623,10 @@ message LendingPosition {
   // booked yet.
   polyester.type.v1.U128 borrowed_unbooked_e18 = 8;
   // Version of the pool's figures this row was valued on, as Pool.version:
-  // equal to it when both were read from the same state of the pool.
-  // Compare for equality only.
+  // equal to it when both were read from the same state of the pool. While
+  // the pool is stopped, the row is valued on its last figures and
+  // Pool.version is the stop's, so the two differ. Compare for equality
+  // only.
   string pool_version = 9;
 }
 
@@ -636,6 +667,54 @@ message LendingAccountHealth {
   google.protobuf.Timestamp valued_at = 2;
 }
 
+// LiquidationStatus says whether a liquidation of the account is open.
+enum LiquidationStatus {
+  // Not set.
+  LIQUIDATION_STATUS_UNSPECIFIED = 0;
+  // A liquidation of the account is open. `liquidation` is set.
+  LIQUIDATING = 1;
+  // No liquidation of the account is open at the time of the positions in
+  // the same answer. `liquidation` is unset.
+  NOT_LIQUIDATING = 2;
+  // Whether a liquidation of the account is open cannot be stated right
+  // now. It does not say that none is open. `liquidation` is unset. The
+  // rest of the answer stands. Read again after a second.
+  LIQUIDATION_UNAVAILABLE = 3;
+}
+
+// AccountLiquidation is one liquidation of the account: the venue sells
+// what the account holds to repay what it owes, in steps, until the
+// account is back at its target or the liquidation ends another way.
+//
+// While a liquidation is open the account takes no new order, no change to
+// an order and no new trigger, supplies nothing to a pool, and moves no
+// funds out of Trading. Its owner can still:
+//
+// - repay, from the account's own balance. What the liquidation's sales
+//   have brought in is kept for the liquidation's own repayment, and a
+//   repay cannot spend it;
+// - add funds to Trading, by a deposit or a transfer in;
+// - withdraw what the account supplied to a pool, which returns to its
+//   Trading balance.
+//
+// `LiquidationEndReason` says how a liquidation can end.
+message AccountLiquidation {
+  // Public identifier of the liquidation's receipt: the one
+  // ListLiquidationReceipts and GetLiquidationReceipt answer with once the
+  // liquidation has ended. Share it to point at this liquidation. Unset for
+  // the first moments of an open liquidation, until its receipt is
+  // recorded, and while receipts cannot be read: read again after a second.
+  optional fixed64 receipt_id = 1 [(polyester.api.id_kind) = ID_KIND_LIQUIDATION_RECEIPT];
+  // When the liquidation started.
+  google.protobuf.Timestamp started_at = 2;
+  // When it ended. Unset while it is open: a liquidation is still open
+  // when `ended_at` is unset, whatever `end_reason` says.
+  google.protobuf.Timestamp ended_at = 3;
+  // Why it ended. `END_REASON_UNSPECIFIED` while it is open, and on an
+  // ended liquidation whose reason this version of the API does not name.
+  LiquidationEndReason end_reason = 4;
+}
+
 // GetLendingAccountRequest names the account whose lending side to read.
 message GetLendingAccountRequest {
   // Subaccount to read; omit for the caller's root account. Above 0 when
@@ -651,6 +730,10 @@ message GetLendingAccountRequest {
 // the others. `health` is of the account's last valuation, at
 // `health.valued_at`, which can be about a second before the positions. It
 // carries no balance: read balances with the balance API.
+//
+// The private lending account stream sends a `liquidation` hint when a
+// liquidation of the account opens, takes a step or ends: read the account
+// again on each.
 message GetLendingAccountResponse {
   // Opaque version of the figures below, at most 64 characters. Two answers
   // for the same account with the same version carry the same figures.
@@ -666,6 +749,20 @@ message GetLendingAccountResponse {
   HealthStatus health_status = 3;
   // The account's margin health. Set only when `health_status` is `VALUED`.
   LendingAccountHealth health = 4;
+  // Whether a liquidation of the account is open. A status other than
+  // `LIQUIDATING` or `NOT_LIQUIDATING` never fails the read, and never
+  // means that none is open.
+  LiquidationStatus liquidation_status = 5;
+  // The open liquidation. Set only when `liquidation_status` is
+  // `LIQUIDATING`. Its `ended_at` is unset and its `end_reason` is
+  // `END_REASON_UNSPECIFIED`.
+  AccountLiquidation liquidation = 6;
+  // The account's last liquidation that has ended, with when and why it
+  // ended: after a liquidation, this says plainly that it is over. Unset
+  // when no liquidation of the account has ended, and while receipts
+  // cannot be read, whatever `liquidation_status` says. Its receipt is the
+  // one GetLiquidationReceipt answers for its `receipt_id`.
+  AccountLiquidation last_liquidation = 7;
 }
 
 // LendingReadService serves the lending pools, public and read-only, and

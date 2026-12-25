@@ -406,7 +406,7 @@
                   "type": "string"
                 },
                 "createdAt": {
-                  "description": "Creation time of the order's replace lineage, in nanoseconds since epoch (UTC): when the lineage's first order was placed. Every successor of a replace keeps it, so a replaced order keeps its place in order lists, which sort by it. The time of a replace is the terminal_ts_ns of the order it replaced: GetOrderHistory with lineage_id = lineage.id returns the lineage's ended generations.",
+                  "description": "Creation time of the order's replace lineage, in nanoseconds since epoch (UTC): when the lineage's first order was placed. Every successor of a replace keeps it, so a replaced order keeps its place among the open orders, which sort by it. The time of a replace is the terminal_ts_ns of the order it replaced: GetOrderHistory with lineage_id = lineage.id returns the lineage's ended generations.",
                   "format": "date-time",
                   "type": "string"
                 },
@@ -1052,7 +1052,7 @@
                 "type": "string"
               },
               "createdAt": {
-                "description": "Creation time of the order's replace lineage, in nanoseconds since epoch (UTC): when the lineage's first order was placed. Every successor of a replace keeps it, so a replaced order keeps its place in order lists, which sort by it. The time of a replace is the terminal_ts_ns of the order it replaced: GetOrderHistory with lineage_id = lineage.id returns the lineage's ended generations.",
+                "description": "Creation time of the order's replace lineage, in nanoseconds since epoch (UTC): when the lineage's first order was placed. Every successor of a replace keeps it, so a replaced order keeps its place among the open orders, which sort by it. The time of a replace is the terminal_ts_ns of the order it replaced: GetOrderHistory with lineage_id = lineage.id returns the lineage's ended generations.",
                 "format": "date-time",
                 "type": "string"
               },
@@ -1581,11 +1581,11 @@
         "additionalProperties": false,
         "properties": {
           "nextPageToken": {
-            "description": "Opaque cursor for the next page. A page may hold fewer orders than requested, or none; continue while this token is non-empty. Empty when no more results exist: only an empty token ends the list.",
+            "description": "Opaque cursor for the next page. A page may hold fewer orders than requested, or none, above all when a filter matches few orders; continue while this token is non-empty. Empty when no more results exist: only an empty token ends the list.",
             "type": "string"
           },
           "orders": {
-            "description": "Historical orders, newest created_ts_ns first, which a replace successor keeps from its lineage; the time range filters terminal time.",
+            "description": "Historical orders, newest terminal_ts_ns first: the order that ended last comes first, however long it was open. The time range filters the same time.",
             "items": {
               "additionalProperties": false,
               "properties": {
@@ -1932,7 +1932,7 @@
                   "type": "string"
                 },
                 "createdAt": {
-                  "description": "Creation time of the order's replace lineage, in nanoseconds since epoch (UTC): when the lineage's first order was placed. Every successor of a replace keeps it, so a replaced order keeps its place in order lists, which sort by it. The time of a replace is the terminal_ts_ns of the order it replaced: GetOrderHistory with lineage_id = lineage.id returns the lineage's ended generations.",
+                  "description": "Creation time of the order's replace lineage, in nanoseconds since epoch (UTC): when the lineage's first order was placed. Every successor of a replace keeps it, so a replaced order keeps its place among the open orders, which sort by it. The time of a replace is the terminal_ts_ns of the order it replaced: GetOrderHistory with lineage_id = lineage.id returns the lineage's ended generations.",
                   "format": "date-time",
                   "type": "string"
                 },
@@ -3604,6 +3604,7 @@
           "PRICE_BAND",
           "CANCEL_ON_DISCONNECT",
           "LIQUIDATION",
+          "MARGIN_GUARD",
           "BORROW_PAUSED"
         ],
         "type": "string",
@@ -3612,11 +3613,12 @@
           "ATTACHED_EXIT_FIRED": "The order's attached take-profit, stop-loss or trailing stop fired while the order still rested: the exchange canceled the order's unfilled remainder before placing the attached order, so the two never trade with each other. Fills before the cancel stand.",
           "ATTACHED_RISK_REFUSED": "The market refused one of the order's attached take-profit, stop-loss or trailing-stop legs, so the order's remainder and its other legs were canceled.",
           "BORROW_PAUSED": "Cancelled because borrowing for this asset was paused. Once borrowing resumes, you may submit a new order for the remaining quantity.",
-          "CANCEL_ALL_AFTER": "The account's cancel-all-after timer reached its deadline without a heartbeat.",
-          "CANCEL_ON_DISCONNECT": "Cancel-on-disconnect canceled the order: the trading WebSocket connections of the account that opted in to cancel-on-disconnect all closed, and no session of the account opted in again before each one's grace period passed. An order the account's own cancel-all-after timer canceled reads CANCEL_ALL_AFTER instead. Fills before the cancel stand.",
+          "CANCEL_ALL_AFTER": "A cancel-all-after timer on the account reached its deadline without a heartbeat. Each API key arms its own timer, and an expired timer cancels the account's orders in its scope, whichever API key placed them.",
+          "CANCEL_ON_DISCONNECT": "Cancel-on-disconnect canceled the order: the trading WebSocket connections that one API key opened with cancel-on-disconnect all ended, and that key opened no new one with it before each one's grace period passed. Each API key's connections count on their own, so this can happen while another API key is still connected, and it cancels the account's orders on every pair, whichever API key placed them. An order that a cancel-all-after timer canceled reads CANCEL_ALL_AFTER instead. Fills before the cancel stand.",
           "GTD_EXPIRED": "A good-till-date order reached its expiry time.",
           "IOC_REMAINDER": "The unfilled remainder of an immediate-or-cancel order. A buy sized by a quote amount (max_quote_debit_scaled) that spends that amount, or a sell sized by a quote proceeds target (quote_proceeds_scaled) that receives it, ends FILLED instead.",
           "LIQUIDATION": "The order was canceled because the account was being liquidated: the exchange cancels a liquidating account's open orders before it sells any collateral. Fills before the cancel stand.",
+          "MARGIN_GUARD": "The order was canceled because the account's margin may not cover it: if its open orders filled, the account could fall below its maintenance level. The exchange cancels a borrowing account's open orders that add risk before any liquidation. Any fills before the cancel stand.",
           "MARKET_HALTED": "The exchange stopped the market to protect its integrity and canceled its open orders. Fills before cancellation stand. The market refuses new orders until it trades again. A change to the halted pair status alone does not cancel orders with this reason.",
           "MARKET_REMAINDER": "The unfilled remainder of a market order: the book ran out, the next price was past the order's protection price, or the order reached the market's maximum order quantity. A market buy sized by a quote amount (max_quote_debit_scaled) that spends that amount, so that what is left buys no further quantity step, ends FILLED instead, as does a market sell sized by a quote proceeds target (quote_proceeds_scaled) once what is left of the target sells no further quantity step.",
           "PAIR_DRAIN": "The market was disabled: the exchange canceled its resting orders.",
@@ -3884,7 +3886,10 @@
           "LENDING_POOL_UNAVAILABLE",
           "CREDIT_ORDER_NOT_MODIFIABLE",
           "ACCOUNT_LIQUIDATING",
-          "CAPITAL_VIEW_UNAVAILABLE"
+          "CAPITAL_VIEW_UNAVAILABLE",
+          "BORROW_APR_ABOVE_LIMIT",
+          "EXIT_PRICE_OUT_OF_BOUNDS",
+          "EXIT_MARGIN_INSUFFICIENT"
         ],
         "type": "string",
         "x-poly-enum-descriptions": {
@@ -3917,13 +3922,14 @@
           "BATCH_REPLACE_ONLY_REQUIRED": "No longer returned: each BatchReplaceOrders item follows ModifyOrder's default amend-or-replace rule. The value stays reserved.",
           "BATCH_SINGLE_SYMBOL_REQUIRED": "An item of the batch modify named no symbol, or another symbol than the batch's first item, so the batch was refused.",
           "BATCH_TOO_LARGE": "Batch size exceeds the maximum allowed.",
+          "BORROW_APR_ABOVE_LIMIT": "The estimated borrow APR of the asset at placement is above the highest the account accepts (lending.v1 LendingSettings.max_borrow_apr_percent). Until a fresh pool APR arrives, the estimate can be above the actual APR, even when that has not changed. Answered as ASSET_NOT_BORROWABLE is, for an asset that can be borrowed on an account with margin enabled. The order was not placed. Only that order is refused: a new order is checked again. Raise the limit, or retry shortly or once the APR is lower. Only placing an order is checked. The limit is not a cap on what an open order or a debt pays later: each pays the pool's current APR, also above the limit, and no open order is canceled for it.",
           "BORROW_CAPACITY_UNAVAILABLE": "No borrow capacity is free for the order right now: the asset's lending pool has none to lend it, or lending from the pool is paused. Answered as ASSET_NOT_BORROWABLE is, for an asset that can be borrowed on an account with margin enabled. The order was not placed. Capacity returns as lenders supply and borrowers repay: a later retry of the same order can succeed.",
-          "CANCEL_ALL_AFTER_KEY_LIMIT_REACHED": "A cancel-all-after arm by an API key on an account whose cancel-all-after timers are already armed by eight other API keys: each API key arms its own timer, at most eight API keys per account. Nothing was armed. Disarm one of those timers (timeout 0) or arm with one of those keys; refreshing a key's armed timer is always accepted.",
+          "CANCEL_ALL_AFTER_KEY_LIMIT_REACHED": "A cancel-all-after arm by an API key on an account whose cancel-all-after timers are already armed by eight other API keys: each API key arms its own timer, at most eight API keys per account. Nothing was armed. Disarm one of those timers (timeout 0) or arm with one of those keys. A key whose timer is already armed never needs another place, so this limit never refuses its refresh. The refresh still has to pass the key's market policy, the cancellation rate limit and every other check of the request. Also answered, with HTTP 429, to a trade WebSocket upgrade that asks for cancel-on-disconnect while eight other API keys already hold it on the account: no session starts and nothing is armed. Cancel-on-disconnect and cancel-all-after timers are counted separately, so disarming a timer does not help there. Open the session without cancel-on-disconnect, or use one of those keys.",
           "CANCEL_ALL_AFTER_SCOPE_CONFLICT": "A cancel-all-after is already due to fire, and the re-arm's scope does not cover every symbol of the pending one.",
           "CANCEL_ALL_AFTER_TIMEOUT_INVALID": "The cancel-all-after timeout is neither 0, which disarms it, nor between 10 and 120 seconds.",
           "CANCEL_REQUEST_EXPIRED": "The cancel-all request arrived after its acceptance window of about two minutes had passed, so nothing was canceled. Send a new request with a fresh request_id.",
           "CANCEL_SCOPE_TOO_LARGE": "The cancel-all request named more than 100 symbols.",
-          "CAPITAL_VIEW_UNAVAILABLE": "The account has borrowed, and this order adds risk, but the account's balance cannot be confirmed right now, so its margin cannot be checked. The order was not placed and nothing changed. Retry shortly. Orders that reduce risk, cancels, and any order of an account that owes nothing are not refused this way.",
+          "CAPITAL_VIEW_UNAVAILABLE": "The account has borrowed, has credit reserved for an order, or this order would borrow, and the order adds risk, but the account's balance or the lending pool's figures cannot be confirmed right now, so the account's margin cannot be checked. The order was not placed and nothing changed. Retry shortly. Not refused this way: cancels, orders that reduce risk, and orders that do not borrow of an account that owes nothing and has no credit reserved for an order.",
           "CELL_BACKLOGGED": "This market and others served with it are busy with earlier requests from accounts served with yours, so this request was not admitted and nothing was reserved. Retry shortly.",
           "CELL_BOOK_FULL": "The order book of the market holds its maximum number of resting orders, so this order cannot rest. Nothing changed. Retry once orders have left the book.",
           "CHILD_ORDER_INCONSISTENT": "The trigger's child order did not match the order the trigger requested, so the trigger failed and the child order was canceled.",
@@ -3935,13 +3941,15 @@
           "CLIENT_TRIGGER_ID_INVALID": "The client trigger ID is empty, longer than 36 bytes or otherwise not valid. Answered by CreateTrigger and by the ListTriggers client_trigger_id filter.",
           "CONDITION_FLAGS_INVALID": "The trigger's condition flags were not valid.",
           "CONDITION_PARAMETER_SET": "The trigger set a condition parameter its condition does not take.",
-          "CONFLICT_DUPLICATE_CLIENT_ORDER_ID": "The client order ID is already reserved on this account by an active order or by an order that became terminal less than 90 seconds ago. Reuse returns this code even with the same payload. Use GetOrder to reconcile, then retry with a new client order ID.",
+          "CONFLICT_DUPLICATE_CLIENT_ORDER_ID": "The client order ID is already reserved on this account by an active order or by an order that became terminal less than 90 seconds ago, or a pending or refused replacement holds it. Reuse returns this code even with the same payload. Use GetOrder to reconcile, then retry with a new client order ID.",
           "CONFLICT_DUPLICATE_CLIENT_TRIGGER_ID": "Client trigger ID is already used, either by a trigger with a different payload or by an earlier create that failed or was rolled back. List triggers to reconcile by client trigger ID, then retry with a new client trigger ID.",
           "CONFLICT_IDEMPOTENCY_KEY_REUSE": "Idempotency key was reused with a different payload.",
           "CREDIT_ORDER_NOT_MODIFIABLE": "The order is funded by borrowing, and an order funded by borrowing cannot be modified or replaced. Answered by ModifyOrder, and for each BatchReplaceOrders item, that names such an order. Nothing was changed: the order rests as it was. Retrying returns the same answer. Cancel the order and place another.",
           "DRY_RUN_INVALID": "The cancel-all request's dry-run flag was neither 0 nor 1.",
           "DUPLICATE_ORDER_ID": "The order identifier assigned to the request is already in use by another order of the market. Nothing changed.",
           "EMPTY_BOOK": "Market order could not execute due to empty book.",
+          "EXIT_MARGIN_INSUFFICIENT": "Not enough margin to execute this trigger now. It stays active and will try again. Only reported when a trigger tries to send its order.",
+          "EXIT_PRICE_OUT_OF_BOUNDS": "The market price is too far from the index price, so the order was not sent. The trigger stays active and will try again. Only reported when a trigger tries to send its order.",
           "FEE_ASSET_INVALID": "The trigger's fee asset was not valid.",
           "FEE_ASSET_NOT_ALLOWED": "Requested fee asset is not allowed for this order or trigger: BASE on a SELL, or BASE on a BUY where the pair's allow_buy_fee_from_base is false.",
           "FEE_CEILING_INVALID": "The trigger's maximum fee rate was not valid.",
@@ -3951,10 +3959,10 @@
           "ICEBERG_DISPLAY_INVALID": "The iceberg display quantity is not below the order's quantity, or is not a multiple of the pair's quantity step. Nothing changed.",
           "ICEBERG_DISPLAY_TOO_SMALL": "The iceberg display quantity is below the pair's minimum order quantity, or splits the order's quantity into more than 100 parts: it must be at least the order's quantity divided by 100, rounded up. Nothing changed.",
           "ICEBERG_NOT_ALLOWED": "A display quantity was set on an order that cannot be an iceberg order. Only good-till-cancelled and good-till-date limit orders without attached take-profit, stop-loss or trailing stop orders can be iceberg orders. Nothing changed.",
-          "INDEX_PRICE_STALE": "The account has borrowed, and this order adds risk, but a price needed to value the account's collateral and debt is not available or not current right now. The order was not placed and nothing changed. Retry shortly.",
+          "INDEX_PRICE_STALE": "The account has borrowed, has credit reserved for an order, or this order would borrow, and the order adds risk, but a price needed to value the account's collateral and debt is not available or not current right now. The order was not placed and nothing changed. Retry shortly.",
           "INDEX_PRICE_UNAVAILABLE": "The stop, take-profit or trailing stop watches the index price, and the market has no index price. Nothing was placed. A market whose index price is only out of date accepts the trigger, which then waits for a current index price.",
           "INSUFFICIENT_FUNDS": "Account does not have enough available balance for the order.",
-          "INSUFFICIENT_MARGIN": "The account has borrowed, and this order adds risk: placing it would leave the account's collateral below the initial margin its debt needs. The order was not placed and nothing changed. A smaller order, a repayment, more collateral or a price move lets a retry pass. Orders that reduce risk, cancels, and any order of an account that owes nothing are not refused this way.",
+          "INSUFFICIENT_MARGIN": "The account has borrowed, has credit reserved for an order, or this order would borrow, and the order adds risk: placing it would leave the account's collateral below the initial margin its borrowing needs. The order was not placed and nothing changed. A smaller order, a repayment, more collateral or a price move lets a retry pass. Not refused this way: cancels, orders that reduce risk, and orders that do not borrow of an account that owes nothing and has no credit reserved for an order.",
           "INTEGRATOR_ATTACHED_RISK_NOT_ALLOWED": "An order that names an integrator can't carry take-profit or stop legs. The request tried to place such an order with attached risk, or to add legs to one with a modify. Nothing changed. A refused modify leaves the order as it was. Send the order without attached risk, or the modify without legs.",
           "INTEGRATOR_DISABLED": "Orders that name an integrator can't be placed now: integrator fees are switched off, or the integrator is suspended. Nothing changed.",
           "INTEGRATOR_FEE_INVALID": "The integrator fee is incomplete or out of range: an integrator and a fee rate must be set together, the rate must be 1 to 500 tenths of a basis point, and the integrator must be a main account's public ID. Nothing changed.",
@@ -4005,14 +4013,14 @@
           "NOT_FOUND": "Requested order or resource was not found.",
           "OCO_EXIT_WORKING": "An exit order placed by one of the OCO's legs is still working, so neither leg, the one that placed it included, can be edited, paused or resumed now; canceling the OCO is still accepted. Nothing changed; retry once that order completes, or cancel the OCO.",
           "ORDER_ALREADY_TERMINAL": "The order has already ended (filled, canceled, expired or rejected).",
-          "ORDER_CANCEL_OUTCOME_UNKNOWN": "The order cancellation was sent but not confirmed in time. Its outcome is unknown and it may still apply; read the order before retrying. For a batch cancellation, every item's outcome is unknown; read them back. For a cancel all, some or all of the matching orders may be canceled; read open orders. For a cancel all after heartbeat, the switch may or may not have been armed, refreshed or disabled; send the heartbeat again.",
-          "ORDER_CREATE_OUTCOME_UNKNOWN": "The order was sent but not confirmed in time. Its outcome is unknown and it may have been accepted; read the order by its client order ID, or read open orders, before retrying. For a batch create, every item's outcome is unknown; read them back, or repeat the batch with the same request ID and payload within 90 seconds of the first attempt, which returns decided items' original results and retries the rest without admitting any item twice.",
+          "ORDER_CANCEL_OUTCOME_UNKNOWN": "The order cancellation was sent but not confirmed in time, or its answer could not be read. Its outcome is unknown and it may still apply; read the order before retrying. For a batch cancellation, every item's outcome is unknown; read them back. For a cancel all, some or all of the matching orders may be canceled; read open orders. For a cancel all after heartbeat, the switch may or may not have been armed, refreshed or disabled; send the heartbeat again.",
+          "ORDER_CREATE_OUTCOME_UNKNOWN": "The order was sent but not confirmed in time, or its answer could not be read. Its outcome is unknown and it may have been accepted; read the order by its client order ID, or read open orders, before retrying. For a batch create, every item's outcome is unknown; read them back, or repeat the batch with the same request ID and payload within 90 seconds of the first attempt, which returns decided items' original results and retries the rest without admitting any item twice.",
           "ORDER_ID_CONFLICT": "The order identifier is held by a different, earlier order, so the request was not applied. Nothing changed.",
           "ORDER_LIMITS_UNAVAILABLE": "This market's order limits aren't set yet, so it can't take new orders.",
           "ORDER_LIST_MEMBER_NOT_MODIFIABLE": "The order can't be changed: it belongs to an order list that is still working, or a take-profit or stop-loss of an order list placed it. Cancel a working list and place a new one, or cancel the exit order and place a new order. A working order that a list leaves open once the list has ended is an ordinary order and can be changed.",
           "ORDER_LIST_NOT_SUPPORTED": "Independent order lists are unavailable for this request.",
           "ORDER_MODIFY_IN_PROGRESS": "An earlier amend or replace of the order has not completed yet. A batch replace answer means its items were admitted, not completed, so the next refresh of the same order can get this code. Retry after a short backoff. For a batch item, resend only that item in a new batch under a fresh request ID, because the rejected batch's request ID returns this rejection again.",
-          "ORDER_MODIFY_OUTCOME_UNKNOWN": "The order modification was sent but not confirmed in time. Its outcome is unknown and it may still apply; read the order before retrying. For a batch replacement, every item's outcome is unknown; read them back.",
+          "ORDER_MODIFY_OUTCOME_UNKNOWN": "The order modification was sent but not confirmed in time, or its answer could not be read. Its outcome is unknown and it may still apply; read the order before retrying. For a batch replacement, every item's outcome is unknown; read them back.",
           "ORDER_PLACEMENT_PENDING": "The placement of the order, or of the replacement an earlier replace created, has not been confirmed yet, so it cannot be modified. It may already rest on the book. An order event may already report the order WORKING before it can be modified; retry after a short backoff. A refresh that names the replacement order ID from a batch whose replace has not been confirmed yet gets this code. Retry as for ORDER_MODIFY_IN_PROGRESS.",
           "ORDER_REPAIRING": "This order is being canceled while the account's balances are brought back in line, so it can't be changed. Nothing changed; cancels still work, and the account's other orders can still be changed.",
           "ORDER_SEQUENCE_EXHAUSTED": "The account used every order identifier available to it in this market. Retrying does not help; contact support.",
@@ -4082,7 +4090,7 @@
           "RISK_LIMIT": "Account-level risk limits were exceeded.",
           "ROLE_MARGIN_TRADE_DENY": "The caller's role does not allow orders that may borrow: it does not hold TRADE_MARGIN. The order was not placed. Answered for an order, an order preview and a batch create item that sets allow_borrow, even when the balance covers the order. The role is asked before the API key's policy and the sub-account's policy. The owner, admin and leveraged trader roles hold TRADE_MARGIN, and a connected app never does. Retrying returns the same answer until the caller's role holds it: send the order without allow_borrow.",
           "SELF_TRADE_PREVENTED": "Self-trade prevention expired the order of an attached take-profit, stop-loss or trailing stop because it would have traded with another of the account's resting orders. It is reported as the trigger's fire refusal reason, never as the answer to a request: the attached order stays active. New trades and price updates do not fire it while the other order is first in line at the best price; once that order is gone or no longer first there, it fires again if its trigger condition still holds. It is also an order list's failure, with failure stage LIST_WORKING_REFUSED, when DECREMENT self-trade prevention ended the list's working order before it filled completely: unfilled, or cut down to a partial fill. The list then ends LIST_ENDED without placing its pending member. A working order that self-trade prevention expires ends the list with no failure.",
-          "SETTLEMENT_BACKLOGGED": "The account has too many filled or ended orders whose settlement has not completed yet. Nothing changed; the request is accepted again once settlement catches up.",
+          "SETTLEMENT_BACKLOGGED": "Settlement of recent fills is behind, for this account or for the exchange. Nothing changed: the request was not accepted. Cancels still work. Retry after a short wait.",
           "SHARD_BACKLOGGED": "The exchange is busy with earlier requests from accounts served with yours, so this request was not admitted and nothing was reserved. Retry shortly.",
           "SLIPPAGE_BOUNDS_CONFLICT": "The slippage bound is given both in ticks and in basis points; give only one.",
           "SLIPPAGE_BPS_INVALID": "The trigger's slippage bound in basis points is not valid for its child order.",
@@ -4105,9 +4113,9 @@
           "TRIGGER_CHILD_PRICE_NOT_MODIFIABLE": "The modify patched the trigger's child limit price or price mode, which the trigger does not accept.",
           "TRIGGER_CONTROLS_BUSY": "The venue's capacity for pending trigger changes is exhausted across accounts. Retry shortly.",
           "TRIGGER_CONTROL_IN_PROGRESS": "An earlier change of the trigger has not completed yet. Retry once it completes.",
-          "TRIGGER_CONTROL_OUTCOME_UNKNOWN": "The trigger change was not confirmed within its time bound. Its outcome is unknown and it may still apply. A cancel is safe to resend; a repeat may answer TRIGGER_CONTROL_IN_PROGRESS while the first is still being applied: wait and resend, or read the trigger. Before retrying a pause, resume or modify, read the trigger: GetTrigger by trigger ID, or ListTriggers by order_list_id or client_list_id for an OCO's legs.",
+          "TRIGGER_CONTROL_OUTCOME_UNKNOWN": "The trigger change was not confirmed within its time bound, or its answer could not be read. Its outcome is unknown and it may still apply. A cancel is safe to resend; a repeat may answer TRIGGER_CONTROL_IN_PROGRESS while the first is still being applied: wait and resend, or read the trigger. Before retrying a pause, resume or modify, read the trigger: GetTrigger by trigger ID, or ListTriggers by order_list_id or client_list_id for an OCO's legs.",
           "TRIGGER_CONTROL_SHARE_EXHAUSTED": "The account has its maximum number of trigger changes whose outcome is still pending. Retry shortly.",
-          "TRIGGER_CREATE_OUTCOME_UNKNOWN": "The trigger was sent but not confirmed in time. Its outcome is unknown and it may have been created; read the triggers for its client trigger ID, or an OCO's for its client list ID, before retrying.",
+          "TRIGGER_CREATE_OUTCOME_UNKNOWN": "The trigger was sent but not confirmed in time, or its answer could not be read. Its outcome is unknown and it may have been created; read the triggers for its client trigger ID, or an OCO's for its client list ID, before retrying.",
           "TRIGGER_DIRECTION_INVALID": "The trigger direction is neither ABOVE nor BELOW.",
           "TRIGGER_FIRE_LIMIT_REACHED": "The trigger could not fire again.",
           "TRIGGER_GENERATIONS_EXHAUSTED": "The trigger reached its last modification. Nothing changed; cancel it and create a new trigger instead.",
