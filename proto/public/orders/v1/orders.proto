@@ -344,6 +344,25 @@ message OrderIntent {
   // The ID is reserved while its order is active. If it is still bound to that
   // order when it becomes terminal, it is free to reuse 90 seconds after that
   // transition.
+  // An ID you proposed in a request that made no order is free sooner: after a
+  // create refused in its answer, and after a modify that ended the order at
+  // its filled quantity with no successor. Use such an ID again only once that
+  // request has answered and every cancel you sent by the ID has answered. A
+  // cancel still on its way when you reuse the ID can cancel the new order. On
+  // one trading WebSocket connection commands are admitted in the order you
+  // send them, so this concerns cancels sent another way or on another
+  // connection. If a cancel's answer never came, or it was
+  // ERROR_CODE_ORDER_CANCEL_OUTCOME_UNKNOWN, first wait until the server time
+  // in milliseconds is greater than the cancel's timestamp plus its receive
+  // window: it can no longer be admitted after that. Go by the server time,
+  // not your own clock, and allow for the difference between the two. If you
+  // are not sure, or the cancel was sent without a timestamp, whose deadline
+  // you cannot know, choose another ID.
+  // The ID stays reserved for 90 seconds when an answer accepted something on
+  // the order that was never made: a batch item answered REPLACED, or an
+  // accepted cancel of the pending successor or of the order it was to
+  // replace. It can also stay reserved for 90 seconds after a modify or a
+  // replacement that was refused.
   // While this identifier is retained, reuse returns
   // CONFLICT_DUPLICATE_CLIENT_ORDER_ID for every new submission, even with the
   // same payload. This identifier enables GetOrder reconciliation after a
@@ -402,9 +421,11 @@ message OrderIntent {
   // ERROR_CODE_ACCOUNT_MARGIN_NOT_ENABLED when margin is off for the account,
   // ERROR_CODE_ASSET_NOT_BORROWABLE when the asset it would pay with cannot be
   // borrowed, ERROR_CODE_BORROW_CAPACITY_UNAVAILABLE when no borrow capacity
-  // is free for it now, or ERROR_CODE_ACCOUNT_DEBT_LIMIT_REACHED when it
-  // would take the account's debt past its limit. No other order is ever
-  // answered with one of these seven codes.
+  // is free for it now, ERROR_CODE_BORROW_APR_ABOVE_LIMIT when the
+  // estimated borrow APR is above the highest the account accepts, or
+  // ERROR_CODE_ACCOUNT_DEBT_LIMIT_REACHED when it would take the account's
+  // debt past its limit. No other order is ever answered with one of these
+  // eight codes.
   // Not allowed with attached_risk: such an order is refused with
   // ERROR_CODE_VALIDATION_ERROR, naming this field.
   bool allow_borrow = 33;
@@ -548,7 +569,9 @@ message CancelOrderRequest {
     fixed64 order_id = 1 [(polyester.api.id_kind) = ID_KIND_ORDER, (buf.validate.field).fixed64.gt = 0];
     // Client order ID: 1 to 36 ASCII characters using letters, digits,
     // period, underscore, colon, slash, or hyphen. Exactly one of order_id or
-    // client_order_id.
+    // client_order_id. The cancel acts on the order that has the ID when the
+    // cancel is executed: wait for its answer before you use the ID for
+    // another order (see OrderIntent.client_order_id).
     string client_order_id = 2 [
       (buf.validate.field).string.min_len = 1,
       (buf.validate.field).string.max_len = 36,
@@ -575,7 +598,8 @@ message CancelOrderRequest {
   // still in flight replaces it with, or was replaced by, which the cancel
   // cancels too. It lists as ENDS the triggers the cancel ends: the order's
   // attached take-profit, stop-loss and trailing stop, if the order is still
-  // unfilled when the cancel applies; for the exit order of a take-profit,
+  // unfilled when the cancel applies, and as ENDS_BELOW_MINIMUM those that
+  // what the order filled is too small for; for the exit order of a take-profit,
   // stop-loss or trailing-stop leg, that leg, and with OCO set every other
   // leg of its order or list; for a ladder's last working level, the
   // ladder. In
@@ -639,7 +663,8 @@ enum ErrorCode {
   // Quantity does not align with the pair step size.
   ERROR_CODE_QTY_STEP_SIZE = 8;
   // The client order ID is already reserved on this account by an active order
-  // or by an order that became terminal less than 90 seconds ago. Reuse returns
+  // or by an order that became terminal less than 90 seconds ago, or a pending
+  // or refused replacement holds it. Reuse returns
   // this code even with the same payload. Use GetOrder to reconcile, then retry
   // with a new client order ID.
   ERROR_CODE_CONFLICT_DUPLICATE_CLIENT_ORDER_ID = 9;
@@ -846,9 +871,9 @@ enum ErrorCode {
   // trailing-stop leg, or replaces such an order, and it can't carry legs of
   // its own. Nothing changed.
   ERROR_CODE_ATTACHED_RISK_NOT_SUPPORTED = 82;
-  // The account has too many filled or ended orders whose settlement has not
-  // completed yet. Nothing changed; the request is accepted again once settlement
-  // catches up.
+  // Settlement of recent fills is behind, for this account or for the exchange.
+  // Nothing changed: the request was not accepted. Cancels still work. Retry
+  // after a short wait.
   ERROR_CODE_SETTLEMENT_BACKLOGGED = 84;
   // The order would take the total quantity resting at its price past the
   // most a price level can hold, even if some quantity still fits. Nothing
@@ -1017,8 +1042,8 @@ enum ErrorCode {
   // The trigger's slippage bound in basis points is not valid for its child
   // order.
   ERROR_CODE_SLIPPAGE_BPS_INVALID = 252;
-  // The trigger change was not confirmed within its time bound. Its outcome is
-  // unknown and it may still apply. A cancel is safe to resend; a repeat may
+  // The trigger change was not confirmed within its time bound, or its answer
+  // could not be read. Its outcome is unknown and it may still apply. A cancel is safe to resend; a repeat may
   // answer ERROR_CODE_TRIGGER_CONTROL_IN_PROGRESS while the first is still
   // being applied: wait and resend, or read the trigger. Before
   // retrying a pause, resume or modify, read the trigger: GetTrigger by
@@ -1141,16 +1166,18 @@ enum ErrorCode {
   // remaining quantity. Nothing changed; a slice can be raised up to what the
   // TWAP still has to execute.
   ERROR_CODE_CHILD_QTY_EXCEEDS_REMAINING = 296;
-  // The order cancellation was sent but not confirmed in time. Its outcome is
-  // unknown and it may still apply; read the order before retrying. For a batch
-  // cancellation, every item's outcome is unknown; read them back. For a cancel
-  // all, some or all of the matching orders may be canceled; read open orders.
-  // For a cancel all after heartbeat, the switch may or may not have been armed,
-  // refreshed or disabled; send the heartbeat again.
+  // The order cancellation was sent but not confirmed in time, or its answer
+  // could not be read. Its outcome is unknown and it may still apply; read the
+  // order before retrying. For a batch cancellation, every item's outcome is
+  // unknown; read them back. For a cancel all, some or all of the matching
+  // orders may be canceled; read open orders. For a cancel all after heartbeat,
+  // the switch may or may not have been armed, refreshed or disabled; send the
+  // heartbeat again.
   ERROR_CODE_ORDER_CANCEL_OUTCOME_UNKNOWN = 297;
-  // The order modification was sent but not confirmed in time. Its outcome is
-  // unknown and it may still apply; read the order before retrying. For a batch
-  // replacement, every item's outcome is unknown; read them back.
+  // The order modification was sent but not confirmed in time, or its answer
+  // could not be read. Its outcome is unknown and it may still apply; read the
+  // order before retrying. For a batch replacement, every item's outcome is
+  // unknown; read them back.
   ERROR_CODE_ORDER_MODIFY_OUTCOME_UNKNOWN = 298;
   // This order is being canceled while the account's balances are brought back
   // in line, so it can't be changed. Nothing changed; cancels still work, and
@@ -1180,16 +1207,16 @@ enum ErrorCode {
   // order reaches the book; nothing is placed. Choose a price the market has
   // not reached.
   ERROR_CODE_TRIGGER_WOULD_TRIGGER_IMMEDIATELY = 302;
-  // The order was sent but not confirmed in time. Its outcome is unknown and
-  // it may have been accepted; read the order by its client order ID, or read
-  // open orders, before retrying. For a batch create, every item's outcome is
-  // unknown; read them back, or repeat the batch with the same request ID and
-  // payload within 90 seconds of the first attempt, which returns decided
-  // items' original results and retries the rest without admitting any item
-  // twice.
+  // The order was sent but not confirmed in time, or its answer could not be
+  // read. Its outcome is unknown and it may have been accepted; read the order
+  // by its client order ID, or read open orders, before retrying. For a batch
+  // create, every item's outcome is unknown; read them back, or repeat the
+  // batch with the same request ID and payload within 90 seconds of the first
+  // attempt, which returns decided items' original results and retries the rest
+  // without admitting any item twice.
   ERROR_CODE_ORDER_CREATE_OUTCOME_UNKNOWN = 303;
-  // The trigger was sent but not confirmed in time. Its outcome is unknown and
-  // it may have been created; read the triggers for its client trigger ID,
+  // The trigger was sent but not confirmed in time, or its answer could not be
+  // read. Its outcome is unknown and it may have been created; read the triggers for its client trigger ID,
   // or an OCO's for its client list ID, before retrying.
   ERROR_CODE_TRIGGER_CREATE_OUTCOME_UNKNOWN = 304;
   // The request names a listed trading pair other than the trigger's own, so
@@ -1441,8 +1468,16 @@ enum ErrorCode {
   // A cancel-all-after arm by an API key on an account whose cancel-all-after
   // timers are already armed by eight other API keys: each API key arms its
   // own timer, at most eight API keys per account. Nothing was armed. Disarm
-  // one of those timers (timeout 0) or arm with one of those keys; refreshing
-  // a key's armed timer is always accepted.
+  // one of those timers (timeout 0) or arm with one of those keys. A key
+  // whose timer is already armed never needs another place, so this limit never
+  // refuses its refresh. The refresh still has to pass the key's market policy,
+  // the cancellation rate limit and every other check of the request.
+  // Also answered, with HTTP 429, to a trade WebSocket upgrade that asks for
+  // cancel-on-disconnect while eight other API keys already hold it on the
+  // account: no session starts and nothing is armed. Cancel-on-disconnect and
+  // cancel-all-after timers are counted separately, so disarming a timer does
+  // not help there. Open the session without cancel-on-disconnect, or use one
+  // of those keys.
   ERROR_CODE_CANCEL_ALL_AFTER_KEY_LIMIT_REACHED = 342;
   // The TWAP's slice size variance is above 2000 basis points (20 %) of the
   // even slice. The trigger was not placed and nothing changed.
@@ -1504,16 +1539,17 @@ enum ErrorCode {
   // nothing is armed. Open the session without cancel-on-disconnect, or
   // use a key whose policy allows every pair (spot market scope ALL).
   ERROR_CODE_API_KEY_CANCEL_ON_DISCONNECT_DENY = 354;
-  // The account has borrowed, and this order adds risk: placing it would
-  // leave the account's collateral below the initial margin its debt needs.
+  // The account has borrowed, has credit reserved for an order, or this order
+  // would borrow, and the order adds risk: placing it would leave the account's
+  // collateral below the initial margin its borrowing needs.
   // The order was not placed and nothing changed. A smaller order, a
-  // repayment, more collateral or a price move lets a retry pass. Orders that
-  // reduce risk, cancels, and any order of an account that owes nothing are
-  // not refused this way.
+  // repayment, more collateral or a price move lets a retry pass. Not refused
+  // this way: cancels, orders that reduce risk, and orders that do not borrow
+  // of an account that owes nothing and has no credit reserved for an order.
   ERROR_CODE_INSUFFICIENT_MARGIN = 355;
-  // The account has borrowed, and this order adds risk, but a price needed to
-  // value the account's collateral and debt is not available or not current
-  // right now. The order was not placed and nothing changed. Retry shortly.
+  // The account has borrowed, has credit reserved for an order, or this order
+  // would borrow, and the order adds risk, but a price needed to value the
+  // account's collateral and debt is not available or not current right now. The order was not placed and nothing changed. Retry shortly.
   ERROR_CODE_INDEX_PRICE_STALE = 356;
   // The account has borrowed or lends in a lending pool whose current state
   // cannot be read right now, so the account's margin cannot be checked. The
@@ -1531,12 +1567,33 @@ enum ErrorCode {
   // does not help while the liquidation runs: send the request again once it
   // has ended.
   ERROR_CODE_ACCOUNT_LIQUIDATING = 359;
-  // The account has borrowed, and this order adds risk, but the account's
-  // balance cannot be confirmed right now, so its margin cannot be checked. The
-  // order was not placed and nothing changed. Retry shortly. Orders that reduce
-  // risk, cancels, and any order of an account that owes nothing are not
-  // refused this way.
+  // The account has borrowed, has credit reserved for an order, or this order
+  // would borrow, and the order adds risk, but the account's balance or the
+  // lending pool's figures cannot be confirmed right now, so the account's
+  // margin cannot be checked. The order was not placed and nothing changed.
+  // Retry shortly. Not refused this way: cancels, orders that reduce risk, and
+  // orders that do not borrow of an account that owes nothing and has no credit
+  // reserved for an order.
   ERROR_CODE_CAPITAL_VIEW_UNAVAILABLE = 360;
+  // The estimated borrow APR of the asset at placement is above the highest the
+  // account accepts (lending.v1 LendingSettings.max_borrow_apr_percent). Until
+  // a fresh pool APR arrives, the estimate can be above the actual APR, even
+  // when that has not changed. Answered as ERROR_CODE_ASSET_NOT_BORROWABLE is,
+  // for an asset that can be borrowed on an account with margin enabled. The
+  // order was not placed. Only that order is refused: a new order is checked
+  // again. Raise the limit, or retry shortly or once the APR is lower. Only
+  // placing an order is checked. The limit is not a cap on what an open order
+  // or a debt pays later: each pays the pool's current APR, also above the
+  // limit, and no open order is canceled for it.
+  ERROR_CODE_BORROW_APR_ABOVE_LIMIT = 361;
+
+  // The market price is too far from the index price, so the order was not sent. The trigger stays active and will try again.
+  // Only reported when a trigger tries to send its order.
+  ERROR_CODE_EXIT_PRICE_OUT_OF_BOUNDS = 339;
+
+  // Not enough margin to execute this trigger now. It stays active and will try again.
+  // Only reported when a trigger tries to send its order.
+  ERROR_CODE_EXIT_MARGIN_INSUFFICIENT = 362;
 }
 
 // FieldViolation describes one actionable request validation failure.
@@ -2152,8 +2209,12 @@ message CancelAllOrdersResponse {
 // =============================================================================
 
 // CancelAllAfterRequest arms/disables a dead-man switch for automatic cancel-all.
-// When the switch fires, it follows the same order, order list and trigger
-// cancellation rules as CancelAllOrders for the same scope. Once the switch
+// Each API key has its own switch on an account, at most eight API keys per
+// account. Requests from a signed-in session, without an API key, share one
+// separate switch. A request changes only the caller's own switch.
+// When a switch fires, it cancels the account's orders in its scope, whichever
+// API key or session placed them, and follows the same order, order list and
+// trigger cancellation rules as CancelAllOrders for the same scope. Once a switch
 // is past its deadline, no order list of the account places its pending
 // member until the switch has fired. See CancelAllAfter.
 message CancelAllAfterRequest {
@@ -2168,15 +2229,17 @@ message CancelAllAfterRequest {
   // account.
   optional fixed64 subaccount_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
   // Heartbeat timeout in seconds.
-  // - 0 disables the dead-man switch for this account.
-  // - 10..120 arms or refreshes the switch.
+  // - 0 disables the caller's own dead-man switch on this account. Switches
+  //   that other API keys armed stay armed and can still fire.
+  // - 10..120 arms or refreshes the caller's own switch.
   uint32 timeout_sec = 2;
   // Optional symbol ID filter. When set, only orders on this symbol are
   // canceled on expiry. When zero, the switch covers every symbol the arming
   // API key or session may trade: all symbols, or only the allowed symbols
   // of an API key whose policy limits its markets. Such a key is refused
   // API_KEY_MARKET_DENY when it arms a symbol outside its allowed markets,
-  // and when it refreshes, replaces or disables a switch that covers one.
+  // and when it refreshes, replaces or disables its switch while that covers
+  // one.
   uint32 symbol_id = 3 [
     (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
     (buf.validate.field).uint32.gt = 0
@@ -2227,15 +2290,17 @@ message DeadManSwitchScope {
   Side side = 3 [(buf.validate.field).enum.defined_only = true];
 }
 
-// CancelAllAfterResponse returns dead-man switch arming/disable status.
+// CancelAllAfterResponse returns the arming/disable status of the caller's own
+// dead-man switch: its API key's, or the one signed-in sessions share.
 message CancelAllAfterResponse {
   // Dead-man switch state after applying the request.
   enum Status {
     // Dead-man switch status was not provided.
     STATUS_UNSPECIFIED = 0;
-    // The dead-man switch is armed or refreshed.
+    // The caller's dead-man switch is armed or refreshed.
     ARMED = 1;
-    // The dead-man switch is disabled.
+    // The caller's dead-man switch is disabled. Switches that other API keys
+    // armed on the account are not affected and can still fire.
     DISABLED = 2;
   }
 
@@ -2250,7 +2315,7 @@ message CancelAllAfterResponse {
   // Server timestamp as epoch nanoseconds (for bots).
   uint64 ts_ns = 5;
   // Recorded scope after arming or refreshing. Absent when disabled.
-  // Describes the current armed switch only. Cancellations already in progress
+  // Describes the caller's current armed switch only. Cancellations already in progress
   // are unaffected by a later refresh or disable.
   DeadManSwitchScope effective_scope = 6;
 }
@@ -2321,7 +2386,14 @@ message BatchCreateResultItem {
 // invalid_argument, and over REST that item alone is rejected with its own
 // code. Otherwise each item is admitted or rejected on its own, never
 // all-or-nothing: a rejected item, such as one with an unknown enum number,
-// does not stop the other items from being admitted.
+// does not stop the other items from being admitted. An admitted request can
+// still be refused as a whole when an item cannot be decided yet, for example
+// with ERROR_CODE_PAIR_BACKLOGGED while the service is busy: its other items
+// may already be in effect, so orders may have been placed. Within 90 seconds
+// of the first attempt, retry with the same request_id and the same items to
+// decide the rest and replay the others; after that, read the orders back
+// first. A new request_id, or the same one after the 90 seconds, can place
+// the decided orders a second time.
 message BatchCreateOrdersRequest {
   // Optional public subaccount ID. When omitted, subaccount-scoped API keys
   // use their bound subaccount; other callers use their authenticated root
@@ -2336,7 +2408,9 @@ message BatchCreateOrdersRequest {
   // is a new request and can place its orders again, except an item whose
   // client_order_id is still in use, which is refused
   // ERROR_CODE_CONFLICT_DUPLICATE_CLIENT_ORDER_ID; so read the items back
-  // instead of repeating an older batch.
+  // instead of repeating an older batch. A refusal of the whole request
+  // while an item is still undecided may leave other items admitted: keep
+  // this request_id and the items to retry it within the 90 seconds.
   // A batch in which no item counted against the rate limit (every item was
   // rate limited, or rejected before reaching admission) keeps no result: a
   // repeat of it is evaluated as a new request.
@@ -2445,7 +2519,8 @@ message ModifyOrderRequest {
   // otherwise keeps the replaced order's client order ID, if it had one. A
   // new total quantity at or below the order's filled quantity ends the order
   // with no successor (see ModifyBehavior), so no order takes this client
-  // order ID. At most 36 ASCII characters using letters, digits, period,
+  // order ID; OrderIntent.client_order_id says when you can use it again. At
+  // most 36 ASCII characters using letters, digits, period,
   // underscore, colon, slash, or hyphen. A new identifier starting with a
   // reserved prefix, trg: or liq:, is refused with
   // ERROR_CODE_INVALID_CLIENT_ORDER_ID; an order a trigger placed may keep
@@ -2520,7 +2595,10 @@ message DryRunResult {
   // legs keep for their exit orders, which can be in the pair's other asset
   // (a SELL order's buy-back legs keep the quote asset). Every asset the
   // order or trigger and its legs hold is listed, with zero amounts when the
-  // submit leaves it unchanged. Empty when `admissible` is false.
+  // submit leaves it unchanged. Empty when `admissible` is false. Each dry
+  // run evaluates one request alone: triggers that protect the same order or
+  // belong to the same OCO share their funds, so the `release` amounts of
+  // separate dry runs do not add up.
   repeated DryRunHold holds = 4;
   // Orders a submit would amend, replace or end.
   repeated DryRunOrderEffect orders = 5;
@@ -2616,6 +2694,15 @@ message DryRunTriggerEffect {
     RESUMED = 7;
     // New; its ID is assigned at submit.
     INSTALLED = 8;
+    // Ends because the order's filled quantity is too small for this exit to
+    // place an order: below the pair's minimum quantity or minimum order
+    // value. Happens after the submit, once the fill has settled, and only
+    // if nothing more fills before the order ends. The exit ends failed, and
+    // what was filled is left without it. A trailing sell exit is judged on
+    // the minimum quantity only. While a fill of a buy order that pays its
+    // fee in the base asset is not settled yet, an exit that only this fee
+    // would leave too small is not named.
+    ENDS_BELOW_MINIMUM = 9;
   }
   // An attached leg's kind.
   enum Leg {
@@ -2645,6 +2732,13 @@ message DryRunTriggerEffect {
   // For an installed leg, the leg it replaces. Zero when `effect` is not
   // `INSTALLED`.
   fixed64 replaces_trigger_id = 6 [(polyester.api.id_kind) = ID_KIND_TRIGGER];
+  // The trigger price the stop-loss or take-profit resumes with, in quote
+  // units scaled by 1e9. Set only when `effect` is `RESUMED`. Omitted for a
+  // trailing stop, whose trigger price follows the market.
+  optional int64 trigger_price_ticks = 7 [(buf.validate.field).int64.gt = 0];
+  // The self-trade prevention mode of the order the trigger places. Set only
+  // when `effect` is `RESUMED`; unspecified otherwise.
+  SelfTradePreventionMode self_trade_prevention_mode = 8;
 }
 
 // DryRunUnplacedLeg is an attached leg a submit would never place.
@@ -2675,10 +2769,12 @@ message MarketCheck {
     // Whether a trigger is paused, firing or changing, and the other checks
     // the trading pair makes of a trigger. Never checked: a fire already in
     // flight, or a pause or change made just before, can still refuse the
-    // submit, as can a trigger price the last trade has already crossed,
-    // which the submit refuses with ERROR_CODE_TRIGGER_WOULD_TRIGGER_IMMEDIATELY,
-    // and for a cancel a trigger that already fired or ended at the trading
-    // pair, which the submit refuses with ERROR_CODE_TRIGGER_STATUS_INVALID.
+    // submit. So can, for a modification alone, a new trigger price the last
+    // trade has already crossed, which the submit refuses with
+    // ERROR_CODE_TRIGGER_WOULD_TRIGGER_IMMEDIATELY; a pause or resume is
+    // never refused for its price. For a cancel, a trigger that already
+    // fired or ended at the trading pair refuses the submit with
+    // ERROR_CODE_TRIGGER_STATUS_INVALID.
     TRIGGER_STATE = 5;
     // The best bid a new trailing sell leg's lowest exit price is valued
     // from.
@@ -2760,7 +2856,8 @@ message BatchReplaceOrderItem {
   // successor carries this client order ID when one is sent, and otherwise
   // keeps the order's client order ID, if it had one. A new total quantity at
   // or below the order's filled quantity when the item applies ends the order
-  // with no successor, so no order takes this client order ID. At most 36
+  // with no successor, so no order takes this client order ID;
+  // OrderIntent.client_order_id says when you can use it again. At most 36
   // ASCII characters using letters, digits, period, underscore, colon, slash,
   // or hyphen. A new identifier starting with a reserved prefix, trg: or
   // liq:, is refused with ERROR_CODE_INVALID_CLIENT_ORDER_ID; an order a
@@ -2786,7 +2883,8 @@ message BatchReplaceAdmissionItem {
   fixed64 old_order_id = 3 [(polyester.api.id_kind) = ID_KIND_ORDER];
   // Assigned successor order ID, for a REPLACED item only. Unset for an AMENDED
   // item, whose order keeps old_order_id, and for rejected items. If the item
-  // is refused when it applies, this successor never exists as an order.
+  // is refused when it applies, or ends the order at its filled quantity, this
+  // successor never exists as an order.
   fixed64 replacement_order_id = 4 [(polyester.api.id_kind) = ID_KIND_ORDER];
   // Client order ID assigned to the successor, for a REPLACED item only.
   string client_order_id = 5;
@@ -2803,7 +2901,10 @@ message BatchReplaceAdmissionItem {
   // order is amended in place and keeps its queue priority, or, when the new
   // total quantity is at or below its filled quantity, ends at its filled
   // quantity. Keep tracking old_order_id for an AMENDED item. Not set for
-  // rejected items; JSON and REST responses then omit it.
+  // rejected items; JSON and REST responses then omit it. This is the
+  // admission's answer, and a retry repeats it: a fill can still end the order
+  // of a REPLACED item with no successor. GetBatchReplaceStatus shows the final
+  // outcome.
   ModifyActionTaken action_taken = 8;
 }
 
@@ -2843,7 +2944,15 @@ message BatchReplaceAdmissionItem {
 // the item was never admitted. For 90 seconds from acceptance,
 // GetBatchReplaceStatus reports a refused item as REJECTED, and GetOrder of a
 // refused replacement's successor answers REJECTED with the same code, with no
-// order terms: you know them from the batch you sent. After
+// order terms: you know them from the batch you sent.
+// When an order ends CANCELED with CANCEL_REASON_QTY_AT_OR_BELOW_FILLED, there
+// is no replacement order, whatever this batch answered before: a fill had
+// brought the order to the item's new total before the item applied. That is
+// no refusal, and no BatchReplaceItemReject is sent. For the same 90 seconds,
+// GetBatchReplaceStatus reports the item as AMENDED with the order's own
+// status, and GetOrder of the successor answers REJECTED with
+// ERROR_CODE_QTY_AT_OR_BELOW_FILLED. A retry of the batch still returns the
+// admission's REPLACED: read GetBatchReplaceStatus for the final outcome. After
 // that window, a successor that is not found while the order it would have
 // replaced is not CANCELED with CANCEL_REASON_REPLACED never becomes an order:
 // the item was refused, or it applied by ending that order at its filled
@@ -2951,7 +3060,14 @@ message BatchCancelResultItem {
 // invalid request_id or number of items, an item that sets both order_id and
 // client_order_id or neither, or a failed authentication, permission or
 // receive-window check. Once a request reaches admission, each item's
-// cancellation is accepted or rejected on its own.
+// cancellation is accepted or rejected on its own. An admitted request can
+// still be refused as a whole when an item cannot be decided yet, for example
+// with ERROR_CODE_PAIR_BACKLOGGED or ERROR_CODE_CELL_BACKLOGGED while the
+// service is busy: its other items may already be in effect, so orders may
+// have been canceled. Within 90 seconds of the first attempt, retry with the
+// same request_id and the same items to decide the rest and replay the
+// others; after that, read the orders back first. A new request_id, or the
+// same one after the 90 seconds, runs every item again.
 message BatchCancelOrdersRequest {
   // Optional public subaccount ID. When omitted, subaccount-scoped API keys
   // use their bound subaccount; other callers use their authenticated root
@@ -2961,7 +3077,10 @@ message BatchCancelOrdersRequest {
   // within 90 seconds of the first attempt returns each decided item's
   // original result and retries the items still unresolved, never canceling
   // an order twice. After 90 seconds the ID is free: a repeat is a new
-  // request, evaluated again against the orders as they are then.
+  // request, evaluated again against the orders as they are then. A refusal
+  // of the whole request while an item is still undecided may leave other
+  // items canceled: keep this request_id and the items to retry it within the
+  // 90 seconds.
   // A batch in which no item counted against the rate limit (every item was
   // rate limited, or rejected before reaching admission) keeps no result: a
   // repeat of it is evaluated as a new request.
@@ -3189,8 +3308,12 @@ service OrdersService {
 
   // Set cancel-all-after (dead-man switch).
   // Arms or disables automatic cancel-all if heartbeat is not refreshed before expiry.
-  // When the switch fires, it follows the same cancellation rules as
-  // CancelAllOrders for the same symbol and side scope. Without
+  // Each API key has its own switch on an account, at most eight API keys per
+  // account, and signed-in sessions share one separate switch. Arming,
+  // refreshing or disabling one never changes another.
+  // When a switch fires, it cancels the account's orders in its scope,
+  // whichever API key or session placed them, under the same cancellation rules
+  // as CancelAllOrders for the same symbol and side scope. Without
   // `include_triggers`, it selects orders and ends the matching order lists
   // that have not placed their pending member: a list whose working order it
   // selects, and a list whose working order already filled. Closing those
@@ -3205,7 +3328,11 @@ service OrdersService {
       description:
         "Set or disable a dead-man switch timeout for automatic cancel-all. "
         "Supports optional symbol and side scope with idempotent heartbeat refresh. "
-        "On expiry it cancels open orders in scope, including those that triggers placed "
+        "Each API key has its own switch on an account, at most eight API keys per "
+        "account, and signed-in sessions share one separate switch: arming, refreshing "
+        "or disabling one never changes another. "
+        "On expiry it cancels the account's open orders in scope, whichever API key or "
+        "session placed them, including those that triggers placed "
         "(TWAP slices, ladder levels and exit orders). Armed standalone stops and "
         "running TWAPs and POVs can still place new orders unless the switch also "
         "targets triggers. A ladder ends when its last level closes. Canceling a "
@@ -3235,7 +3362,14 @@ service OrdersService {
   // invalid_argument, and over REST that item alone is rejected with its own
   // code. Otherwise each item is admitted or rejected on its own, never
   // all-or-nothing: a rejected item, such as one with an unknown enum number,
-  // does not stop the other items from being admitted.
+  // does not stop the other items from being admitted. An admitted request
+  // can still be refused as a whole when an item cannot be decided yet, for
+  // example with ERROR_CODE_PAIR_BACKLOGGED while the service is busy: its
+  // other items may already be in effect, so orders may have been placed.
+  // Within 90 seconds of the first attempt, retry with the same request_id
+  // and the same items to decide the rest and replay the others; after that,
+  // read the orders back first. A new request_id, or the same one after the
+  // 90 seconds, can place the decided orders a second time.
   rpc BatchCreateOrders(BatchCreateOrdersRequest) returns (BatchCreateOrdersResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
@@ -3252,7 +3386,12 @@ service OrdersService {
         "over ConnectRPC the whole request is refused with invalid_argument, "
         "and over REST that item alone is rejected with its own code. "
         "Otherwise each item is admitted or rejected on its own, never all-or-nothing: "
-        "a rejected item, such as one with an unknown enum number, does not stop the other items from being admitted."
+        "a rejected item, such as one with an unknown enum number, does not stop the other items from being admitted. "
+        "An admitted request can still be refused as a whole when an item cannot be decided yet, "
+        "for example with PAIR_BACKLOGGED while the service is busy: its other items may already be in effect, "
+        "so orders may have been placed. Within 90 seconds of the first attempt, retry with the same request ID "
+        "and the same items to decide the rest and replay the others; after that, read the orders back first. "
+        "A new request ID, or the same one after the 90 seconds, can place the decided orders a second time."
       tags: "Orders Service"
     };
   }
@@ -3324,7 +3463,14 @@ service OrdersService {
   // receive-window check. Once a request reaches admission, each item's
   // cancellation is accepted or rejected on its own. An item naming an
   // ended order is rejected with ERROR_CODE_ORDER_ALREADY_TERMINAL
-  // or ERROR_CODE_ORDER_UNKNOWN as for CancelOrder.
+  // or ERROR_CODE_ORDER_UNKNOWN as for CancelOrder. An admitted request can
+  // still be refused as a whole when an item cannot be decided yet, for
+  // example with ERROR_CODE_PAIR_BACKLOGGED or ERROR_CODE_CELL_BACKLOGGED
+  // while the service is busy: its other items may already be in effect, so
+  // orders may have been canceled. Within 90 seconds of the first attempt,
+  // retry with the same request_id and the same items to decide the rest and
+  // replay the others; after that, read the orders back first. A new
+  // request_id, or the same one after the 90 seconds, runs every item again.
   // Final state is confirmed via the order update stream or read path.
   rpc BatchCancelOrders(BatchCancelOrdersRequest) returns (BatchCancelOrdersResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
@@ -3337,7 +3483,13 @@ service OrdersService {
         "for example an invalid request ID or number of items, an item that sets both identifiers or neither, "
         "or a failed authentication, permission or receive-window check. "
         "Once a request reaches admission, each item's cancellation is accepted or rejected on its own, "
-        "with per-item results and aggregate counts."
+        "with per-item results and aggregate counts. "
+        "An admitted request can still be refused as a whole when an item cannot be decided yet, "
+        "for example with PAIR_BACKLOGGED or CELL_BACKLOGGED while the service is busy: "
+        "its other items may already be in effect, so orders may have been canceled. "
+        "Within 90 seconds of the first attempt, retry with the same request ID and the same items "
+        "to decide the rest and replay the others; after that, read the orders back first. "
+        "A new request ID, or the same one after the 90 seconds, runs every item again."
       tags: "Orders Service"
     };
   }

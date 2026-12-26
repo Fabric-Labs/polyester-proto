@@ -546,7 +546,8 @@ message GetIndexPriceCandlesRequest {
   // Numeric spot market identifier.
   uint32 symbol_id = 1 [(buf.validate.field).uint32.gt = 0];
   // Candle bucket size. Required. Every candle timeframe except SEC_1, which
-  // has no index price candles and fails with invalid_argument (BAD_REQUEST).
+  // has no index price candles and fails with invalid_argument
+  // (INVALID_ARGUMENT).
   Timeframe timeframe = 2 [
     (buf.validate.field).required = true,
     (buf.validate.field).enum.defined_only = true
@@ -1125,17 +1126,63 @@ message GetAuctionResponse {
   LiveAuction auction = 1;
 }
 
-// ErrorDetail is attached to a ConnectRPC error the caller can correct:
-// BAD_REQUEST, INVALID_ARGUMENT, UNKNOWN_SYMBOL, NOT_FOUND and
-// PAGE_TOKEN_INVALID. The error message is the stable error code; branch on
-// it. Other errors carry no ErrorDetail.
+// ErrorCode identifies the stable, machine-readable errors of
+// MarketDataService and HeatmapService. REST answers the value name as the
+// problem code; a ConnectRPC error carries it in ErrorDetail. Each value says
+// whether a retry can help.
+enum ErrorCode {
+  // No error code was provided.
+  ERROR_UNSPECIFIED = 0;
+  // REST only: a value cannot be read, or the request names a query parameter
+  // the route does not take. Do not retry unchanged; correct the request.
+  BAD_REQUEST = 1;
+  // A value is missing or empty, or it can be read but is not allowed. Do not
+  // retry unchanged; correct the request.
+  INVALID_ARGUMENT = 2;
+  // The heatmap does not serve the depth. Do not retry unchanged; send a tier
+  // of DepthTier other than DEPTH_5000, on REST its number of levels.
+  INVALID_DEPTH = 3;
+  // The page token is malformed, or it was issued for another request. Do not
+  // retry unchanged; request the first page again without a page token.
+  PAGE_TOKEN_INVALID = 4;
+  // No trading pair has the symbol or pair ID named. Do not retry unchanged;
+  // take the pair from GetSpotConfig.
+  UNKNOWN_SYMBOL = 5;
+  // The pair's price band was not confirmed current within the last 5
+  // seconds. Retry after a second.
+  PRICE_BAND_STALE = 6;
+  // No price band of the pair is known yet. Retry after a second.
+  PRICE_BAND_UNKNOWN = 7;
+  // The pair's call auction was not confirmed current within the last 5
+  // seconds. Do not read it as closed. Retry after a second.
+  AUCTION_STALE = 8;
+  // The pair's call auction state is not known, and its price band is not
+  // current. Do not read it as closed. Retry after a second.
+  AUCTION_UNKNOWN = 9;
+  // The data cannot be read right now. Retry with a growing delay.
+  UNAVAILABLE = 10;
+  // The request failed because of an unexpected server error. It is not an
+  // outage that retrying resolves.
+  INTERNAL_ERROR = 11;
+}
+
+// ErrorDetail carries the code of a MarketDataService or HeatmapService error
+// over ConnectRPC. Branch on the code. For MarketDataService the error message
+// is the code too; for HeatmapService it is text for people and can change.
+// An error that carries no ErrorDetail was refused before the request was
+// read, such as a body that cannot be decoded, or its call was canceled or ran
+// out of time.
 message ErrorDetail {
-  // Why the request was refused, for display, for example "timeframe SEC_1
-  // has no index price candles". For PAGE_TOKEN_INVALID it tells a malformed
-  // page_token ("bad page_token") from one issued for another request
-  // ("page_token does not match request"); either way, request the first
-  // page again. The wording can change: never branch on it.
+  // Why MarketDataService refused a request the caller can correct
+  // (INVALID_ARGUMENT, UNKNOWN_SYMBOL and PAGE_TOKEN_INVALID), for display, for
+  // example "timeframe SEC_1 has no index price candles". Empty for any other
+  // error. For PAGE_TOKEN_INVALID it tells a malformed page_token ("bad
+  // page_token") from one issued for another request ("page_token does not
+  // match request"); either way, request the first page again. The wording can
+  // change: never branch on it.
   string reason = 1;
+  // Stable error code for programmatic matching.
+  ErrorCode code = 2;
 }
 
 // ---------------------------------------------------------------------------
@@ -1148,6 +1195,9 @@ service MarketDataService {
   rpc ListAssetInfo(ListAssetInfoRequest) returns (ListAssetInfoResponse) {
     option (polyester.api.public) = true;
     option idempotency_level = NO_SIDE_EFFECTS;
+    option (polyester.api.error_codes) = "BAD_REQUEST";
+    option (polyester.api.error_codes) = "INVALID_ARGUMENT";
+    option (polyester.api.error_codes) = "UNAVAILABLE";
   }
 
   option (polyester.api.docs_group) = "marketdata";
@@ -1162,6 +1212,11 @@ service MarketDataService {
   // A bad page_token fails with invalid_argument (PAGE_TOKEN_INVALID).
   rpc GetTrades(GetTradesRequest) returns (GetTradesResponse) {
     option (polyester.api.public) = true;
+    option (polyester.api.error_codes) = "BAD_REQUEST";
+    option (polyester.api.error_codes) = "INVALID_ARGUMENT";
+    option (polyester.api.error_codes) = "PAGE_TOKEN_INVALID";
+    option (polyester.api.error_codes) = "UNKNOWN_SYMBOL";
+    option (polyester.api.error_codes) = "UNAVAILABLE";
   }
 
   // Retrieve OHLCV candles for a spot market and timeframe.
@@ -1169,6 +1224,11 @@ service MarketDataService {
   // current open candle inclusion, and optional composite reference candles.
   rpc GetCandles(GetCandlesRequest) returns (GetCandlesResponse) {
     option (polyester.api.public) = true;
+    option (polyester.api.error_codes) = "BAD_REQUEST";
+    option (polyester.api.error_codes) = "INVALID_ARGUMENT";
+    option (polyester.api.error_codes) = "PAGE_TOKEN_INVALID";
+    option (polyester.api.error_codes) = "UNKNOWN_SYMBOL";
+    option (polyester.api.error_codes) = "UNAVAILABLE";
   }
 
   // GetCandlesColumns returns OHLCV candles in a columnar representation optimized for charting.
@@ -1179,6 +1239,10 @@ service MarketDataService {
   rpc GetCandlesColumns(GetCandlesColumnsRequest) returns (GetCandlesColumnsResponse) {
     option (polyester.api.public) = true;
     option (polyester.api.hidden) = true;
+    option (polyester.api.error_codes) = "INVALID_ARGUMENT";
+    option (polyester.api.error_codes) = "PAGE_TOKEN_INVALID";
+    option (polyester.api.error_codes) = "UNKNOWN_SYMBOL";
+    option (polyester.api.error_codes) = "UNAVAILABLE";
   }
 
   // Retrieve one continuous price series of a spot market in a columnar
@@ -1192,11 +1256,18 @@ service MarketDataService {
   // This method is for ConnectRPC clients and has no REST route.
   rpc GetIndexPriceCandles(GetIndexPriceCandlesRequest) returns (GetIndexPriceCandlesResponse) {
     option (polyester.api.public) = true;
+    option (polyester.api.error_codes) = "INVALID_ARGUMENT";
+    option (polyester.api.error_codes) = "PAGE_TOKEN_INVALID";
+    option (polyester.api.error_codes) = "UNKNOWN_SYMBOL";
+    option (polyester.api.error_codes) = "UNAVAILABLE";
   }
 
   // Retrieve a cacheable snapshot of spot assets and pairs, including precision and trading constraints.
   rpc GetSpotConfig(GetSpotConfigRequest) returns (GetSpotConfigResponse) {
     option (polyester.api.public) = true;
+    option (polyester.api.error_codes) = "BAD_REQUEST";
+    option (polyester.api.error_codes) = "INVALID_ARGUMENT";
+    option (polyester.api.error_codes) = "UNAVAILABLE";
   }
 
   // Retrieve a spot pair's live price band: its reference price and the
@@ -1208,6 +1279,12 @@ service MarketDataService {
   // not_found (UNKNOWN_SYMBOL).
   rpc GetPriceBand(GetPriceBandRequest) returns (GetPriceBandResponse) {
     option (polyester.api.public) = true;
+    option (polyester.api.error_codes) = "BAD_REQUEST";
+    option (polyester.api.error_codes) = "INVALID_ARGUMENT";
+    option (polyester.api.error_codes) = "UNKNOWN_SYMBOL";
+    option (polyester.api.error_codes) = "PRICE_BAND_STALE";
+    option (polyester.api.error_codes) = "PRICE_BAND_UNKNOWN";
+    option (polyester.api.error_codes) = "UNAVAILABLE";
   }
 
   // Retrieve a spot pair's live call auction state: its phase, when it
@@ -1226,5 +1303,11 @@ service MarketDataService {
   // symbol_id fails with not_found (UNKNOWN_SYMBOL).
   rpc GetAuction(GetAuctionRequest) returns (GetAuctionResponse) {
     option (polyester.api.public) = true;
+    option (polyester.api.error_codes) = "BAD_REQUEST";
+    option (polyester.api.error_codes) = "INVALID_ARGUMENT";
+    option (polyester.api.error_codes) = "UNKNOWN_SYMBOL";
+    option (polyester.api.error_codes) = "AUCTION_STALE";
+    option (polyester.api.error_codes) = "AUCTION_UNKNOWN";
+    option (polyester.api.error_codes) = "UNAVAILABLE";
   }
 }

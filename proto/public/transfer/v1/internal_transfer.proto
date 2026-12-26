@@ -72,10 +72,11 @@ message CreateInternalTransferRequest {
 // ResolvedDestination describes the normalized transfer destination selected by
 // the server after public-id / smart-account resolution.
 message ResolvedDestination {
-  // Destination root account public id.
-  string root_account_public_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
-  // Destination subaccount public id when the destination targets a subaccount.
-  string subaccount_public_id = 2 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
+  // Public ID of the main account that owns the receiving account.
+  fixed64 root_account_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
+  // Public ID of the account that receives the transfer: a subaccount, or the
+  // main account itself. Always set.
+  fixed64 account_id = 2 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
   // Destination smart-account address resolved by the server.
   string smart_account_address = 3;
 }
@@ -97,11 +98,16 @@ enum ErrorCode {
   ERROR_CODE_UNAUTHENTICATED = 3;
   // Caller is not permitted to create the transfer.
   ERROR_CODE_PERMISSION_DENIED = 4;
-  // Request exceeded the applicable admission rate limit.
+  // Too many requests. Wait, then send the same request again with the same
+  // idempotency key, never with a new one.
   ERROR_CODE_RATE_LIMIT_EXCEEDED = 5;
-  // A required dependency is temporarily unavailable.
+  // A required service is temporarily unavailable, or the outcome of a transfer
+  // is not known yet. Send a transfer again with the same idempotency key, never
+  // with a new one.
   ERROR_CODE_SERVICE_UNAVAILABLE = 6;
-  // The request failed because of an unexpected server error.
+  // The request failed because of an unexpected server error. The outcome of a
+  // transfer is not known: send it again with the same idempotency key, never
+  // with a new one.
   ERROR_CODE_INTERNAL_ERROR = 7;
   // The selected subaccount identifier is invalid.
   ERROR_CODE_INVALID_SUBACCOUNT_ID = 8;
@@ -125,16 +131,23 @@ enum ErrorCode {
   ERROR_CODE_DESTINATION_NOT_WHITELISTED = 17;
   // A required source or destination smart-account address is unavailable.
   ERROR_CODE_SMART_ACCOUNT_UNAVAILABLE = 18;
-  // Fresh step-up verification is temporarily unavailable.
+  // Fresh step-up verification is temporarily unavailable. Send the same
+  // request again with the same idempotency key, never with a new one.
   ERROR_CODE_STEP_UP_UNAVAILABLE = 19;
   // The idempotency key was reused with different request data.
   ERROR_CODE_IDEMPOTENCY_CONFLICT = 20;
-  // The funds lock conflicts with an existing or finalized reservation.
+  // The funds could not be locked because of another transfer, withdrawal or
+  // attempt. A single transfer may have gone through: send the same request again
+  // with the same idempotency key, never with a new one, and contact support if
+  // the answer does not change. A refused batch moved nothing: send it again with
+  // a new idempotency key.
   ERROR_CODE_FUNDS_LOCK_CONFLICT = 21;
-  // The account's available balance cannot be confirmed right now. Retry
-  // later.
+  // The account's available balance cannot be confirmed right now. Send the
+  // same request again later with the same idempotency key, never with a new
+  // one.
   ERROR_CODE_CAPITAL_VIEW_UNAVAILABLE = 22;
-  // Funds movement for this account is temporarily unavailable. Retry later.
+  // Funds movement for this account is temporarily unavailable. Send the same
+  // request again later with the same idempotency key, never with a new one.
   ERROR_CODE_ACCOUNT_SHARD_UNAVAILABLE = 23;
   // A required account or API-key policy rejected the transfer.
   ERROR_CODE_POLICY_DENIED = 24;
@@ -142,8 +155,6 @@ enum ErrorCode {
   ERROR_CODE_FAILED_PRECONDITION = 25;
   // The requested resource was not found.
   ERROR_CODE_NOT_FOUND = 26;
-  // The request conflicts with existing state.
-  ERROR_CODE_CONFLICT = 27;
   // The dust quote is older than 30 seconds, unknown, or another account's.
   ERROR_CODE_DUST_QUOTE_EXPIRED = 28;
   // The dust conversion's payout fell more than 1% below its quote.
@@ -165,9 +176,10 @@ enum ErrorCode {
   ERROR_CODE_DUST_CONVERSION_FAILED = 36;
   // The batch debits more distinct source accounts than its limit of 10.
   ERROR_CODE_BATCH_TOO_MANY_SOURCES = 37;
-  // The idempotency key was abandoned with AbandonInternalTransferBatch
-  // before any batch was submitted under it. Nothing moved under the key,
-  // and nothing ever will: submit the batch under a new idempotency key.
+  // Nothing moved under this idempotency key, and nothing ever will. Send the
+  // transfer or batch again with a new idempotency key. The key was abandoned
+  // with AbandonInternalTransferBatch, or a transfer was refused because its
+  // funds could not be reserved, and a check then refused the retry.
   ERROR_CODE_IDEMPOTENCY_KEY_ABANDONED = 38;
   // The stored batch under the key has a different request fingerprint.
   ERROR_CODE_BATCH_REQUEST_HASH_MISMATCH = 39;
@@ -179,9 +191,18 @@ enum ErrorCode {
   // without a page_token.
   ERROR_CODE_PAGE_TOKEN_INVALID = 41;
   // The source account is being liquidated, so no collateral can leave it.
-  // Nothing moved. Retrying does not help while the liquidation runs: send
-  // the request again once it has ended.
+  // Nothing moved. Retrying does not help while the liquidation runs. Once it
+  // has ended, send a transfer again with the same idempotency key, or a batch
+  // with a new one.
   ERROR_CODE_ACCOUNT_LIQUIDATING = 42;
+  // The request's time limit passed before the request was committed. The
+  // limit is X-API-TIMESTAMP plus X-API-RECV-WINDOW (5000 ms by default) plus
+  // 1 ms when you send a timestamp, or your own timeout, with or without one.
+  // This attempt moved no funds. An earlier attempt with the same
+  // idempotency_key may have: send the same request again with the same
+  // idempotency_key, and a fresh timestamp if you sent one. Never use a new
+  // key.
+  ERROR_CODE_REQUEST_DEADLINE_EXCEEDED = 43;
 }
 
 // ErrorDetail is attached to ConnectRPC errors for structured error handling.
@@ -320,10 +341,11 @@ enum InternalTransferBatchStatus {
   // Every leg is credited to its destination.
   BATCH_ACCEPTED = 4;
 
-  // The idempotency key was abandoned before any batch was submitted under
-  // it (AbandonInternalTransferBatch). This is final: no funds moved under
-  // the key, and none ever will; a later batch under it is refused. The
-  // answer carries no request ID and no legs.
+  // The idempotency key was abandoned (AbandonInternalTransferBatch) before any
+  // batch was submitted under it, or while its batch still waited for the MFA
+  // proof it needs. This is final: no funds moved under the key, and none ever
+  // will. A later batch under it is refused. The answer carries no request ID
+  // and no legs.
   BATCH_ABANDONED = 8;
 }
 
@@ -366,7 +388,9 @@ message InternalTransferBatchLegResult {
   polyester.type.v1.U128 amount_e18 = 9;
   // Server-resolved destination summary, set once the leg passed its checks.
   ResolvedDestination destination = 10;
-  // Why the leg caused its batch's refusal. Unset for every other leg.
+  // Why the leg caused its batch's refusal: a code CreateInternalTransfer
+  // refuses the same transfer with, such as INSUFFICIENT_FUNDS. The batch call
+  // itself succeeds. Unset for every other leg.
   ErrorCode error_code = 11;
   // Human-readable description of error_code.
   string error_message = 12;
@@ -469,7 +493,8 @@ message AbandonInternalTransferBatchRequest {
   // Optional 32-byte create fingerprint, computed as documented for
   // GetInternalTransferBatchRequest.expected_request_hash. A different
   // existing batch is refused with BATCH_REQUEST_HASH_MISMATCH and stays
-  // unchanged. An unused or already abandoned key answers BATCH_ABANDONED.
+  // unchanged. An unused or already abandoned key answers BATCH_ABANDONED, and so
+  // does the key of a matching batch that still waits for its MFA proof.
   optional bytes expected_request_hash = 2 [(buf.validate.field).cel = {
     id: "batch.fingerprint_size"
     message: "expected_request_hash must be exactly 32 bytes"
@@ -528,6 +553,15 @@ service InternalTransferService {
   // does not submit or retry a transfer and requires no fresh MFA.
   rpc GetInternalTransfer(GetInternalTransferRequest) returns (GetInternalTransferResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.error_codes) = "INVALID_REQUEST";
+    option (polyester.api.error_codes) = "UNAUTHENTICATED";
+    option (polyester.api.error_codes) = "PERMISSION_DENIED";
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
+    option (polyester.api.error_codes) = "NOT_FOUND";
+    option (polyester.api.error_codes) = "AUTH_AUTHENTICATION_REQUIRED";
+    option (polyester.api.error_codes) = "AUTH_SESSION_KIND_NOT_ALLOWED";
+    option (polyester.api.error_codes) = "AUTH_SESSION_ENDED";
+    option (polyester.api.error_codes) = "AUTH_TEMPORARILY_UNAVAILABLE";
     option (google.api.http) = {get: "/v1/trading/internal-transfers"};
     option (gnostic.openapi.v3.operation) = {
       tags: ["Internal Transfers"]
@@ -545,10 +579,52 @@ service InternalTransferService {
   // AUTH_STEP_UP_REQUIRED; REST answers HTTP 403 with that auth code.
   // A used proof returns AUTH_STEP_UP_PROOF_CONSUMED. A proof already
   // claimed by another request returns AUTH_STEP_UP_ALREADY_CLAIMED.
+  // A retry with the same idempotency key and the same values returns the
+  // transfer it saved once that is credited, whatever would refuse a new one.
+  // While the outcome is not known, the first request and every retry answer
+  // SERVICE_UNAVAILABLE: send the same request again. IDEMPOTENCY_KEY_ABANDONED
+  // says that nothing moved and nothing will under the key: send the transfer
+  // again with a new one.
   rpc CreateInternalTransfer(CreateInternalTransferRequest) returns (CreateInternalTransferResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
     option (polyester.api.mfa_requirement) = MFA_CONDITIONAL;
+    option (polyester.api.error_codes) = "INSUFFICIENT_FUNDS";
+    option (polyester.api.error_codes) = "INVALID_REQUEST";
+    option (polyester.api.error_codes) = "UNAUTHENTICATED";
+    option (polyester.api.error_codes) = "PERMISSION_DENIED";
+    option (polyester.api.error_codes) = "RATE_LIMIT_EXCEEDED";
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
+    option (polyester.api.error_codes) = "INTERNAL_ERROR";
+    option (polyester.api.error_codes) = "INVALID_SUBACCOUNT_ID";
+    option (polyester.api.error_codes) = "SUBACCOUNT_NOT_FOUND";
+    option (polyester.api.error_codes) = "SOURCE_ACCOUNT_INACTIVE";
+    option (polyester.api.error_codes) = "UNSUPPORTED_ASSET";
+    option (polyester.api.error_codes) = "INVALID_AMOUNT";
+    option (polyester.api.error_codes) = "INVALID_DESTINATION";
+    option (polyester.api.error_codes) = "DESTINATION_NOT_FOUND";
+    option (polyester.api.error_codes) = "DESTINATION_INACTIVE";
+    option (polyester.api.error_codes) = "SAME_SOURCE_DESTINATION";
+    option (polyester.api.error_codes) = "DESTINATION_NOT_WHITELISTED";
+    option (polyester.api.error_codes) = "SMART_ACCOUNT_UNAVAILABLE";
+    option (polyester.api.error_codes) = "STEP_UP_UNAVAILABLE";
+    option (polyester.api.error_codes) = "IDEMPOTENCY_CONFLICT";
+    option (polyester.api.error_codes) = "IDEMPOTENCY_KEY_ABANDONED";
+    option (polyester.api.error_codes) = "FUNDS_LOCK_CONFLICT";
+    option (polyester.api.error_codes) = "CAPITAL_VIEW_UNAVAILABLE";
+    option (polyester.api.error_codes) = "ACCOUNT_SHARD_UNAVAILABLE";
+    option (polyester.api.error_codes) = "POLICY_DENIED";
+    option (polyester.api.error_codes) = "FAILED_PRECONDITION";
+    option (polyester.api.error_codes) = "ACCOUNT_LIQUIDATING";
+    option (polyester.api.error_codes) = "REQUEST_DEADLINE_EXCEEDED";
+    option (polyester.api.error_codes) = "AUTH_AUTHENTICATION_REQUIRED";
+    option (polyester.api.error_codes) = "AUTH_SESSION_KIND_NOT_ALLOWED";
+    option (polyester.api.error_codes) = "AUTH_SESSION_ENDED";
+    option (polyester.api.error_codes) = "AUTH_TEMPORARILY_UNAVAILABLE";
+    option (polyester.api.error_codes) = "AUTH_MFA_ELEVATION_REQUIRED";
+    option (polyester.api.error_codes) = "AUTH_STEP_UP_REQUIRED";
+    option (polyester.api.error_codes) = "AUTH_STEP_UP_PROOF_CONSUMED";
+    option (polyester.api.error_codes) = "AUTH_STEP_UP_ALREADY_CLAIMED";
     option (google.api.http) = {
       post: "/v1/trading/internal-transfers"
       body: "*"
@@ -585,10 +661,39 @@ service InternalTransferService {
   // its current state. If that key already holds a batch whose outcome cannot
   // be returned, the retry returns BATCH_OUTCOME_UNAVAILABLE. Retry the same
   // request later or read the batch with GetInternalTransferBatch using that key.
+  // A retry is answered by the batch its key holds, whatever would refuse a new
+  // one. While the batch waits for its MFA proof, a retry that a check or a
+  // limit refuses answers SERVICE_UNAVAILABLE: send the same request again. A
+  // batch that gets no proof within 30 seconds is refused.
   rpc BatchCreateInternalTransfers(BatchCreateInternalTransfersRequest) returns (BatchCreateInternalTransfersResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
     option (polyester.api.mfa_requirement) = MFA_CONDITIONAL;
+    option (polyester.api.error_codes) = "INVALID_REQUEST";
+    option (polyester.api.error_codes) = "UNAUTHENTICATED";
+    option (polyester.api.error_codes) = "PERMISSION_DENIED";
+    option (polyester.api.error_codes) = "RATE_LIMIT_EXCEEDED";
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
+    option (polyester.api.error_codes) = "INTERNAL_ERROR";
+    option (polyester.api.error_codes) = "SUBACCOUNT_NOT_FOUND";
+    option (polyester.api.error_codes) = "INVALID_AMOUNT";
+    option (polyester.api.error_codes) = "STEP_UP_UNAVAILABLE";
+    option (polyester.api.error_codes) = "IDEMPOTENCY_CONFLICT";
+    option (polyester.api.error_codes) = "ACCOUNT_SHARD_UNAVAILABLE";
+    option (polyester.api.error_codes) = "POLICY_DENIED";
+    option (polyester.api.error_codes) = "FAILED_PRECONDITION";
+    option (polyester.api.error_codes) = "BATCH_TOO_MANY_SOURCES";
+    option (polyester.api.error_codes) = "IDEMPOTENCY_KEY_ABANDONED";
+    option (polyester.api.error_codes) = "BATCH_OUTCOME_UNAVAILABLE";
+    option (polyester.api.error_codes) = "REQUEST_DEADLINE_EXCEEDED";
+    option (polyester.api.error_codes) = "AUTH_AUTHENTICATION_REQUIRED";
+    option (polyester.api.error_codes) = "AUTH_SESSION_KIND_NOT_ALLOWED";
+    option (polyester.api.error_codes) = "AUTH_SESSION_ENDED";
+    option (polyester.api.error_codes) = "AUTH_TEMPORARILY_UNAVAILABLE";
+    option (polyester.api.error_codes) = "AUTH_MFA_ELEVATION_REQUIRED";
+    option (polyester.api.error_codes) = "AUTH_STEP_UP_REQUIRED";
+    option (polyester.api.error_codes) = "AUTH_STEP_UP_PROOF_CONSUMED";
+    option (polyester.api.error_codes) = "AUTH_STEP_UP_ALREADY_CLAIMED";
     option (google.api.http) = {
       post: "/v1/trading/internal-transfers/batch"
       body: "*"
@@ -629,6 +734,20 @@ service InternalTransferService {
   rpc GetInternalTransferBatch(GetInternalTransferBatchRequest) returns (GetInternalTransferBatchResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "INVALID_REQUEST";
+    option (polyester.api.error_codes) = "UNAUTHENTICATED";
+    option (polyester.api.error_codes) = "PERMISSION_DENIED";
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
+    option (polyester.api.error_codes) = "SUBACCOUNT_NOT_FOUND";
+    option (polyester.api.error_codes) = "POLICY_DENIED";
+    option (polyester.api.error_codes) = "FAILED_PRECONDITION";
+    option (polyester.api.error_codes) = "NOT_FOUND";
+    option (polyester.api.error_codes) = "BATCH_REQUEST_HASH_MISMATCH";
+    option (polyester.api.error_codes) = "BATCH_OUTCOME_UNAVAILABLE";
+    option (polyester.api.error_codes) = "AUTH_AUTHENTICATION_REQUIRED";
+    option (polyester.api.error_codes) = "AUTH_SESSION_KIND_NOT_ALLOWED";
+    option (polyester.api.error_codes) = "AUTH_SESSION_ENDED";
+    option (polyester.api.error_codes) = "AUTH_TEMPORARILY_UNAVAILABLE";
     option (google.api.http) = {get: "/v1/trading/internal-transfers/batch"};
     option (gnostic.openapi.v3.operation) = {
       summary: "Get Internal Transfer Batch"
@@ -644,9 +763,11 @@ service InternalTransferService {
 
   // Make the absence of a batch under an idempotency key final. If a batch
   // was submitted under the key, this answers its outcome exactly as
-  // GetInternalTransferBatch reads it by key, and changes nothing. Otherwise
-  // it records the key as abandoned and answers BATCH_ABANDONED: no funds
-  // moved under the key and none ever will. Every later
+  // GetInternalTransferBatch reads it by key, and changes nothing. If the key
+  // is unused, or its batch still waits for the MFA proof it needs, it records
+  // the key as abandoned and answers BATCH_ABANDONED: no funds moved under the
+  // key and none ever will. The request ID of such a batch then answers
+  // NOT_FOUND. Every later
   // BatchCreateInternalTransfers under it, a retry included, is refused
   // FAILED_PRECONDITION with ERROR_CODE_IDEMPOTENCY_KEY_ABANDONED, and every
   // later read or abandon under it answers BATCH_ABANDONED. A create and an
@@ -665,6 +786,18 @@ service InternalTransferService {
   rpc AbandonInternalTransferBatch(AbandonInternalTransferBatchRequest) returns (AbandonInternalTransferBatchResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "INVALID_REQUEST";
+    option (polyester.api.error_codes) = "UNAUTHENTICATED";
+    option (polyester.api.error_codes) = "PERMISSION_DENIED";
+    option (polyester.api.error_codes) = "RATE_LIMIT_EXCEEDED";
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
+    option (polyester.api.error_codes) = "POLICY_DENIED";
+    option (polyester.api.error_codes) = "BATCH_REQUEST_HASH_MISMATCH";
+    option (polyester.api.error_codes) = "BATCH_OUTCOME_UNAVAILABLE";
+    option (polyester.api.error_codes) = "AUTH_AUTHENTICATION_REQUIRED";
+    option (polyester.api.error_codes) = "AUTH_SESSION_KIND_NOT_ALLOWED";
+    option (polyester.api.error_codes) = "AUTH_SESSION_ENDED";
+    option (polyester.api.error_codes) = "AUTH_TEMPORARILY_UNAVAILABLE";
     option (google.api.http) = {
       post: "/v1/trading/internal-transfers/batch/abandon"
       body: "*"
@@ -673,7 +806,8 @@ service InternalTransferService {
       summary: "Abandon Internal Transfer Batch"
       description:
         "Make the absence of a batch under an idempotency key final: "
-        "answer the batch submitted under the key, or record the key as "
+        "answer the batch submitted under the key, or, if there is none or "
+        "it still waits for its MFA proof, record the key as "
         "abandoned, after which no batch is ever accepted under it and "
         "no funds move under it."
       tags: "Internal Transfers"
