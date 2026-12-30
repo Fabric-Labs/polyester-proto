@@ -52,9 +52,10 @@ enum ReferralCodeAvailability {
   CODE_INVALID = 5;
 }
 
-// ReferralRates are the referral rates of one route category, in whole basis
-// points of the swapped amount. Both come out of the broker fee; a referral
-// never reduces the Polyester service fee.
+// ReferralRates specifies the discount and commission for one route category
+// in whole basis points of what each trading leg receives or, on a bridge,
+// of the credited deposit. Both reduce the requested broker fee. The
+// Polyester service fee stays the same.
 message ReferralRates {
   // Taken off the referred user's fee.
   uint32 discount_bps = 1;
@@ -227,7 +228,10 @@ message GetReferralPartnerResponse {
 
 // CheckReferralCodeRequest asks whether the caller may take a code.
 message CheckReferralCodeRequest {
-  // The code; letters are compared case-insensitively.
+  // Input is case-insensitive and limited to 64 characters. After trimming
+  // surrounding whitespace and lowercasing, a valid code has 4 to 16
+  // ASCII characters (a-z, 0-9 and single hyphens) and starts and ends
+  // with a letter or digit.
   string code = 1 [(buf.validate.field).string.max_len = 64];
 }
 
@@ -242,9 +246,10 @@ message CheckReferralCodeResponse {
 
 // SetReferralCodeRequest replaces the caller's referral code.
 message SetReferralCodeRequest {
-  // New code: 4 to 16 letters, digits and hyphens, starting and ending with
-  // a letter or digit, without two hyphens in a row. Letters are stored in
-  // lower case.
+  // Input is case-insensitive and limited to 64 characters. After trimming
+  // surrounding whitespace and lowercasing, a valid code has 4 to 16
+  // ASCII characters (a-z, 0-9 and single hyphens) and starts and ends
+  // with a letter or digit. Letters are stored in lower case.
   string code = 1 [(buf.validate.field).string.max_len = 64];
 }
 
@@ -285,16 +290,19 @@ message ReferralCredit {
 }
 
 // ReferredQuickSwap is a QuickSwap the caller referred, as its referral
-// partner sees it. It carries no identity of the person who swapped and no
-// account, address, memo, transaction hash or flow ID. Amounts are exact;
-// every time is rounded down to the minute.
+// partner sees it. This message omits the user's identity, account, addresses,
+// memos, transaction hashes and flow IDs. Amounts are exact and times are
+// rounded down to the minute. A completed QuickSwap is public on the Explorer.
+// Anyone can use this swap_id with GetCompletedQuickSwap to see the deposit
+// and payout addresses and transaction hashes.
 message ReferredQuickSwap {
   // Public QuickSwap identifier.
   fixed64 swap_id = 1 [(polyester.api.id_kind) = ID_KIND_QUICK_SWAP];
   // Current status. Accept status values added later; is_terminal is
   // authoritative.
   QuickSwapStatus status = 2;
-  // True when status is terminal; a terminal status never changes.
+  // True when status is terminal. EXPIRED can become HELD if a dropped or
+  // replaced deposit confirms after all.
   bool is_terminal = 3;
   // When the QuickSwap was created, rounded down to the minute.
   google.protobuf.Timestamp created_at = 4;
@@ -330,10 +338,11 @@ message ReferredQuickSwap {
   // Commission rate credited to the partner, in basis points, summed over
   // legs as base_fee_bps is. Fixed at creation.
   uint32 commission_bps = 14;
-  // Commission credited so far, one entry per asset in asset_id order. Grows
-  // while the QuickSwap executes or pays out a bridge; empty until the
-  // first credit. Each credit is commission_bps applied to what its leg
-  // actually received, so it can differ from an estimate.
+  // Total of all commission credits so far, one entry per asset in asset_id
+  // order, even when ReferralBreakdown.credited is truncated. Empty until
+  // the first credit. Each trade applies the per-leg commission rate
+  // to what that leg actually received.
+  // A bridge uses its route's rate on the credited deposit at payout.
   repeated ReferralCommission commission = 15;
 }
 
@@ -367,8 +376,10 @@ message ReferralBreakdown {
   uint32 commission_bps = 4;
   // What the commission is a share of: always PRE_DISCOUNT_FEE.
   ReferralCommissionBasis basis = 5;
-  // Commission credits, oldest first, at most 100. Their sum per asset is
-  // ReferredQuickSwap.commission.
+  // Commission credits, oldest first, at most 100. When credited_truncated
+  // is false, their sum per asset equals ReferredQuickSwap.commission.
+  // When credited_truncated is true, the listed credits for an asset may
+  // sum to less than its total.
   repeated ReferralCredit credited = 6;
   // True when more than 100 credits exist; only the first 100 are listed.
   bool credited_truncated = 7;
@@ -570,9 +581,9 @@ message GetReferralStatsResponse {
 //
 // Every RPC takes the caller's interactive session token and acts only on
 // the caller's own partner record; a broker API key is refused with
-// PERMISSION_DENIED / ACTION_DENIED. A person who has not enrolled gets
-// NOT_FOUND / REFERRAL_PARTNER_NOT_FOUND from every RPC but
-// EnrollReferralPartner.
+// PERMISSION_DENIED / ACTION_DENIED. EnrollReferralPartner and
+// SubmitPartnershipApplication require no prior enrollment. All other RPCs
+// return NOT_FOUND / REFERRAL_PARTNER_NOT_FOUND if the caller has not enrolled.
 //
 // A partner's code can be changed while it is not disabled, up to 9 times.
 // The old code is reserved and never given to anyone else: links with it keep
@@ -581,9 +592,11 @@ message GetReferralStatsResponse {
 //
 // A partner reads the QuickSwaps it referred with ListReferredQuickSwaps
 // and GetReferredQuickSwap, never another partner's or a QuickSwap without
-// its referral. They return no identity of the person who swapped and no
-// account, address, memo, transaction hash or flow ID; amounts are exact and
-// times are rounded down to the minute.
+// its referral. These responses omit the user's identity, account, addresses,
+// memos, transaction hashes and flow IDs. Amounts are exact and times are
+// rounded down to the minute. Once the QuickSwap is COMPLETED, the partner's
+// swap_id links to its public Explorer record. GetCompletedQuickSwap returns
+// the deposit and payout addresses and transaction hashes.
 //
 // Commissions are credited to the partner's earnings sub-account, which the
 // partner owns: its balance, payouts and payout addresses are managed like
@@ -614,9 +627,16 @@ service QuickSwapReferralService {
   // - FAILED_PRECONDITION: EARNINGS_ACCOUNT_INVALID.
   // - ALREADY_EXISTS: REFERRAL_PARTNER_EXISTS, or PARTNER_APPLICATION_EXISTS
   //   when the caller applied for a partnership.
+  // - UNAUTHENTICATED: AUTH_SESSION_ENDED when the session was signed out or
+  //   has ended: sign in again, then send the request again.
+  // - UNAVAILABLE: AUTH_TEMPORARILY_UNAVAILABLE when the session could not
+  //   be confirmed right now: this attempt recorded nothing, so send the
+  //   same request again.
   rpc EnrollReferralPartner(EnrollReferralPartnerRequest) returns (EnrollReferralPartnerResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.error_codes) = "ACTION_DENIED";
+    option (polyester.api.error_codes) = "AUTH_SESSION_ENDED";
+    option (polyester.api.error_codes) = "AUTH_TEMPORARILY_UNAVAILABLE";
     option (polyester.api.error_codes) = "EARNINGS_ACCOUNT_INVALID";
     option (polyester.api.error_codes) = "PARTNER_APPLICATION_EXISTS";
     option (polyester.api.error_codes) = "REFERRAL_PARTNER_EXISTS";
@@ -732,8 +752,8 @@ service QuickSwapReferralService {
   // GetReferredQuickSwap returns one QuickSwap the caller referred.
   //
   // The QuickSwap can be in progress or done. Its breakdown shows the fee
-  // and commission rates, every commission credit and the commission's
-  // current US dollar value.
+  // and commission rates, up to 100 credits (oldest first) and
+  // the current US dollar value of the full commission when available.
   //
   // Errors:
   // - NOT_FOUND: REFERRAL_PARTNER_NOT_FOUND, or SWAP_NOT_FOUND for a

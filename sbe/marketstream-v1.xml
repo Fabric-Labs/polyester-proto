@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<messageSchema package="marketstream" id="20" version="0" semanticVersion="1.0.0" byteOrder="littleEndian" description="Public SBE WebSocket contract for real-time market data: trades, best bid and offer, top-20 order book depth, and a live order book window kept by snapshot and incremental updates">
+<messageSchema package="marketstream" id="20" version="1" semanticVersion="2.0.0" byteOrder="littleEndian" description="Public SBE WebSocket contract for real-time market data: trades, best bid and offer, top-20 order book depth, and a live order book window kept by snapshot and incremental updates">
   <types>
     <composite name="messageHeader" description="Eight-byte SBE header that prefixes every WebSocket binary message">
       <type name="blockLength" primitiveType="uint16" description="Encoded length in bytes of the message fixed block, excluding this header and repeating groups"/>
@@ -17,9 +17,23 @@
     <type name="ZeroNullUint64" primitiveType="uint64" presence="optional" nullValue="0" minValue="1" description="Optional unsigned 64-bit value whose null is zero"/>
     <type name="OptionalPriceTicks" primitiveType="int64" presence="optional" description="Optional price in quote-asset units scaled by 1e9; null is the minimum 64-bit signed value (-9223372036854775808)"/>
 
-    <enum name="Side" encodingType="ZeroNullUint8" description="Direction of the order that took liquidity in a trade">
+    <composite name="Uint128" description="Unsigned quantity, hi times 2^64 plus lo">
+      <type name="hi" primitiveType="uint64" description="Most significant 64 bits"/>
+      <type name="lo" primitiveType="uint64" description="Least significant 64 bits"/>
+    </composite>
+    <enum name="AuctionPhase" encodingType="uint8" description="Current phase of a call auction">
+      <validValue name="COLLECTING" description="Orders may enter or cancel">1</validValue>
+      <validValue name="EXTENDED" description="Collection continues with a wider price band">2</validValue>
+      <validValue name="CLOSED" description="The call ended or was superseded">3</validValue>
+    </enum>
+    <enum name="TradeType" encodingType="ZeroNullUint8" description="How a trade was executed">
+      <validValue name="CONTINUOUS" description="A single match against resting liquidity">1</validValue>
+      <validValue name="AUCTION" description="A call auction print covering one or more matches at a single price">2</validValue>
+    </enum>
+    <enum name="Side" encodingType="ZeroNullUint8" description="Aggressor or imbalance direction">
       <validValue name="BUY" description="The taker bought the base asset">1</validValue>
       <validValue name="SELL" description="The taker sold the base asset">2</validValue>
+      <validValue name="NONE" description="No aggressor or no imbalance">3</validValue>
     </enum>
 
     <enum name="StreamType" encodingType="uint8" description="Market-data stream of one trading pair">
@@ -78,17 +92,19 @@
     <field name="sendTsNs" id="2" type="uint64" epoch="unix" timeUnit="nanosecond" description="Server time at which this message was encoded, in Unix nanoseconds UTC"/>
   </message>
 
-  <message name="Trades" id="22" description="Trades of the trades stream: up to 256 fills of one book update in match order. A larger update is several messages with the same updateId. Each trade is delivered at most once per subscription; a trade that cannot be delivered is named in a TradesSkipped">
+  <message name="Trades" id="22" description="Trades of the trades stream: up to 256 prints of one book update in match order. A larger update is several messages with the same updateId. Each trade is delivered at most once per subscription; a trade that cannot be delivered is named in a TradesSkipped">
     <field name="symbolId" id="1" type="uint32" description="Numeric trading pair identifier"/>
     <field name="bookEpoch" id="2" type="uint64" description="Book epoch of the trades; it increases when the pair's book is rebuilt"/>
     <field name="updateId" id="3" type="uint64" description="Book update that executed the trades; the depth stream numbers its state with the same sequence within bookEpoch"/>
     <field name="transactTsNs" id="4" type="uint64" epoch="unix" timeUnit="nanosecond" description="Time of the book update that executed the trades, in Unix nanoseconds UTC"/>
     <field name="sendTsNs" id="5" type="uint64" epoch="unix" timeUnit="nanosecond" description="Server time at which this message was encoded, in Unix nanoseconds UTC; minus transactTsNs, an estimate of server-side latency"/>
-    <group name="entries" id="6" dimensionType="groupSizeEncoding" description="Trades in ascending tradeId order">
-      <field name="tradeId" id="1" type="uint64" description="Trade identifier, the matchId the trade history API returns. Contiguous per pair within a bookEpoch, starting at (bookEpoch-1)*2^40+1; trades of a later bookEpoch have higher identifiers"/>
+    <group name="entries" id="6" dimensionType="groupSizeEncoding" description="Trades in ascending lastTradeId order">
+      <field name="lastTradeId" id="1" type="uint64" description="Inclusive last match identifier and replacement key for this symbol. A repeat replaces the previous copy"/>
       <field name="priceTicks" id="2" type="int64" description="Execution price in quote-asset units scaled by 1e9"/>
       <field name="qtyScaled" id="3" type="int64" description="Executed quantity in base-asset units scaled by the pair's base_quantity_scale"/>
-      <field name="takerSide" id="4" type="Side" description="Side of the order that took liquidity"/>
+      <field name="aggressorSide" id="4" type="Side" description="BUY or SELL for continuous trades, NONE for auctions"/>
+      <field name="firstTradeId" id="5" type="uint64" description="Inclusive first match identifier. Within one bookEpoch this follows the preceding lastTradeId by one, starting at (bookEpoch-1)*2^47+1. A range never crosses epochs"/>
+      <field name="tradeType" id="6" type="TradeType" description="CONTINUOUS covers one match. AUCTION covers the uncross or one of its consecutive parts if the total quantity exceeds int64"/>
     </group>
   </message>
 
@@ -148,15 +164,27 @@
   <message name="TradesSkipped" id="27" description="Trades of the trades stream that this subscription will not receive live. Recover them from the trade history API by trade identifier">
     <field name="symbolId" id="1" type="uint32" description="Numeric trading pair identifier"/>
     <field name="bookEpoch" id="2" type="uint64" description="Book epoch of the skipped trades"/>
-    <field name="firstTradeId" id="3" type="uint64" description="First skipped trade identifier, inclusive"/>
-    <field name="lastTradeId" id="4" type="ZeroNullUint64" description="Last skipped trade identifier, inclusive; null (0) means every trade of bookEpoch from firstTradeId on, whose end the trade history API reports once the epoch ends"/>
+    <field name="afterTradeId" id="3" type="uint64" description="Exclusive lower bound at a print end or the epoch base. Backfill after this identifier"/>
+    <field name="lastTradeId" id="4" type="ZeroNullUint64" description="Last skipped trade identifier, inclusive; null (0) means every trade of bookEpoch after afterTradeId, whose end the trade history API reports once the epoch ends"/>
     <field name="sendTsNs" id="5" type="uint64" epoch="unix" timeUnit="nanosecond" description="Server time at which this message was encoded, in Unix nanoseconds UTC"/>
   </message>
 
-  <message name="TradesThrough" id="28" description="Trade frontier of the trades stream: every trade of bookEpoch with tradeId at or below lastTradeId has been delivered on this subscription or named in a TradesSkipped. Sent first on subscribe as the subscription's baseline, then every second">
+  <message name="TradesThrough" id="28" description="Trade frontier of the trades stream: every trade of bookEpoch with lastTradeId at or below lastTradeId has been delivered on this subscription or named in a TradesSkipped. Sent first on subscribe as the subscription's baseline, then every second">
     <field name="symbolId" id="1" type="uint32" description="Numeric trading pair identifier"/>
     <field name="bookEpoch" id="2" type="uint64" description="Current book epoch"/>
-    <field name="lastTradeId" id="3" type="uint64" description="Highest trade identifier of bookEpoch accounted for; (bookEpoch-1)*2^40 before the epoch's first trade"/>
+    <field name="lastTradeId" id="3" type="uint64" description="Highest trade identifier of bookEpoch accounted for; (bookEpoch-1)*2^47 before the epoch's first trade"/>
     <field name="sendTsNs" id="4" type="uint64" epoch="unix" timeUnit="nanosecond" description="Server time at which this message was encoded, in Unix nanoseconds UTC"/>
+  </message>
+
+  <message name="AuctionIndicative" id="29" description="Advisory estimate on the trades stream about once per second during a call auction and once at its end">
+    <field name="symbolId" id="1" type="uint32" description="Numeric trading pair identifier"/>
+    <field name="bookEpoch" id="2" type="uint64" description="Book epoch of this update"/>
+    <field name="updateId" id="3" type="uint64" description="Book update this estimate describes"/>
+    <field name="phase" id="4" type="AuctionPhase" description="Whether collection is open, extended or closed"/>
+    <field name="deadlineNs" id="5" type="int64" description="Scheduled close in Unix nanoseconds UTC, zero when closed"/>
+    <field name="priceTicks" id="6" type="int64" description="Indicative clearing price in quote units scaled by 1e9, zero if no price clears"/>
+    <field name="executableQtyScaled" id="7" type="Uint128" description="Currently executable base quantity at the pair scale"/>
+    <field name="imbalanceQtyScaled" id="8" type="Uint128" description="Absolute excess base quantity at the indicative price at the pair scale"/>
+    <field name="imbalanceSide" id="9" type="Side" description="Side with excess quantity, NONE if balanced or no price clears"/>
   </message>
 </messageSchema>

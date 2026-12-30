@@ -115,6 +115,14 @@ enum NotificationType {
   // A bot that was told its code kept failing runs without error again.
   // Category BOTS; detail bot.
   BOT_CALLS_RECOVERED = 18;
+  // A message a bot's own code sent its owner with bot.notify. Category BOTS;
+  // detail bot, whose message holds the bot's words and sent_at when the bot
+  // sent them. A bot sends at most one a call and ten in any hour, counted by
+  // sent_at; the others stay in its log, and the next one sent counts them in
+  // held_back_messages. created_at is when the notification was delivered,
+  // which can follow sent_at by a varying delay, so eleven created_at values
+  // can fall within an hour while no hour of sent_at holds more than ten.
+  BOT_MESSAGE = 19;
 }
 
 // NotificationCategory groups notification types for filtering and counts.
@@ -414,6 +422,10 @@ enum TelegramApprovalNotSentReason {
   // PLACE_ORDER only: the order's send could not start in time, and the
   // account holder then chose to stop tracking the order.
   SEND_NOT_STARTED = 2;
+  // The approved trigger changed before the action was sent, so it was no
+  // longer what was approved; nothing changed. A new request and a new
+  // approval are needed to run the action.
+  TRIGGER_CHANGED_BEFORE_SEND = 3;
 }
 
 // TelegramApprovalOutcomeItem is what happened to one order of an approved
@@ -618,9 +630,13 @@ message AdminKeyActionNotice {
 }
 
 // BotNotice is what happened to one of the caller's trading bots, as it was
-// when the notification was created. It carries typed values only: codes,
-// reasons, times, counts and markets, never words a bot or service wrote. Read the bot with strategies.v1.StrategiesService.GetBot for
-// where it stands now, the latest refusal's message included.
+// when the notification was created. It carries typed values: codes,
+// reasons, times, counts and markets. The only words a bot wrote are
+// call_failures.latest_error, which the notification's text also shows as
+// plain text, and message, which only its own field holds, never the
+// notification's title or text. Read the bot with
+// strategies.v1.StrategiesService.GetBot for where it stands now, the latest
+// refusal's message included.
 message BotNotice {
   // Public bot ID.
   fixed64 bot_id = 1 [(polyester.api.id_kind) = ID_KIND_BOT, (buf.validate.field).fixed64.gt = 0];
@@ -644,12 +660,34 @@ message BotNotice {
   // BOT_ORDERS_RESUMED only: when the exchange accepted the bot's order.
   google.protobuf.Timestamp resumed_at = 6;
   // BOT_PAUSED only: why the bot paused, as Bot.pause_reason read then.
-  strategies.v1.Bot.PauseReason pause_reason = 7 [(buf.validate.field).enum.defined_only = true];
+  // The number is preserved even if the notification service does not yet
+  // recognize it. In that case, Notification.text reads "Bot paused. Open
+  // the bot for details."
+  strategies.v1.Bot.PauseReason pause_reason = 7;
   // BOT_PAUSED only: when the bot paused.
   google.protobuf.Timestamp paused_at = 8;
   // BOT_CALLS_FAILING and BOT_CALLS_RECOVERED: the bot's failed calls. Not
   // set for the other types.
   BotNoticeCallFailures call_failures = 9;
+  // BOT_MESSAGE only: the message the bot's own code sent with bot.notify,
+  // which only the bot's owner reads. It is untrusted text: show it as plain
+  // text, apart from the notification's own title and text, and never as
+  // markup or a link. It is one line of at most 200 bytes of UTF-8, never
+  // empty, ending with "…" when shortened. Control and format characters
+  // are removed, line breaks read as spaces, and brackets, angle brackets,
+  // backticks, asterisks, underscores, tildes and links' "://" and "www."
+  // read as look-alikes. A request may set at most 512 bytes of UTF-8.
+  string message = 10 [(buf.validate.field).string.max_bytes = 512];
+  // BOT_MESSAGE only: how many earlier messages of the bot stayed in its log
+  // unsent since the last one that was sent: each was a second or later
+  // message of its call, or came when the bot had already sent ten in an
+  // hour of sent_at containing it. 0 when none did.
+  uint32 held_back_messages = 11;
+  // BOT_MESSAGE only: when the bot sent the message, the time of the event
+  // whose handler call sent it. The limit of ten messages in any hour counts
+  // by this time. Notification.created_at is when the notification was
+  // delivered, which can be later by a varying delay.
+  google.protobuf.Timestamp sent_at = 12;
 }
 
 // BotNoticeCallFailures is a run of a bot's failed calls, as
@@ -860,10 +898,19 @@ service NotificationService {
   option (polyester.api.docs_group) = "account";
 
   // ListNotifications lists the caller's notifications, newest first.
+  //
+  // Errors:
+  // - INVALID_ARGUMENT: malformed request, a page_token that is not valid for
+  //   this request, or an end_time that is not after start_time.
+  // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry the same request.
+  // - PERMISSION_DENIED: AUTH_API_KEY_ACCESS_DENIED when the API key's policy
+  //   does not grant READ_NOTIFICATIONS, or the key is not scoped to the main
+  //   account.
   rpc ListNotifications(ListNotificationsRequest) returns (ListNotificationsResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (gnostic.openapi.v3.operation) = {
       summary: "List Notifications"
       description: "List the caller's notifications, newest first. An API key needs READ_NOTIFICATIONS and must be scoped to the main account."
@@ -872,10 +919,19 @@ service NotificationService {
   }
 
   // GetNotification reads one notification of the caller.
+  //
+  // Errors:
+  // - NOT_FOUND: NOTIFICATION_NOT_FOUND.
+  // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry the same request.
+  // - PERMISSION_DENIED: AUTH_API_KEY_ACCESS_DENIED when the API key's policy
+  //   does not grant READ_NOTIFICATIONS, or the key is not scoped to the main
+  //   account.
   rpc GetNotification(GetNotificationRequest) returns (GetNotificationResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "NOTIFICATION_NOT_FOUND";
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (gnostic.openapi.v3.operation) = {
       summary: "Get Notification"
       description: "Read one notification of the caller. An API key needs READ_NOTIFICATIONS and must be scoped to the main account."
@@ -885,10 +941,17 @@ service NotificationService {
 
   // GetNotificationCounts counts the caller's notifications and unread
   // notifications, by type.
+  //
+  // Errors:
+  // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry the same request.
+  // - PERMISSION_DENIED: AUTH_API_KEY_ACCESS_DENIED when the API key's policy
+  //   does not grant READ_NOTIFICATIONS, or the key is not scoped to the main
+  //   account.
   rpc GetNotificationCounts(GetNotificationCountsRequest) returns (GetNotificationCountsResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (gnostic.openapi.v3.operation) = {
       summary: "Get Notification Counts"
       description: "Count the caller's notifications and unread notifications, by type. An API key needs READ_NOTIFICATIONS and must be scoped to the main account."
@@ -899,9 +962,15 @@ service NotificationService {
   // MarkNotificationsRead marks notifications of the caller read. Either
   // every ID is the caller's and each is marked, or nothing changes and the
   // call fails with NOTIFICATION_NOT_FOUND.
+  //
+  // Errors:
+  // - NOT_FOUND: NOTIFICATION_NOT_FOUND; nothing changed.
+  // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry the same request.
   rpc MarkNotificationsRead(MarkNotificationsReadRequest) returns (MarkNotificationsReadResponse) {
     option idempotency_level = IDEMPOTENT;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.error_codes) = "NOTIFICATION_NOT_FOUND";
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (gnostic.openapi.v3.operation) = {
       summary: "Mark Notifications Read"
       description: "Mark notifications of the caller read."
@@ -912,9 +981,15 @@ service NotificationService {
   // MarkNotificationsUnread marks notifications of the caller unread. Either
   // every ID is the caller's and each is marked, or nothing changes and the
   // call fails with NOTIFICATION_NOT_FOUND.
+  //
+  // Errors:
+  // - NOT_FOUND: NOTIFICATION_NOT_FOUND; nothing changed.
+  // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry the same request.
   rpc MarkNotificationsUnread(MarkNotificationsUnreadRequest) returns (MarkNotificationsUnreadResponse) {
     option idempotency_level = IDEMPOTENT;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.error_codes) = "NOTIFICATION_NOT_FOUND";
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (gnostic.openapi.v3.operation) = {
       summary: "Mark Notifications Unread"
       description: "Mark notifications of the caller unread."
@@ -924,9 +999,16 @@ service NotificationService {
 
   // MarkAllNotificationsRead marks every unread notification of the caller
   // read, within the given categories and up to the given notification.
+  //
+  // Errors:
+  // - NOT_FOUND: NOTIFICATION_NOT_FOUND when through_notification_id is not a
+  //   notification of the caller; nothing changed.
+  // - UNAVAILABLE: SERVICE_UNAVAILABLE; retry the same request.
   rpc MarkAllNotificationsRead(MarkAllNotificationsReadRequest) returns (MarkAllNotificationsReadResponse) {
     option idempotency_level = IDEMPOTENT;
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.error_codes) = "NOTIFICATION_NOT_FOUND";
+    option (polyester.api.error_codes) = "SERVICE_UNAVAILABLE";
     option (gnostic.openapi.v3.operation) = {
       summary: "Mark All Notifications Read"
       description: "Mark every unread notification of the caller read."
@@ -955,10 +1037,11 @@ message AutoWithdrawNotice {
   string broker = 3;
   // Public ID of the rule.
   fixed64 rule_id = 4 [(polyester.api.id_kind) = ID_KIND_AUTO_WITHDRAW_RULE];
-  // The rule version: the version the run executed, or the version that
-  // paused.
+  // The rule version that ran or paused. For a skip without a run, this is
+  // the version checked at the scheduled time.
   uint32 rule_version = 5;
-  // Public ID of the run; 0 for a pause no payout caused.
+  // Public ID of the run. Zero for a rule pause or for a fixed payout
+  // skipped at its scheduled check before a run started.
   fixed64 run_id = 6 [(polyester.api.id_kind) = ID_KIND_AUTO_WITHDRAW_RUN];
   // Ledger asset of the payout; for a pause, the asset whose payout paused
   // the rule, zero when no payout did.

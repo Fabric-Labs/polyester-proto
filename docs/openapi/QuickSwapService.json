@@ -113,6 +113,33 @@
           "type": {
             "description": "URI identifying the problem type: https://polyester.dev/problems/ followed by code in lowercase, with hyphens for underscores, for example https://polyester.dev/problems/rate-limit-exceeded for RATE_LIMIT_EXCEEDED.",
             "type": "string"
+          },
+          "violations": {
+            "description": "Request validation failures in the order reported by ConnectRPC. Omitted when no violations are reported.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "fieldPath": {
+                  "description": "REST field path, for example affiliates[0].bps. Empty for a rule that applies to the whole request.",
+                  "type": "string"
+                },
+                "message": {
+                  "description": "Human-readable explanation of the violation.",
+                  "type": "string"
+                },
+                "ruleId": {
+                  "description": "Stable validation rule identifier for programmatic matching.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "fieldPath",
+                "ruleId",
+                "message"
+              ],
+              "type": "object"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -156,7 +183,7 @@
             "type": "array"
           },
           "brokerBps": {
-            "description": "Broker fee in basis points of what each leg receives, charged on top of the service fee and credited to the broker's default vault; 0 for none, at most 300. broker_bps and the affiliates' bps total at most 300.",
+            "description": "Requested broker fee in basis points of what each leg receives, on top of the service fee, before any referral discount and commission. Zero for none. broker_bps and the affiliates' bps total at most 300.",
             "format": "int64",
             "maximum": 300,
             "minimum": 0,
@@ -175,7 +202,7 @@
             "type": "string"
           },
           "referralCode": {
-            "description": "Optional referral partner code from a referral link, case-insensitive, at most 64 bytes; empty for none. Only a broker with a referral program may send one (REFERRAL_NOT_SUPPORTED otherwise), never with affiliates. It must be a valid code (REFERRAL_CODE_INVALID) that is a partner's code (REFERRAL_CODE_UNKNOWN), and the partner must be active (REFERRAL_PARTNER_INACTIVE). A code the partner has since replaced with SetReferralCode keeps crediting that partner. The program's current rates for the route are applied (quote.referral) and fixed at creation. It is part of the request: the same idempotency_key with another code, or with and without one, is IDEMPOTENCY_CONFLICT.",
+            "description": "Optional referral partner code from a referral link, empty for none. Input is case-insensitive and limited to 64 bytes. After trimming surrounding whitespace and lowercasing, a valid code has 4 to 16 ASCII characters (a-z, 0-9 and single hyphens) and starts and ends with a letter or digit. Only a broker with a referral program may send one (REFERRAL_NOT_SUPPORTED otherwise), never with affiliates. It must be a valid code (REFERRAL_CODE_INVALID) that is a partner's code (REFERRAL_CODE_UNKNOWN), and the partner must be active (REFERRAL_PARTNER_INACTIVE). A code the partner has since replaced with SetReferralCode keeps crediting that partner. The program's current rates for the route are applied (quote.referral) and fixed at creation. It is part of the request: the same idempotency_key with another code, or with and without one, is IDEMPOTENCY_CONFLICT.",
             "type": "string"
           },
           "refundAddress": {
@@ -267,7 +294,7 @@
                         "type": "string"
                       },
                       "sliceIntervalMs": {
-                        "description": "Interval between slices in milliseconds, from 10000 (10 seconds) up to duration_ms. The slice count is duration_ms / slice_interval_ms, rounded up.",
+                        "description": "Interval between slices in milliseconds, from 10000 (10 seconds) up to duration_ms. The slice count is duration_ms / slice_interval_ms, rounded down. The last slice also covers any remaining time.",
                         "pattern": "^[0-9]+$",
                         "type": "string"
                       }
@@ -435,7 +462,7 @@
               },
               "deliveredValueUsd": {
                 "additionalProperties": false,
-                "description": "USD value of the destination payout before its withdrawal network fee, after service, broker and affiliate fees, at the payout amount when the value was recorded: usually the DESTINATION withdrawal's Withdrawal.amount plus its Withdrawal.network_fee, up to rounding to the token's smallest unit. A payout that did not pay and was sent again for another amount after the value was recorded keeps the value of the earlier amount: it is never repriced. For a completed QuickSwap, ExplorerQuickSwap.destination_valued_amount states the amount. At the live destination asset's USD price once the withdrawal is requested, in base units of 18 decimals, rounded down. Shown once that withdrawal is FINALIZED; unset for good when no current price valued the payout within minutes of its request or the payout predates USD values; never zero for unknown. Omitted when `status` is `AWAITING_DEPOSIT`.",
+                "description": "USD value of the destination payout before its withdrawal network fee, after service and broker fees and any affiliate fees or referral commission. The amount valued is the payout amount when the value was recorded, usually the DESTINATION withdrawal's Withdrawal.amount plus its Withdrawal.network_fee, up to rounding to the token's smallest unit. A payout that did not pay and was sent again for another amount after the value was recorded keeps the value of the earlier amount: it is never repriced. For a completed QuickSwap, ExplorerQuickSwap.destination_valued_amount states the amount. At the live destination asset's USD price once the withdrawal is requested, in base units of 18 decimals, rounded down. Shown once that withdrawal is FINALIZED; unset for good when no current price valued the payout within minutes of its request or the payout predates USD values; never zero for unknown. Omitted when `status` is `AWAITING_DEPOSIT`.",
                 "properties": {
                   "baseUnits": {
                     "description": "Unsigned integer amount in the token's smallest unit (for example satoshis or wei), as a decimal string without sign, exponent, separators or leading zeros; at most 78 digits.",
@@ -463,7 +490,7 @@
                     "type": "string"
                   },
                   "addressRetiresAt": {
-                    "description": "After this time the deposit address is retired, and a deposit sent to it later never executes. One that Polyester records on this QuickSwap is listed in deposits as RETURN_ONLY (DEPOSIT_ADDRESS_RETIRED): it is returned to return_address when it can be, and its direct_return reports whether it was. One the network refuses before Polyester records it is not listed in deposits, and nothing on any QuickSwap reports it or its return; report its transaction to Polyester broker support with the swap_id. For an unfunded address it equals funding_expires_at. If a devnet reset retires the address early, this field keeps its scheduled time and address_state is RETIRED. After a deposit is accepted it is provisional, a lower bound, until Polyester releases the deposit address, which can be shortly after the QuickSwap becomes terminal; from then on it is at least 7 days after all payouts finish. It only moves later, never earlier, and never before funding_expires_at.",
+                    "description": "Scheduled cutoff for retiring the deposit address. This time can pass before the address retires. Check address_state for RETIRED to confirm retirement. A deposit sent after retirement never executes. If Polyester records it on this QuickSwap, it appears in deposits as RETURN_ONLY with reason DEPOSIT_ADDRESS_RETIRED. It is returned to return_address when possible. See direct_return for its status. If the network refuses a deposit before Polyester records it, no QuickSwap shows the deposit or its return. Report the transaction to Polyester broker support with the swap_id. For an unfunded address, address_retires_at equals funding_expires_at. If a reset retires the address early, this field keeps its scheduled time and address_state is RETIRED. Resets apply to Devnet only. Mainnet is never reset. After a deposit is accepted it is provisional, a lower bound, until Polyester releases the deposit address, which can be shortly after the QuickSwap becomes terminal; from then on it is at least 7 days after all payouts finish. It only moves later, never earlier, and never before funding_expires_at.",
                     "format": "date-time",
                     "type": "string"
                   },
@@ -476,7 +503,7 @@
                     "description": "Current lifecycle state of the address."
                   },
                   "fundingExpiresAt": {
-                    "description": "Scheduled end of the funding window, fixed when the address is issued (currently 7 days after issued_at). A deposit can execute only if Polyester detects it before this time; detection time counts, not block time, and confirmations may finish later. A deposit detected at or after this time never executes; it is RETURN_ONLY, and so is a deposit observed after the address retired. For an unfunded address, address_retires_at equals this time, so there is no separate scheduled return period. Send deposits well before this time. A devnet reset can end an unfunded QuickSwap early. This timestamp stays unchanged.",
+                    "description": "Scheduled end of the funding window, fixed when the address is issued (currently 7 days after issued_at). A deposit can execute only if Polyester detects it before this time; detection time counts, not block time, and confirmations may finish later. A deposit detected at or after this time never executes; it is RETURN_ONLY, and so is a deposit observed after the address retired. For an unfunded address, address_retires_at equals this time, so there is no separate scheduled return period. Send deposits well before this time. A reset can end an unfunded QuickSwap early without changing this timestamp. Resets apply to Devnet only. Mainnet is never reset.",
                     "format": "date-time",
                     "type": "string"
                   },
@@ -603,7 +630,7 @@
                       "description": "What this deposit may do."
                     },
                     "flowId": {
-                      "description": "Public, URL-safe lifecycle flow identifier of this deposit, usable with GET /v1/chain/flows/{flow_id}; empty until the flow exists. Lifecycle flow amounts are 18-decimal unified units (amount_e18), not token base units.\n\nPublic ID with its kind prefix.",
+                      "description": "Public, URL-safe lifecycle flow identifier of this deposit, usable with GET /v1/chain/flows/{flow_id}; empty until the flow exists. Lifecycle flow amounts are 18-decimal unified units (amount_e18), not token base units. The flow of a deposit returned directly (direct_return) ends REFUNDED once direct_return is RETURN_COMPLETED, with the return transaction as its final step's transaction and no amount on that step. It stays open while the return is RETURN_PENDING or RETURN_HELD.\n\nPublic ID with its kind prefix.",
                       "example": "flow_C3CPq7c8PY",
                       "pattern": "^flow_[1-9A-HJ-NP-Za-km-z]+$",
                       "type": "string",
@@ -772,7 +799,7 @@
                   },
                   "outputAmount": {
                     "additionalProperties": false,
-                    "description": "Destination amount acquired so far after service, broker and affiliate fees and before withdrawal network fees, in destination token units. Zero for a bridge: its destination withdrawal pays the credit less its fees.",
+                    "description": "Destination amount acquired so far, in destination token units, after service and broker fees and any affiliate fees or referral commission, before withdrawal network fees. Zero for a bridge, whose destination withdrawal pays the credit less its fees.",
                     "properties": {
                       "baseUnits": {
                         "description": "Unsigned integer amount in the token's smallest unit (for example satoshis or wei), as a decimal string without sign, exponent, separators or leading zeros; at most 78 digits.",
@@ -991,7 +1018,7 @@
                     "type": "string"
                   },
                   "totalSlices": {
-                    "description": "Planned slices: a market execution has one once it is planned; a TWAP has its slice count, duration_ms over slice_interval_ms rounded up. Zero until then, and for a bridge, which trades nothing.",
+                    "description": "Planned slices: a market execution has one once it is planned; a TWAP has its slice count, duration_ms over slice_interval_ms rounded down. Zero until then, and for a bridge, which trades nothing.",
                     "format": "int64",
                     "maximum": 4294967295,
                     "minimum": 0,
@@ -1039,7 +1066,7 @@
                     "type": "array"
                   },
                   "brokerBps": {
-                    "description": "Broker fee in basis points of what each leg receives, credited to the broker's default vault.",
+                    "description": "Requested broker fee in basis points of what each leg receives, before any referral discount and commission.",
                     "format": "int64",
                     "maximum": 4294967295,
                     "minimum": 0,
@@ -1054,7 +1081,7 @@
                 "type": "string"
               },
               "isTerminal": {
-                "description": "True when status is terminal; authoritative, including for status values added later. Polling can stop at a terminal status. A terminal status never changes. Shortly after it, address_retires_at can still move later, and withdrawal details can be corrected as documented on Withdrawal; another deposit reaching the address, before or after it retired, also shows as RETURN_ONLY. Such a deposit is returned directly, not through withdrawals: its direct_return reports the return, and RETURN_ONLY alone does not confirm a completed return. An EXPIRED QuickSwap whose dropped or replaced deposit confirms after all becomes HELD (see QuickSwapStatus.EXPIRED). Read again if the end user reports such a deposit or needs the final retirement time. True when `status` is terminal.",
+                "description": "True when `status` is terminal. Authoritative even for status values added later. The only terminal status change is EXPIRED to HELD if a dropped or replaced deposit confirms after all. Then is_terminal becomes false. If the QuickSwap has a deposit address, keep reading the QuickSwap until address_state is RETIRED, even when is_terminal is true. Read it again whenever the end user reports another deposit, even after retirement. Compare version and updated_at to detect the following changes. - address_retires_at can move later. - address_state can change to RETIRED. - Withdrawal tx_hash, amount and network_fee can be corrected for 24 hours after completion is recorded, at least 24 hours after terminal_at. For the RETURN of a non-consuming deposit, corrections are possible until that return settles instead. - New RETURN_ONLY deposits can appear even after address retirement. Follow direct_return for each one. Only RETURN_COMPLETED confirms the return, which is separate from withdrawals. - Confirmations on non-consuming deposits can rise even after 24 hours. - delivered_value_usd may first appear minutes after completion.",
                 "type": "boolean"
               },
               "quote": {
@@ -1401,7 +1428,7 @@
                 "x-poly-id-kind": "qs"
               },
               "terminalAt": {
-                "description": "When the QuickSwap ended; unset while not terminal. It is when the last decision that made status terminal was taken, never when that decision was observed. For a QuickSwap that ends on its withdrawals (COMPLETED, REFUNDED, RETURNED, or CLOSED with DESTINATION_BELOW_MINIMUM) it is the latest of: when its execution finished (execution.finished_at, when execution is present), when each of those withdrawals became final (finalized_at), and when a queued withdrawal was decided without being sent: left unsent (NOT_SENT), or removed from withdrawals because nothing remained to send. That decision can come after the others were paid. So a QuickSwap that ends with nothing sent ends when its execution finished, or at that later decision. The RETURN of a deposit other than the one that funded the QuickSwap (deposit_index) does not end it and can become final after terminal_at. With FUNDING_WINDOW_ENDED it is funding_expires_at (see EXPIRED). Set only when `is_terminal` is true.",
+                "description": "When the QuickSwap ended; unset while not terminal. It is when the last decision that made status terminal was taken, never when that decision was observed. For a QuickSwap that ends on its withdrawals (COMPLETED, REFUNDED, RETURNED, or CLOSED with DESTINATION_BELOW_MINIMUM) it is the latest of: when its execution finished (execution.finished_at, when execution is present), when each of those withdrawals became final (finalized_at), and when a queued withdrawal was decided without being sent: left unsent (NOT_SENT), or removed from withdrawals because nothing remained to send. That decision can come after the others were paid. So a QuickSwap that ends with nothing sent ends when its execution finished, or at that later decision. The RETURN of a deposit other than the one that funded the QuickSwap does not end it and can become final after terminal_at. With FUNDING_WINDOW_ENDED it is funding_expires_at (see EXPIRED). Set only when `is_terminal` is true.",
                 "format": "date-time",
                 "type": "string"
               },
@@ -1466,7 +1493,7 @@
                             "type": "string"
                           },
                           "sliceIntervalMs": {
-                            "description": "Interval between slices in milliseconds, from 10000 (10 seconds) up to duration_ms. The slice count is duration_ms / slice_interval_ms, rounded up.",
+                            "description": "Interval between slices in milliseconds, from 10000 (10 seconds) up to duration_ms. The slice count is duration_ms / slice_interval_ms, rounded down. The last slice also covers any remaining time.",
                             "pattern": "^[0-9]+$",
                             "type": "string"
                           }
@@ -1546,7 +1573,7 @@
                 "type": "string"
               },
               "withdrawals": {
-                "description": "Withdrawals, at most 50, oldest first by when each was created. Withdrawals created at the same time are ordered by role (WithdrawalRole value), then by deposit_index. Example: Empty when `status` is `AWAITING_DEPOSIT`.",
+                "description": "Withdrawals, at most 50, oldest first by when each was created. Withdrawals created at the same time are ordered by role (WithdrawalRole value), then by the order of their source deposits, oldest first. Example: Empty when `status` is `AWAITING_DEPOSIT`.",
                 "items": {
                   "additionalProperties": false,
                   "properties": {
@@ -1575,12 +1602,14 @@
                       ],
                       "type": "object"
                     },
-                    "depositIndex": {
-                      "description": "Index (Deposit.index) of the deposit whose funds this withdrawal moves. When deposits_truncated is true it can be 50 or more, a deposit not listed. Not stable across reads, like Deposit.index.",
-                      "format": "int64",
-                      "maximum": 4294967295,
-                      "minimum": 0,
-                      "type": "integer"
+                    "depositTxHash": {
+                      "description": "Source deposit's tx_hash in the source network's native text form. Together with deposit_tx_occurrence_index this identifies the deposit even when it falls outside the first 50 deposits. A payout names the deposit that funded the QuickSwap. A separate return names the deposit it returns. Both fields are unset when the withdrawal cannot be attributed to a single deposit or its source transaction is unknown.",
+                      "type": "string"
+                    },
+                    "depositTxOccurrenceIndex": {
+                      "description": "Source deposit's tx_occurrence_index, the output or log index within deposit_tx_hash. When the hash is present, an omitted index means zero.",
+                      "pattern": "^[0-9]+$",
+                      "type": "string"
                     },
                     "finalizedAt": {
                       "description": "When the withdrawal became final; unset until FINALIZED.",
@@ -1593,13 +1622,6 @@
                       "pattern": "^flow_[1-9A-HJ-NP-Za-km-z]+$",
                       "type": "string",
                       "x-poly-id-kind": "flow"
-                    },
-                    "index": {
-                      "description": "Zero-based position in the withdrawals list. Not stable: a withdrawal's position can change between reads, so do not use it as an identifier.",
-                      "format": "int64",
-                      "maximum": 4294967295,
-                      "minimum": 0,
-                      "type": "integer"
                     },
                     "memo": {
                       "description": "Recipient destination tag or memo; empty when the network uses none, and on a COMPLIANCE_TRANSFER.",
@@ -1648,7 +1670,7 @@
                       "type": "string"
                     },
                     "txHash": {
-                      "description": "Recipient-network transaction recorded for this withdrawal; empty until the transaction is committed on the recipient network. It can be corrected for 24 hours after the completion of the QuickSwap was recorded, never less than 24 hours after terminal_at, and is not updated after that. The RETURN of a deposit other than the one that funded the QuickSwap (deposit_index) can become final after the QuickSwap ended: its tx_hash, amount and network_fee are not tied to terminal_at and can be corrected only until that return is settled, shortly after it becomes final. For the authoritative, latest state of the transfer, read flow_id.",
+                      "description": "Recipient-network transaction recorded for this withdrawal; empty until the transaction is committed on the recipient network. It can be corrected for 24 hours after the completion of the QuickSwap was recorded, never less than 24 hours after terminal_at, and is not updated after that. The RETURN of a deposit other than the one that funded the QuickSwap can become final after the QuickSwap ended: its tx_hash, amount and network_fee are not tied to terminal_at and can be corrected only until that return is settled, shortly after it becomes final. For the authoritative, latest state of the transfer, read flow_id.",
                       "type": "string"
                     },
                     "unsentAmount": {
@@ -1786,7 +1808,7 @@
               },
               "deliveredValueUsd": {
                 "additionalProperties": false,
-                "description": "USD value of the destination payout before its withdrawal network fee, after service, broker and affiliate fees, at the payout amount when the value was recorded: usually the DESTINATION withdrawal's Withdrawal.amount plus its Withdrawal.network_fee, up to rounding to the token's smallest unit. A payout that did not pay and was sent again for another amount after the value was recorded keeps the value of the earlier amount: it is never repriced. For a completed QuickSwap, ExplorerQuickSwap.destination_valued_amount states the amount. At the live destination asset's USD price once the withdrawal is requested, in base units of 18 decimals, rounded down. Shown once that withdrawal is FINALIZED; unset for good when no current price valued the payout within minutes of its request or the payout predates USD values; never zero for unknown. Omitted when `status` is `AWAITING_DEPOSIT`.",
+                "description": "USD value of the destination payout before its withdrawal network fee, after service and broker fees and any affiliate fees or referral commission. The amount valued is the payout amount when the value was recorded, usually the DESTINATION withdrawal's Withdrawal.amount plus its Withdrawal.network_fee, up to rounding to the token's smallest unit. A payout that did not pay and was sent again for another amount after the value was recorded keeps the value of the earlier amount: it is never repriced. For a completed QuickSwap, ExplorerQuickSwap.destination_valued_amount states the amount. At the live destination asset's USD price once the withdrawal is requested, in base units of 18 decimals, rounded down. Shown once that withdrawal is FINALIZED; unset for good when no current price valued the payout within minutes of its request or the payout predates USD values; never zero for unknown. Omitted when `status` is `AWAITING_DEPOSIT`.",
                 "properties": {
                   "baseUnits": {
                     "description": "Unsigned integer amount in the token's smallest unit (for example satoshis or wei), as a decimal string without sign, exponent, separators or leading zeros; at most 78 digits.",
@@ -1814,7 +1836,7 @@
                     "type": "string"
                   },
                   "addressRetiresAt": {
-                    "description": "After this time the deposit address is retired, and a deposit sent to it later never executes. One that Polyester records on this QuickSwap is listed in deposits as RETURN_ONLY (DEPOSIT_ADDRESS_RETIRED): it is returned to return_address when it can be, and its direct_return reports whether it was. One the network refuses before Polyester records it is not listed in deposits, and nothing on any QuickSwap reports it or its return; report its transaction to Polyester broker support with the swap_id. For an unfunded address it equals funding_expires_at. If a devnet reset retires the address early, this field keeps its scheduled time and address_state is RETIRED. After a deposit is accepted it is provisional, a lower bound, until Polyester releases the deposit address, which can be shortly after the QuickSwap becomes terminal; from then on it is at least 7 days after all payouts finish. It only moves later, never earlier, and never before funding_expires_at.",
+                    "description": "Scheduled cutoff for retiring the deposit address. This time can pass before the address retires. Check address_state for RETIRED to confirm retirement. A deposit sent after retirement never executes. If Polyester records it on this QuickSwap, it appears in deposits as RETURN_ONLY with reason DEPOSIT_ADDRESS_RETIRED. It is returned to return_address when possible. See direct_return for its status. If the network refuses a deposit before Polyester records it, no QuickSwap shows the deposit or its return. Report the transaction to Polyester broker support with the swap_id. For an unfunded address, address_retires_at equals funding_expires_at. If a reset retires the address early, this field keeps its scheduled time and address_state is RETIRED. Resets apply to Devnet only. Mainnet is never reset. After a deposit is accepted it is provisional, a lower bound, until Polyester releases the deposit address, which can be shortly after the QuickSwap becomes terminal; from then on it is at least 7 days after all payouts finish. It only moves later, never earlier, and never before funding_expires_at.",
                     "format": "date-time",
                     "type": "string"
                   },
@@ -1827,7 +1849,7 @@
                     "description": "Current lifecycle state of the address."
                   },
                   "fundingExpiresAt": {
-                    "description": "Scheduled end of the funding window, fixed when the address is issued (currently 7 days after issued_at). A deposit can execute only if Polyester detects it before this time; detection time counts, not block time, and confirmations may finish later. A deposit detected at or after this time never executes; it is RETURN_ONLY, and so is a deposit observed after the address retired. For an unfunded address, address_retires_at equals this time, so there is no separate scheduled return period. Send deposits well before this time. A devnet reset can end an unfunded QuickSwap early. This timestamp stays unchanged.",
+                    "description": "Scheduled end of the funding window, fixed when the address is issued (currently 7 days after issued_at). A deposit can execute only if Polyester detects it before this time; detection time counts, not block time, and confirmations may finish later. A deposit detected at or after this time never executes; it is RETURN_ONLY, and so is a deposit observed after the address retired. For an unfunded address, address_retires_at equals this time, so there is no separate scheduled return period. Send deposits well before this time. A reset can end an unfunded QuickSwap early without changing this timestamp. Resets apply to Devnet only. Mainnet is never reset.",
                     "format": "date-time",
                     "type": "string"
                   },
@@ -1954,7 +1976,7 @@
                       "description": "What this deposit may do."
                     },
                     "flowId": {
-                      "description": "Public, URL-safe lifecycle flow identifier of this deposit, usable with GET /v1/chain/flows/{flow_id}; empty until the flow exists. Lifecycle flow amounts are 18-decimal unified units (amount_e18), not token base units.\n\nPublic ID with its kind prefix.",
+                      "description": "Public, URL-safe lifecycle flow identifier of this deposit, usable with GET /v1/chain/flows/{flow_id}; empty until the flow exists. Lifecycle flow amounts are 18-decimal unified units (amount_e18), not token base units. The flow of a deposit returned directly (direct_return) ends REFUNDED once direct_return is RETURN_COMPLETED, with the return transaction as its final step's transaction and no amount on that step. It stays open while the return is RETURN_PENDING or RETURN_HELD.\n\nPublic ID with its kind prefix.",
                       "example": "flow_C3CPq7c8PY",
                       "pattern": "^flow_[1-9A-HJ-NP-Za-km-z]+$",
                       "type": "string",
@@ -2123,7 +2145,7 @@
                   },
                   "outputAmount": {
                     "additionalProperties": false,
-                    "description": "Destination amount acquired so far after service, broker and affiliate fees and before withdrawal network fees, in destination token units. Zero for a bridge: its destination withdrawal pays the credit less its fees.",
+                    "description": "Destination amount acquired so far, in destination token units, after service and broker fees and any affiliate fees or referral commission, before withdrawal network fees. Zero for a bridge, whose destination withdrawal pays the credit less its fees.",
                     "properties": {
                       "baseUnits": {
                         "description": "Unsigned integer amount in the token's smallest unit (for example satoshis or wei), as a decimal string without sign, exponent, separators or leading zeros; at most 78 digits.",
@@ -2342,7 +2364,7 @@
                     "type": "string"
                   },
                   "totalSlices": {
-                    "description": "Planned slices: a market execution has one once it is planned; a TWAP has its slice count, duration_ms over slice_interval_ms rounded up. Zero until then, and for a bridge, which trades nothing.",
+                    "description": "Planned slices: a market execution has one once it is planned; a TWAP has its slice count, duration_ms over slice_interval_ms rounded down. Zero until then, and for a bridge, which trades nothing.",
                     "format": "int64",
                     "maximum": 4294967295,
                     "minimum": 0,
@@ -2390,7 +2412,7 @@
                     "type": "array"
                   },
                   "brokerBps": {
-                    "description": "Broker fee in basis points of what each leg receives, credited to the broker's default vault.",
+                    "description": "Requested broker fee in basis points of what each leg receives, before any referral discount and commission.",
                     "format": "int64",
                     "maximum": 4294967295,
                     "minimum": 0,
@@ -2405,7 +2427,7 @@
                 "type": "string"
               },
               "isTerminal": {
-                "description": "True when status is terminal; authoritative, including for status values added later. Polling can stop at a terminal status. A terminal status never changes. Shortly after it, address_retires_at can still move later, and withdrawal details can be corrected as documented on Withdrawal; another deposit reaching the address, before or after it retired, also shows as RETURN_ONLY. Such a deposit is returned directly, not through withdrawals: its direct_return reports the return, and RETURN_ONLY alone does not confirm a completed return. An EXPIRED QuickSwap whose dropped or replaced deposit confirms after all becomes HELD (see QuickSwapStatus.EXPIRED). Read again if the end user reports such a deposit or needs the final retirement time. True when `status` is terminal.",
+                "description": "True when `status` is terminal. Authoritative even for status values added later. The only terminal status change is EXPIRED to HELD if a dropped or replaced deposit confirms after all. Then is_terminal becomes false. If the QuickSwap has a deposit address, keep reading the QuickSwap until address_state is RETIRED, even when is_terminal is true. Read it again whenever the end user reports another deposit, even after retirement. Compare version and updated_at to detect the following changes. - address_retires_at can move later. - address_state can change to RETIRED. - Withdrawal tx_hash, amount and network_fee can be corrected for 24 hours after completion is recorded, at least 24 hours after terminal_at. For the RETURN of a non-consuming deposit, corrections are possible until that return settles instead. - New RETURN_ONLY deposits can appear even after address retirement. Follow direct_return for each one. Only RETURN_COMPLETED confirms the return, which is separate from withdrawals. - Confirmations on non-consuming deposits can rise even after 24 hours. - delivered_value_usd may first appear minutes after completion.",
                 "type": "boolean"
               },
               "quote": {
@@ -2752,7 +2774,7 @@
                 "x-poly-id-kind": "qs"
               },
               "terminalAt": {
-                "description": "When the QuickSwap ended; unset while not terminal. It is when the last decision that made status terminal was taken, never when that decision was observed. For a QuickSwap that ends on its withdrawals (COMPLETED, REFUNDED, RETURNED, or CLOSED with DESTINATION_BELOW_MINIMUM) it is the latest of: when its execution finished (execution.finished_at, when execution is present), when each of those withdrawals became final (finalized_at), and when a queued withdrawal was decided without being sent: left unsent (NOT_SENT), or removed from withdrawals because nothing remained to send. That decision can come after the others were paid. So a QuickSwap that ends with nothing sent ends when its execution finished, or at that later decision. The RETURN of a deposit other than the one that funded the QuickSwap (deposit_index) does not end it and can become final after terminal_at. With FUNDING_WINDOW_ENDED it is funding_expires_at (see EXPIRED). Set only when `is_terminal` is true.",
+                "description": "When the QuickSwap ended; unset while not terminal. It is when the last decision that made status terminal was taken, never when that decision was observed. For a QuickSwap that ends on its withdrawals (COMPLETED, REFUNDED, RETURNED, or CLOSED with DESTINATION_BELOW_MINIMUM) it is the latest of: when its execution finished (execution.finished_at, when execution is present), when each of those withdrawals became final (finalized_at), and when a queued withdrawal was decided without being sent: left unsent (NOT_SENT), or removed from withdrawals because nothing remained to send. That decision can come after the others were paid. So a QuickSwap that ends with nothing sent ends when its execution finished, or at that later decision. The RETURN of a deposit other than the one that funded the QuickSwap does not end it and can become final after terminal_at. With FUNDING_WINDOW_ENDED it is funding_expires_at (see EXPIRED). Set only when `is_terminal` is true.",
                 "format": "date-time",
                 "type": "string"
               },
@@ -2817,7 +2839,7 @@
                             "type": "string"
                           },
                           "sliceIntervalMs": {
-                            "description": "Interval between slices in milliseconds, from 10000 (10 seconds) up to duration_ms. The slice count is duration_ms / slice_interval_ms, rounded up.",
+                            "description": "Interval between slices in milliseconds, from 10000 (10 seconds) up to duration_ms. The slice count is duration_ms / slice_interval_ms, rounded down. The last slice also covers any remaining time.",
                             "pattern": "^[0-9]+$",
                             "type": "string"
                           }
@@ -2897,7 +2919,7 @@
                 "type": "string"
               },
               "withdrawals": {
-                "description": "Withdrawals, at most 50, oldest first by when each was created. Withdrawals created at the same time are ordered by role (WithdrawalRole value), then by deposit_index. Example: Empty when `status` is `AWAITING_DEPOSIT`.",
+                "description": "Withdrawals, at most 50, oldest first by when each was created. Withdrawals created at the same time are ordered by role (WithdrawalRole value), then by the order of their source deposits, oldest first. Example: Empty when `status` is `AWAITING_DEPOSIT`.",
                 "items": {
                   "additionalProperties": false,
                   "properties": {
@@ -2926,12 +2948,14 @@
                       ],
                       "type": "object"
                     },
-                    "depositIndex": {
-                      "description": "Index (Deposit.index) of the deposit whose funds this withdrawal moves. When deposits_truncated is true it can be 50 or more, a deposit not listed. Not stable across reads, like Deposit.index.",
-                      "format": "int64",
-                      "maximum": 4294967295,
-                      "minimum": 0,
-                      "type": "integer"
+                    "depositTxHash": {
+                      "description": "Source deposit's tx_hash in the source network's native text form. Together with deposit_tx_occurrence_index this identifies the deposit even when it falls outside the first 50 deposits. A payout names the deposit that funded the QuickSwap. A separate return names the deposit it returns. Both fields are unset when the withdrawal cannot be attributed to a single deposit or its source transaction is unknown.",
+                      "type": "string"
+                    },
+                    "depositTxOccurrenceIndex": {
+                      "description": "Source deposit's tx_occurrence_index, the output or log index within deposit_tx_hash. When the hash is present, an omitted index means zero.",
+                      "pattern": "^[0-9]+$",
+                      "type": "string"
                     },
                     "finalizedAt": {
                       "description": "When the withdrawal became final; unset until FINALIZED.",
@@ -2944,13 +2968,6 @@
                       "pattern": "^flow_[1-9A-HJ-NP-Za-km-z]+$",
                       "type": "string",
                       "x-poly-id-kind": "flow"
-                    },
-                    "index": {
-                      "description": "Zero-based position in the withdrawals list. Not stable: a withdrawal's position can change between reads, so do not use it as an identifier.",
-                      "format": "int64",
-                      "maximum": 4294967295,
-                      "minimum": 0,
-                      "type": "integer"
                     },
                     "memo": {
                       "description": "Recipient destination tag or memo; empty when the network uses none, and on a COMPLIANCE_TRANSFER.",
@@ -2999,7 +3016,7 @@
                       "type": "string"
                     },
                     "txHash": {
-                      "description": "Recipient-network transaction recorded for this withdrawal; empty until the transaction is committed on the recipient network. It can be corrected for 24 hours after the completion of the QuickSwap was recorded, never less than 24 hours after terminal_at, and is not updated after that. The RETURN of a deposit other than the one that funded the QuickSwap (deposit_index) can become final after the QuickSwap ended: its tx_hash, amount and network_fee are not tied to terminal_at and can be corrected only until that return is settled, shortly after it becomes final. For the authoritative, latest state of the transfer, read flow_id.",
+                      "description": "Recipient-network transaction recorded for this withdrawal; empty until the transaction is committed on the recipient network. It can be corrected for 24 hours after the completion of the QuickSwap was recorded, never less than 24 hours after terminal_at, and is not updated after that. The RETURN of a deposit other than the one that funded the QuickSwap can become final after the QuickSwap ended: its tx_hash, amount and network_fee are not tied to terminal_at and can be corrected only until that return is settled, shortly after it becomes final. For the authoritative, latest state of the transfer, read flow_id.",
                       "type": "string"
                     },
                     "unsentAmount": {
@@ -3137,7 +3154,7 @@
               },
               "deliveredValueUsd": {
                 "additionalProperties": false,
-                "description": "USD value of the destination payout before its withdrawal network fee, after service, broker and affiliate fees, at the payout amount when the value was recorded: usually the DESTINATION withdrawal's Withdrawal.amount plus its Withdrawal.network_fee, up to rounding to the token's smallest unit. A payout that did not pay and was sent again for another amount after the value was recorded keeps the value of the earlier amount: it is never repriced. For a completed QuickSwap, ExplorerQuickSwap.destination_valued_amount states the amount. At the live destination asset's USD price once the withdrawal is requested, in base units of 18 decimals, rounded down. Shown once that withdrawal is FINALIZED; unset for good when no current price valued the payout within minutes of its request or the payout predates USD values; never zero for unknown. Omitted when `status` is `AWAITING_DEPOSIT`.",
+                "description": "USD value of the destination payout before its withdrawal network fee, after service and broker fees and any affiliate fees or referral commission. The amount valued is the payout amount when the value was recorded, usually the DESTINATION withdrawal's Withdrawal.amount plus its Withdrawal.network_fee, up to rounding to the token's smallest unit. A payout that did not pay and was sent again for another amount after the value was recorded keeps the value of the earlier amount: it is never repriced. For a completed QuickSwap, ExplorerQuickSwap.destination_valued_amount states the amount. At the live destination asset's USD price once the withdrawal is requested, in base units of 18 decimals, rounded down. Shown once that withdrawal is FINALIZED; unset for good when no current price valued the payout within minutes of its request or the payout predates USD values; never zero for unknown. Omitted when `status` is `AWAITING_DEPOSIT`.",
                 "properties": {
                   "baseUnits": {
                     "description": "Unsigned integer amount in the token's smallest unit (for example satoshis or wei), as a decimal string without sign, exponent, separators or leading zeros; at most 78 digits.",
@@ -3165,7 +3182,7 @@
                     "type": "string"
                   },
                   "addressRetiresAt": {
-                    "description": "After this time the deposit address is retired, and a deposit sent to it later never executes. One that Polyester records on this QuickSwap is listed in deposits as RETURN_ONLY (DEPOSIT_ADDRESS_RETIRED): it is returned to return_address when it can be, and its direct_return reports whether it was. One the network refuses before Polyester records it is not listed in deposits, and nothing on any QuickSwap reports it or its return; report its transaction to Polyester broker support with the swap_id. For an unfunded address it equals funding_expires_at. If a devnet reset retires the address early, this field keeps its scheduled time and address_state is RETIRED. After a deposit is accepted it is provisional, a lower bound, until Polyester releases the deposit address, which can be shortly after the QuickSwap becomes terminal; from then on it is at least 7 days after all payouts finish. It only moves later, never earlier, and never before funding_expires_at.",
+                    "description": "Scheduled cutoff for retiring the deposit address. This time can pass before the address retires. Check address_state for RETIRED to confirm retirement. A deposit sent after retirement never executes. If Polyester records it on this QuickSwap, it appears in deposits as RETURN_ONLY with reason DEPOSIT_ADDRESS_RETIRED. It is returned to return_address when possible. See direct_return for its status. If the network refuses a deposit before Polyester records it, no QuickSwap shows the deposit or its return. Report the transaction to Polyester broker support with the swap_id. For an unfunded address, address_retires_at equals funding_expires_at. If a reset retires the address early, this field keeps its scheduled time and address_state is RETIRED. Resets apply to Devnet only. Mainnet is never reset. After a deposit is accepted it is provisional, a lower bound, until Polyester releases the deposit address, which can be shortly after the QuickSwap becomes terminal; from then on it is at least 7 days after all payouts finish. It only moves later, never earlier, and never before funding_expires_at.",
                     "format": "date-time",
                     "type": "string"
                   },
@@ -3178,7 +3195,7 @@
                     "description": "Current lifecycle state of the address."
                   },
                   "fundingExpiresAt": {
-                    "description": "Scheduled end of the funding window, fixed when the address is issued (currently 7 days after issued_at). A deposit can execute only if Polyester detects it before this time; detection time counts, not block time, and confirmations may finish later. A deposit detected at or after this time never executes; it is RETURN_ONLY, and so is a deposit observed after the address retired. For an unfunded address, address_retires_at equals this time, so there is no separate scheduled return period. Send deposits well before this time. A devnet reset can end an unfunded QuickSwap early. This timestamp stays unchanged.",
+                    "description": "Scheduled end of the funding window, fixed when the address is issued (currently 7 days after issued_at). A deposit can execute only if Polyester detects it before this time; detection time counts, not block time, and confirmations may finish later. A deposit detected at or after this time never executes; it is RETURN_ONLY, and so is a deposit observed after the address retired. For an unfunded address, address_retires_at equals this time, so there is no separate scheduled return period. Send deposits well before this time. A reset can end an unfunded QuickSwap early without changing this timestamp. Resets apply to Devnet only. Mainnet is never reset.",
                     "format": "date-time",
                     "type": "string"
                   },
@@ -3305,7 +3322,7 @@
                       "description": "What this deposit may do."
                     },
                     "flowId": {
-                      "description": "Public, URL-safe lifecycle flow identifier of this deposit, usable with GET /v1/chain/flows/{flow_id}; empty until the flow exists. Lifecycle flow amounts are 18-decimal unified units (amount_e18), not token base units.\n\nPublic ID with its kind prefix.",
+                      "description": "Public, URL-safe lifecycle flow identifier of this deposit, usable with GET /v1/chain/flows/{flow_id}; empty until the flow exists. Lifecycle flow amounts are 18-decimal unified units (amount_e18), not token base units. The flow of a deposit returned directly (direct_return) ends REFUNDED once direct_return is RETURN_COMPLETED, with the return transaction as its final step's transaction and no amount on that step. It stays open while the return is RETURN_PENDING or RETURN_HELD.\n\nPublic ID with its kind prefix.",
                       "example": "flow_C3CPq7c8PY",
                       "pattern": "^flow_[1-9A-HJ-NP-Za-km-z]+$",
                       "type": "string",
@@ -3474,7 +3491,7 @@
                   },
                   "outputAmount": {
                     "additionalProperties": false,
-                    "description": "Destination amount acquired so far after service, broker and affiliate fees and before withdrawal network fees, in destination token units. Zero for a bridge: its destination withdrawal pays the credit less its fees.",
+                    "description": "Destination amount acquired so far, in destination token units, after service and broker fees and any affiliate fees or referral commission, before withdrawal network fees. Zero for a bridge, whose destination withdrawal pays the credit less its fees.",
                     "properties": {
                       "baseUnits": {
                         "description": "Unsigned integer amount in the token's smallest unit (for example satoshis or wei), as a decimal string without sign, exponent, separators or leading zeros; at most 78 digits.",
@@ -3693,7 +3710,7 @@
                     "type": "string"
                   },
                   "totalSlices": {
-                    "description": "Planned slices: a market execution has one once it is planned; a TWAP has its slice count, duration_ms over slice_interval_ms rounded up. Zero until then, and for a bridge, which trades nothing.",
+                    "description": "Planned slices: a market execution has one once it is planned; a TWAP has its slice count, duration_ms over slice_interval_ms rounded down. Zero until then, and for a bridge, which trades nothing.",
                     "format": "int64",
                     "maximum": 4294967295,
                     "minimum": 0,
@@ -3741,7 +3758,7 @@
                     "type": "array"
                   },
                   "brokerBps": {
-                    "description": "Broker fee in basis points of what each leg receives, credited to the broker's default vault.",
+                    "description": "Requested broker fee in basis points of what each leg receives, before any referral discount and commission.",
                     "format": "int64",
                     "maximum": 4294967295,
                     "minimum": 0,
@@ -3756,7 +3773,7 @@
                 "type": "string"
               },
               "isTerminal": {
-                "description": "True when status is terminal; authoritative, including for status values added later. Polling can stop at a terminal status. A terminal status never changes. Shortly after it, address_retires_at can still move later, and withdrawal details can be corrected as documented on Withdrawal; another deposit reaching the address, before or after it retired, also shows as RETURN_ONLY. Such a deposit is returned directly, not through withdrawals: its direct_return reports the return, and RETURN_ONLY alone does not confirm a completed return. An EXPIRED QuickSwap whose dropped or replaced deposit confirms after all becomes HELD (see QuickSwapStatus.EXPIRED). Read again if the end user reports such a deposit or needs the final retirement time. True when `status` is terminal.",
+                "description": "True when `status` is terminal. Authoritative even for status values added later. The only terminal status change is EXPIRED to HELD if a dropped or replaced deposit confirms after all. Then is_terminal becomes false. If the QuickSwap has a deposit address, keep reading the QuickSwap until address_state is RETIRED, even when is_terminal is true. Read it again whenever the end user reports another deposit, even after retirement. Compare version and updated_at to detect the following changes. - address_retires_at can move later. - address_state can change to RETIRED. - Withdrawal tx_hash, amount and network_fee can be corrected for 24 hours after completion is recorded, at least 24 hours after terminal_at. For the RETURN of a non-consuming deposit, corrections are possible until that return settles instead. - New RETURN_ONLY deposits can appear even after address retirement. Follow direct_return for each one. Only RETURN_COMPLETED confirms the return, which is separate from withdrawals. - Confirmations on non-consuming deposits can rise even after 24 hours. - delivered_value_usd may first appear minutes after completion.",
                 "type": "boolean"
               },
               "quote": {
@@ -4103,7 +4120,7 @@
                 "x-poly-id-kind": "qs"
               },
               "terminalAt": {
-                "description": "When the QuickSwap ended; unset while not terminal. It is when the last decision that made status terminal was taken, never when that decision was observed. For a QuickSwap that ends on its withdrawals (COMPLETED, REFUNDED, RETURNED, or CLOSED with DESTINATION_BELOW_MINIMUM) it is the latest of: when its execution finished (execution.finished_at, when execution is present), when each of those withdrawals became final (finalized_at), and when a queued withdrawal was decided without being sent: left unsent (NOT_SENT), or removed from withdrawals because nothing remained to send. That decision can come after the others were paid. So a QuickSwap that ends with nothing sent ends when its execution finished, or at that later decision. The RETURN of a deposit other than the one that funded the QuickSwap (deposit_index) does not end it and can become final after terminal_at. With FUNDING_WINDOW_ENDED it is funding_expires_at (see EXPIRED). Set only when `is_terminal` is true.",
+                "description": "When the QuickSwap ended; unset while not terminal. It is when the last decision that made status terminal was taken, never when that decision was observed. For a QuickSwap that ends on its withdrawals (COMPLETED, REFUNDED, RETURNED, or CLOSED with DESTINATION_BELOW_MINIMUM) it is the latest of: when its execution finished (execution.finished_at, when execution is present), when each of those withdrawals became final (finalized_at), and when a queued withdrawal was decided without being sent: left unsent (NOT_SENT), or removed from withdrawals because nothing remained to send. That decision can come after the others were paid. So a QuickSwap that ends with nothing sent ends when its execution finished, or at that later decision. The RETURN of a deposit other than the one that funded the QuickSwap does not end it and can become final after terminal_at. With FUNDING_WINDOW_ENDED it is funding_expires_at (see EXPIRED). Set only when `is_terminal` is true.",
                 "format": "date-time",
                 "type": "string"
               },
@@ -4168,7 +4185,7 @@
                             "type": "string"
                           },
                           "sliceIntervalMs": {
-                            "description": "Interval between slices in milliseconds, from 10000 (10 seconds) up to duration_ms. The slice count is duration_ms / slice_interval_ms, rounded up.",
+                            "description": "Interval between slices in milliseconds, from 10000 (10 seconds) up to duration_ms. The slice count is duration_ms / slice_interval_ms, rounded down. The last slice also covers any remaining time.",
                             "pattern": "^[0-9]+$",
                             "type": "string"
                           }
@@ -4248,7 +4265,7 @@
                 "type": "string"
               },
               "withdrawals": {
-                "description": "Withdrawals, at most 50, oldest first by when each was created. Withdrawals created at the same time are ordered by role (WithdrawalRole value), then by deposit_index. Example: Empty when `status` is `AWAITING_DEPOSIT`.",
+                "description": "Withdrawals, at most 50, oldest first by when each was created. Withdrawals created at the same time are ordered by role (WithdrawalRole value), then by the order of their source deposits, oldest first. Example: Empty when `status` is `AWAITING_DEPOSIT`.",
                 "items": {
                   "additionalProperties": false,
                   "properties": {
@@ -4277,12 +4294,14 @@
                       ],
                       "type": "object"
                     },
-                    "depositIndex": {
-                      "description": "Index (Deposit.index) of the deposit whose funds this withdrawal moves. When deposits_truncated is true it can be 50 or more, a deposit not listed. Not stable across reads, like Deposit.index.",
-                      "format": "int64",
-                      "maximum": 4294967295,
-                      "minimum": 0,
-                      "type": "integer"
+                    "depositTxHash": {
+                      "description": "Source deposit's tx_hash in the source network's native text form. Together with deposit_tx_occurrence_index this identifies the deposit even when it falls outside the first 50 deposits. A payout names the deposit that funded the QuickSwap. A separate return names the deposit it returns. Both fields are unset when the withdrawal cannot be attributed to a single deposit or its source transaction is unknown.",
+                      "type": "string"
+                    },
+                    "depositTxOccurrenceIndex": {
+                      "description": "Source deposit's tx_occurrence_index, the output or log index within deposit_tx_hash. When the hash is present, an omitted index means zero.",
+                      "pattern": "^[0-9]+$",
+                      "type": "string"
                     },
                     "finalizedAt": {
                       "description": "When the withdrawal became final; unset until FINALIZED.",
@@ -4295,13 +4314,6 @@
                       "pattern": "^flow_[1-9A-HJ-NP-Za-km-z]+$",
                       "type": "string",
                       "x-poly-id-kind": "flow"
-                    },
-                    "index": {
-                      "description": "Zero-based position in the withdrawals list. Not stable: a withdrawal's position can change between reads, so do not use it as an identifier.",
-                      "format": "int64",
-                      "maximum": 4294967295,
-                      "minimum": 0,
-                      "type": "integer"
                     },
                     "memo": {
                       "description": "Recipient destination tag or memo; empty when the network uses none, and on a COMPLIANCE_TRANSFER.",
@@ -4350,7 +4362,7 @@
                       "type": "string"
                     },
                     "txHash": {
-                      "description": "Recipient-network transaction recorded for this withdrawal; empty until the transaction is committed on the recipient network. It can be corrected for 24 hours after the completion of the QuickSwap was recorded, never less than 24 hours after terminal_at, and is not updated after that. The RETURN of a deposit other than the one that funded the QuickSwap (deposit_index) can become final after the QuickSwap ended: its tx_hash, amount and network_fee are not tied to terminal_at and can be corrected only until that return is settled, shortly after it becomes final. For the authoritative, latest state of the transfer, read flow_id.",
+                      "description": "Recipient-network transaction recorded for this withdrawal; empty until the transaction is committed on the recipient network. It can be corrected for 24 hours after the completion of the QuickSwap was recorded, never less than 24 hours after terminal_at, and is not updated after that. The RETURN of a deposit other than the one that funded the QuickSwap can become final after the QuickSwap ended: its tx_hash, amount and network_fee are not tied to terminal_at and can be corrected only until that return is settled, shortly after it becomes final. For the authoritative, latest state of the transfer, read flow_id.",
                       "type": "string"
                     },
                     "unsentAmount": {
@@ -4431,14 +4443,14 @@
             "type": "array"
           },
           "brokerBps": {
-            "description": "Broker fee in basis points of what each leg receives, charged on top of the service fee and credited to the broker's default vault; 0 for none, at most 300. broker_bps and the affiliates' bps total at most 300.",
+            "description": "Requested broker fee in basis points of what each leg receives, on top of the service fee, before any referral discount and commission. Zero for none. broker_bps and the affiliates' bps total at most 300.",
             "format": "int64",
             "maximum": 300,
             "minimum": 0,
             "type": "integer"
           },
           "referralCode": {
-            "description": "Optional referral partner code, as CreateQuickSwapRequest.referral_code: at most 64 bytes.",
+            "description": "Optional referral partner code, as CreateQuickSwapRequest.referral_code. Input is case-insensitive and limited to 64 bytes. After trimming surrounding whitespace and lowercasing, a valid code has 4 to 16 ASCII characters (a-z, 0-9 and single hyphens) and starts and ends with a letter or digit.",
             "type": "string"
           },
           "refundZippedAssetId": {
@@ -4514,7 +4526,7 @@
                         "type": "string"
                       },
                       "sliceIntervalMs": {
-                        "description": "Interval between slices in milliseconds, from 10000 (10 seconds) up to duration_ms. The slice count is duration_ms / slice_interval_ms, rounded up.",
+                        "description": "Interval between slices in milliseconds, from 10000 (10 seconds) up to duration_ms. The slice count is duration_ms / slice_interval_ms, rounded down. The last slice also covers any remaining time.",
                         "pattern": "^[0-9]+$",
                         "type": "string"
                       }
@@ -4891,7 +4903,7 @@
         "type": "string",
         "x-poly-enum-descriptions": {
           "ACTIVE": "The address accepts the first eligible deposit.",
-          "REFUND_MODE": "Entered on the first confirmed deposit. Any further deposit is returned or held and never executes. Ends at address_retires_at. An address that expires unfunded goes from ACTIVE straight to RETIRED.",
+          "REFUND_MODE": "A funded address stays in REFUND_MODE from the first confirmed deposit until it retires, usually after the QuickSwap becomes terminal. Its state then changes to RETIRED, which can be at or after address_retires_at. Further deposits recorded in REFUND_MODE are RETURN_ONLY and never execute. They are returned or held. See direct_return for their status. An address that expires unfunded goes from ACTIVE straight to RETIRED.",
           "RETIRED": "A deposit recorded after the address retires is RETURN_ONLY with reason DEPOSIT_ADDRESS_RETIRED. It is returned directly to return_address when possible. See direct_return for its return status."
         }
       },
@@ -4992,9 +5004,9 @@
         "type": "string",
         "x-poly-enum-descriptions": {
           "AFFILIATE": "Affiliate fee of one trading leg, one affiliate's bps of what the leg receives, credited to that affiliate vault. Each affiliate has one per leg; on a bridge one, on the credited amount, charged at payout.",
-          "BROKER": "Broker fee of one trading leg, the request's broker_bps of what the leg receives, credited to the broker's default vault. A two-leg route has one per leg; a bridge has one, on the credited amount, charged at payout.",
+          "BROKER": "Fee credited to the broker's default vault. The rate is the requested broker_bps less any referral discount and commission. It applies to what each trading leg receives or, on a bridge, to the credited deposit at payout.",
           "DEPOSIT_NETWORK": "Network fee withheld from the deposit before it is credited. A quote shows an estimate; the fee withheld is the network's fee when the deposit arrives; Deposit.network_fee reports the fee recorded.",
-          "REFERRAL": "Referral commission of one trading leg: the referral partner's commission_bps (ReferralPricing) of what the leg receives, credited to the partner. It comes out of the broker fee and adds nothing to what the end user pays. Only a request with a referral_code has one; it never appears with AFFILIATE fees. On a bridge one, on the credited amount, charged at payout.",
+          "REFERRAL": "Referral commission of one trading leg: the referral partner's commission_bps (ReferralPricing) of what the leg receives, credited to the partner. It comes out of the requested broker fee at no extra cost to the end user. It applies only with a referral_code and never appears with AFFILIATE fees. A bridge charges it on the credited amount at payout.",
           "REFUND_NETWORK": "Estimated network fee withheld from a REFUND of unconverted intermediate asset on the refund route (refund_zipped_asset_id). Contingent: charged only if intermediate funds are refunded.",
           "RETURN_NETWORK": "Estimated network fee withheld from a RETURN of untraded source funds on the source route. Contingent: charged only if funds are returned. It does not price the direct return (Deposit.direct_return) of a RETURN_ONLY deposit that was never credited, with reason DEPOSIT_ADDRESS_ALREADY_USED, DEPOSIT_ADDRESS_RETIRED or LATE_DEPOSIT; see QuickSwapQuote.contingent_fees.",
           "SERVICE": "Service fee of one trading leg, credited to Polyester, in basis points of what the leg receives: the leg's pair fee, capped by any fee ceiling agreed with the broker. A two-leg route has one per leg. On a bridge, the one bridge fee, capped the same way, in basis points of the credited amount, charged at payout.",
@@ -5034,13 +5046,13 @@
           "DEPOSIT_ABOVE_MAXIMUM": "The deposit is above max_deposit_amount, or above the largest order the route's market accepts. It is not executed: it is returned to return_address, and the QuickSwap shows RETURNING and RETURNED with this reason.",
           "DEPOSIT_ADDRESS_ALREADY_USED": "The address already accepted its one eligible deposit; this deposit is returned to return_address and never executes.",
           "DEPOSIT_ADDRESS_CONFLICT": "The QuickSwap could not be issued a deposit address and never gets one: it is EXPIRED without deposit_instructions, and nothing can be deposited to it. Create a new QuickSwap with a new idempotency key, and report the swap_id to Polyester broker support.",
-          "DEPOSIT_ADDRESS_NOT_ISSUED": "The address had not been issued when this deposit was observed; it never executes.",
+          "DEPOSIT_ADDRESS_NOT_ISSUED": "The address had not been issued when this deposit was observed. The deposit never executes and normally appears on no QuickSwap. There is no automatic return because the address has no return_address. The sender should report the transaction to Polyester broker support.",
           "DEPOSIT_ADDRESS_RETIRED": "The address was retired when this deposit was observed. The deposit is RETURN_ONLY: it never executes and is returned directly to return_address when it can be; direct_return reports the return.",
           "DEPOSIT_BELOW_MINIMUM": "The deposit is below the published min_deposit_amount, or its credit after the deposit network fee is below the smallest order the route's market accepts or, for a bridge, below one base unit of the destination token. It is not executed: it is returned to return_address, and the QuickSwap shows RETURNING and RETURNED with this reason. When that return is below the withdrawal minimum of its asset and network, no withdrawal is made: the QuickSwap ends RETURNED with REFUND_BELOW_MINIMUM, its return withdrawal NOT_SENT, and the deposit keeps this reason. Only a deposit that reaches the source network's minimum deposit (AssetChainVariant.deposit_min_amount) is returned; one below it is not detected and never appears on the QuickSwap. A deposit that cannot be returned on the network it was received on is held (HELD with this reason); the broker contacts Polyester broker support with the swap_id.",
           "DESTINATION_BELOW_MINIMUM": "The actual destination output was below the route's configured withdrawal minimum at the end of execution. Its withdrawal is NOT_SENT. Payable refunds and returns continue independently.",
-          "ENVIRONMENT_RESET": "The swap was ended by a scheduled environment reset before it settled; any funds received stay on the account for recovery.",
+          "ENVIRONMENT_RESET": "A scheduled environment reset ended the QuickSwap before settlement. A reset can happen on any network, and it is announced in advance. For an uncredited deposit marked RETURN_ONLY, only RETURN_COMPLETED in direct_return confirms a return to return_address. Polyester holds funds already credited. To recover them, contact Polyester broker support with the swap_id.",
           "EXECUTION_DEADLINE_REACHED": "The execution deadline passed before all input executed; untraded funds are refunded or returned. Shown while EXECUTING once the deadline ended trading, and on the payout statuses that follow.",
-          "FUNDING_WINDOW_ENDED": "The funding window ended without an eligible deposit. A devnet reset can end the window early.",
+          "FUNDING_WINDOW_ENDED": "The funding window ended without an eligible deposit. A reset can end the window early. Resets apply to Devnet only. Mainnet is never reset.",
           "INSUFFICIENT_LIQUIDITY": "Available liquidity did not fill an order at its protected price; untraded input or intermediate funds are returned or refunded. Shown on the payout statuses that follow, including COMPLETED when a partly traded swap refunded the rest. A trade failure reason (this one or ORDER_REJECTED) is used only when the execution ended without another reason, such as EXECUTION_DEADLINE_REACHED or PROTECTION_NOT_MET; it is then the first slice in schedule order whose reason or carry_reason is INSUFFICIENT_LIQUIDITY or ORDER_REJECTED, the reason before the carry_reason within a slice.",
           "INTERMEDIATE_BELOW_MINIMUM": "On a two-leg route, intermediate funds were below the smallest order the second leg's market accepts, so they could not be converted to the destination asset; they are refunded to refund_address. Shown on the payout statuses that follow.",
           "LATE_DEPOSIT": "The deposit arrived after its funding window, as the platform determines it. A RETURN_ONLY deposit with this reason that was never credited (credited_at unset) is returned directly to return_address (Deposit.direct_return); a credited one is returned through a RETURN withdrawal.",
@@ -5080,19 +5092,19 @@
         "x-poly-enum-descriptions": {
           "ALLOCATING": "The quote is fixed and the deposit address is being allocated. After ADDRESS_UNAVAILABLE, allocation continues automatically until an address frees up; the wait has no fixed bound.",
           "AWAITING_DEPOSIT": "Quote and deposit address allocated; waiting for the first eligible deposit before funding_expires_at.",
-          "CLOSED": "Terminal: with DESTINATION_BELOW_MINIMUM, destination output was below the configured withdrawal minimum and no withdrawal was sent. With SOURCE_SCREENING_BLOCKED, Zipper's compliance team transferred the blocked deposit to an address of its choosing on the deposit's network. Its one withdrawal is that COMPLIANCE_TRANSFER, FINALIZED. With ENVIRONMENT_RESET, the swap ended before settlement and any funds received stay on the account for recovery.",
-          "COMPLETED": "Terminal: every withdrawal is final and the destination was paid.",
+          "CLOSED": "Terminal: with DESTINATION_BELOW_MINIMUM, destination output was below the configured withdrawal minimum and no withdrawal was sent. With SOURCE_SCREENING_BLOCKED, Zipper's compliance team transferred the blocked deposit to an address of its choosing on the deposit's network. Its one withdrawal is that COMPLIANCE_TRANSFER, FINALIZED. With ENVIRONMENT_RESET, a scheduled reset ended the QuickSwap before settlement. Resets apply to Devnet only. Mainnet is never reset. For an uncredited deposit marked RETURN_ONLY, only RETURN_COMPLETED in direct_return confirms a return to return_address. Polyester holds funds already credited. To recover them, contact Polyester broker support with the swap_id.",
+          "COMPLETED": "Terminal: every withdrawal of the QuickSwap's own funds is final and the destination was paid. A RETURN of another deposit can still be live.",
           "CONFIRMING": "Waiting for source confirmations and deposit validation before credit.",
           "CREDITED": "The deposit is credited; execution is starting.",
           "EXECUTING": "The credited deposit is being traded.",
-          "EXPIRED": "Terminal: the funding window ended without an eligible deposit (FUNDING_WINDOW_ENDED), or the QuickSwap never got a deposit address (DEPOSIT_ADDRESS_CONFLICT). With FUNDING_WINDOW_ENDED, terminal_at is funding_expires_at, including after a dropped or replaced deposit. If a devnet reset ends an unfunded QuickSwap early, terminal_at is the reset time and the address is RETIRED. If a dropped or replaced deposit confirms after all, its funds are held for review: the QuickSwap becomes HELD, with that deposit ON_HOLD, the one change of a terminal status.",
+          "EXPIRED": "Terminal: the funding window ended without an eligible deposit (FUNDING_WINDOW_ENDED), or the QuickSwap never got a deposit address (DEPOSIT_ADDRESS_CONFLICT). With FUNDING_WINDOW_ENDED, terminal_at is funding_expires_at, including after a dropped or replaced deposit. If that deposit confirms after all, the QuickSwap becomes HELD with the deposit ON_HOLD for review. This is the only terminal status change. If a reset ends an unfunded QuickSwap early, terminal_at is the reset time and the address is RETIRED. Resets apply to Devnet only. Mainnet is never reset.",
           "HELD": "Funds are held for review. Not terminal: review resumes the QuickSwap or returns the funds, or, for SOURCE_SCREENING_BLOCKED, the QuickSwap can end CLOSED. reason says why when a specific reason applies, else it is REASON_UNSPECIFIED. The broker contacts Polyester broker support with the swap_id.",
           "PAYING_OUT": "Execution finished with destination output; withdrawals, including any partial refund or return, are in progress.",
           "PREPARING_DEPOSIT": "The deposit is being prepared for credit. Retries keep this status.",
-          "REFUNDED": "Terminal: every withdrawal is final and the intermediate asset was refunded, or its refund was below the minimum with no payable role.",
+          "REFUNDED": "Terminal: every withdrawal of the QuickSwap's own funds is final and the intermediate asset was refunded, or its refund was below the minimum with no payable role. A RETURN of another deposit can still be live.",
           "REFUNDING": "A two-leg route produced no destination output; the intermediate asset is being refunded to refund_address.",
           "REJECTED": "Terminal: the source wallet supplied in the request failed risk screening (SOURCE_WALLET_SCREENING_FAILED). The QuickSwap never gets a deposit address, and every repeat of its create request returns SOURCE_WALLET_REJECTED with its swap_id.",
-          "RETURNED": "Terminal: every withdrawal is final and the source funds were returned, or their return was below the minimum with no payable role or refund.",
+          "RETURNED": "Terminal: every withdrawal of the QuickSwap's own funds is final and the source funds were returned, or their return was below the minimum with no payable role or refund. A RETURN of another deposit can still be live.",
           "RETURNING": "Nothing was traded or the deposit was not accepted; the source funds are being returned to return_address.",
           "WAITING_FOR_CAPACITY": "An eligible deposit arrived and is safe; waiting for processing capacity. Processing resumes automatically when capacity frees up; the wait has no fixed bound."
         }
@@ -5135,7 +5147,7 @@
         "x-poly-enum-descriptions": {
           "FAILED": "Failed, or held for review; the broker contacts Polyester broker support with the swap_id. For a withdrawal of the consuming deposit's funds, the QuickSwap is HELD (WITHDRAWAL_FAILED).",
           "FINALIZED": "Final on the recipient's network.",
-          "NOT_SENT": "Final: no transaction was or will be made for this withdrawal, because its amount was below the withdrawal minimum of its asset and network (DESTINATION_BELOW_MINIMUM or REFUND_BELOW_MINIMUM); unsent_amount is that amount in whole token units.",
+          "NOT_SENT": "Final: no transaction was or will be made for this withdrawal, because its amount was below the withdrawal minimum of its asset and network (DESTINATION_BELOW_MINIMUM or REFUND_BELOW_MINIMUM). unsent_amount is a TokenAmount in base units with decimals, rounded down to the token's smallest unit.",
           "QUEUED": "Approved and waiting to be submitted.",
           "SUBMITTED": "Submitted to the recipient's network; not yet final."
         }
@@ -5187,21 +5199,17 @@
           "content": {
             "application/json": {
               "example": {
-                "brokerBps": 300,
-                "destinationAddress": "0x3333333333333333333333333333333333333333",
-                "destinationMemo": "value",
+                "brokerBps": 5,
+                "destinationAddress": "r3LJYUkzvP9DQFL39Q8GYMKnZbyYQ3uGj3",
+                "destinationMemo": "482913",
                 "idempotencyKey": "idem_01J5EXAMPLE0000000000000",
-                "referralCode": "value",
-                "refundAddress": "value",
-                "refundMemo": "value",
-                "refundZippedAssetId": 100,
-                "returnAddress": "value",
-                "returnMemo": "value",
-                "sourceWallet": "value",
+                "referralCode": "atlas-5",
+                "returnAddress": "0x1111111111111111111111111111111111111111",
+                "sourceWallet": "0x1111111111111111111111111111111111111111",
                 "terms": {
                   "amount": {
-                    "baseUnits": "1000000",
-                    "decimals": 6
+                    "baseUnits": "1000000000000000000",
+                    "decimals": 18
                   },
                   "basis": "SOURCE_AMOUNT",
                   "destinationZippedAssetId": 101,
@@ -5227,120 +5235,87 @@
               "application/json": {
                 "example": {
                   "quickSwap": {
-                    "chargedFees": [
-                      {
-                        "accountId": "acc_4Rh4iXdT",
-                        "amount": {
-                          "baseUnits": "1000000",
-                          "decimals": 6
-                        },
-                        "assetId": 100,
-                        "kind": "SERVICE",
-                        "valueUsd": {
-                          "baseUnits": "1000000",
-                          "decimals": 6
-                        }
-                      }
-                    ],
                     "createdAt": "2025-01-01T00:00:00Z",
                     "depositInstructions": {
-                      "address": "0x3333333333333333333333333333333333333333",
-                      "addressRetiresAt": "2025-01-01T00:00:00Z",
+                      "address": "0x7777777777777777777777777777777777777777",
+                      "addressRetiresAt": "2025-01-08T00:00:00Z",
                       "addressState": "ACTIVE",
-                      "fundingExpiresAt": "2025-01-01T00:00:00Z",
+                      "fundingExpiresAt": "2025-01-08T00:00:00Z",
                       "issuedAt": "2025-01-01T00:00:00Z",
-                      "memo": "value",
-                      "minNativeGasLimit": "1",
                       "zippedAssetId": 100
                     },
-                    "depositedValueUsd": {
-                      "baseUnits": "1000000",
-                      "decimals": 6
-                    },
                     "depositsTruncated": false,
-                    "destinationAddress": "0x3333333333333333333333333333333333333333",
-                    "destinationMemo": "value",
+                    "destinationAddress": "r3LJYUkzvP9DQFL39Q8GYMKnZbyYQ3uGj3",
+                    "destinationMemo": "482913",
                     "feeScheduleVersion": "1",
                     "fees": {
-                      "affiliates": [
-                        {
-                          "accountId": "acc_4Rh4iXdT",
-                          "bps": 1
-                        }
-                      ],
-                      "brokerBps": 1
+                      "brokerBps": 5
                     },
                     "idempotencyKey": "idem_01J5EXAMPLE0000000000000",
                     "isTerminal": false,
                     "quote": {
                       "contingentFees": [
                         {
-                          "accountId": "acc_4Rh4iXdT",
                           "amount": {
-                            "baseUnits": "1000000",
-                            "decimals": 6
+                            "baseUnits": "0",
+                            "decimals": 18
                           },
-                          "bps": 1,
-                          "kind": "SERVICE",
+                          "bps": 0,
+                          "kind": "RETURN_NETWORK",
                           "zippedAssetId": 100
                         }
                       ],
                       "depositAmount": {
-                        "baseUnits": "1000000",
-                        "decimals": 6
+                        "baseUnits": "1000000000000000000",
+                        "decimals": 18
                       },
                       "expectedAmountOut": {
-                        "baseUnits": "1000000",
+                        "baseUnits": "999700",
                         "decimals": 6
                       },
-                      "expiresAt": "2025-01-01T00:00:00Z",
+                      "expiresAt": "2025-01-01T00:00:30Z",
                       "fees": [
                         {
-                          "accountId": "acc_4Rh4iXdT",
                           "amount": {
-                            "baseUnits": "1000000",
+                            "baseUnits": "300",
                             "decimals": 6
                           },
-                          "bps": 1,
+                          "bps": 3,
                           "kind": "SERVICE",
-                          "zippedAssetId": 100
+                          "zippedAssetId": 101
                         }
                       ],
-                      "intermediateAssetId": 100,
+                      "intermediateAssetId": 0,
                       "maxDepositAmount": {
-                        "baseUnits": "1000000",
-                        "decimals": 6
+                        "baseUnits": "1000000000000000000000",
+                        "decimals": 18
                       },
                       "minAmountOut": {
-                        "baseUnits": "1000000",
+                        "baseUnits": "999600",
                         "decimals": 6
                       },
                       "minDepositAmount": {
-                        "baseUnits": "1000000",
-                        "decimals": 6
+                        "baseUnits": "100000000000000000",
+                        "decimals": 18
                       },
-                      "minRate": "value",
+                      "minRate": "0.9996",
                       "quotedAt": "2025-01-01T00:00:00Z",
                       "referral": {
-                        "baseBrokerBps": 2,
-                        "commissionBps": 1,
-                        "discountBps": 1
+                        "baseBrokerBps": 5,
+                        "commissionBps": 0,
+                        "discountBps": 5
                       }
                     },
-                    "refundAddress": "value",
-                    "refundMemo": "value",
-                    "refundZippedAssetId": 100,
-                    "returnAddress": "value",
-                    "returnMemo": "value",
+                    "returnAddress": "0x1111111111111111111111111111111111111111",
                     "screening": {
-                      "sourceWallet": "value"
+                      "sourceWallet": "0x1111111111111111111111111111111111111111"
                     },
                     "status": "AWAITING_DEPOSIT",
                     "swapId": "qs_B2MoY4zSpDH",
                     "terms": {
                       "amount": {
-                        "baseUnits": "1000000",
-                        "decimals": 6
+                        "baseUnits": "1000000000000000000",
+                        "decimals": 18
                       },
                       "basis": "SOURCE_AMOUNT",
                       "destinationZippedAssetId": 101,
@@ -5678,120 +5653,87 @@
               "application/json": {
                 "example": {
                   "quickSwap": {
-                    "chargedFees": [
-                      {
-                        "accountId": "acc_4Rh4iXdT",
-                        "amount": {
-                          "baseUnits": "1000000",
-                          "decimals": 6
-                        },
-                        "assetId": 100,
-                        "kind": "SERVICE",
-                        "valueUsd": {
-                          "baseUnits": "1000000",
-                          "decimals": 6
-                        }
-                      }
-                    ],
                     "createdAt": "2025-01-01T00:00:00Z",
                     "depositInstructions": {
-                      "address": "0x3333333333333333333333333333333333333333",
-                      "addressRetiresAt": "2025-01-01T00:00:00Z",
+                      "address": "0x7777777777777777777777777777777777777777",
+                      "addressRetiresAt": "2025-01-08T00:00:00Z",
                       "addressState": "ACTIVE",
-                      "fundingExpiresAt": "2025-01-01T00:00:00Z",
+                      "fundingExpiresAt": "2025-01-08T00:00:00Z",
                       "issuedAt": "2025-01-01T00:00:00Z",
-                      "memo": "value",
-                      "minNativeGasLimit": "1",
                       "zippedAssetId": 100
                     },
-                    "depositedValueUsd": {
-                      "baseUnits": "1000000",
-                      "decimals": 6
-                    },
                     "depositsTruncated": false,
-                    "destinationAddress": "0x3333333333333333333333333333333333333333",
-                    "destinationMemo": "value",
+                    "destinationAddress": "r3LJYUkzvP9DQFL39Q8GYMKnZbyYQ3uGj3",
+                    "destinationMemo": "482913",
                     "feeScheduleVersion": "1",
                     "fees": {
-                      "affiliates": [
-                        {
-                          "accountId": "acc_4Rh4iXdT",
-                          "bps": 1
-                        }
-                      ],
-                      "brokerBps": 1
+                      "brokerBps": 5
                     },
                     "idempotencyKey": "idem_01J5EXAMPLE0000000000000",
                     "isTerminal": false,
                     "quote": {
                       "contingentFees": [
                         {
-                          "accountId": "acc_4Rh4iXdT",
                           "amount": {
-                            "baseUnits": "1000000",
-                            "decimals": 6
+                            "baseUnits": "0",
+                            "decimals": 18
                           },
-                          "bps": 1,
-                          "kind": "SERVICE",
+                          "bps": 0,
+                          "kind": "RETURN_NETWORK",
                           "zippedAssetId": 100
                         }
                       ],
                       "depositAmount": {
-                        "baseUnits": "1000000",
-                        "decimals": 6
+                        "baseUnits": "1000000000000000000",
+                        "decimals": 18
                       },
                       "expectedAmountOut": {
-                        "baseUnits": "1000000",
+                        "baseUnits": "999700",
                         "decimals": 6
                       },
-                      "expiresAt": "2025-01-01T00:00:00Z",
+                      "expiresAt": "2025-01-01T00:00:30Z",
                       "fees": [
                         {
-                          "accountId": "acc_4Rh4iXdT",
                           "amount": {
-                            "baseUnits": "1000000",
+                            "baseUnits": "300",
                             "decimals": 6
                           },
-                          "bps": 1,
+                          "bps": 3,
                           "kind": "SERVICE",
-                          "zippedAssetId": 100
+                          "zippedAssetId": 101
                         }
                       ],
-                      "intermediateAssetId": 100,
+                      "intermediateAssetId": 0,
                       "maxDepositAmount": {
-                        "baseUnits": "1000000",
-                        "decimals": 6
+                        "baseUnits": "1000000000000000000000",
+                        "decimals": 18
                       },
                       "minAmountOut": {
-                        "baseUnits": "1000000",
+                        "baseUnits": "999600",
                         "decimals": 6
                       },
                       "minDepositAmount": {
-                        "baseUnits": "1000000",
-                        "decimals": 6
+                        "baseUnits": "100000000000000000",
+                        "decimals": 18
                       },
-                      "minRate": "value",
+                      "minRate": "0.9996",
                       "quotedAt": "2025-01-01T00:00:00Z",
                       "referral": {
-                        "baseBrokerBps": 2,
-                        "commissionBps": 1,
-                        "discountBps": 1
+                        "baseBrokerBps": 5,
+                        "commissionBps": 0,
+                        "discountBps": 5
                       }
                     },
-                    "refundAddress": "value",
-                    "refundMemo": "value",
-                    "refundZippedAssetId": 100,
-                    "returnAddress": "value",
-                    "returnMemo": "value",
+                    "returnAddress": "0x1111111111111111111111111111111111111111",
                     "screening": {
-                      "sourceWallet": "value"
+                      "sourceWallet": "0x1111111111111111111111111111111111111111"
                     },
                     "status": "AWAITING_DEPOSIT",
                     "swapId": "qs_B2MoY4zSpDH",
                     "terms": {
                       "amount": {
-                        "baseUnits": "1000000",
-                        "decimals": 6
+                        "baseUnits": "1000000000000000000",
+                        "decimals": 18
                       },
                       "basis": "SOURCE_AMOUNT",
                       "destinationZippedAssetId": 101,
@@ -5903,14 +5845,13 @@
           "content": {
             "application/json": {
               "example": {
-                "brokerBps": 300,
-                "referralCode": "value",
-                "refundZippedAssetId": 100,
-                "sourceWallet": "value",
+                "brokerBps": 5,
+                "referralCode": "atlas-5",
+                "sourceWallet": "0x1111111111111111111111111111111111111111",
                 "terms": {
                   "amount": {
-                    "baseUnits": "1000000",
-                    "decimals": 6
+                    "baseUnits": "1000000000000000000",
+                    "decimals": 18
                   },
                   "basis": "SOURCE_AMOUNT",
                   "destinationZippedAssetId": 101,
@@ -5938,56 +5879,54 @@
                   "quote": {
                     "contingentFees": [
                       {
-                        "accountId": "acc_4Rh4iXdT",
                         "amount": {
-                          "baseUnits": "1000000",
-                          "decimals": 6
+                          "baseUnits": "0",
+                          "decimals": 18
                         },
-                        "bps": 1,
-                        "kind": "SERVICE",
+                        "bps": 0,
+                        "kind": "RETURN_NETWORK",
                         "zippedAssetId": 100
                       }
                     ],
                     "depositAmount": {
-                      "baseUnits": "1000000",
-                      "decimals": 6
+                      "baseUnits": "1000000000000000000",
+                      "decimals": 18
                     },
                     "expectedAmountOut": {
-                      "baseUnits": "1000000",
+                      "baseUnits": "999700",
                       "decimals": 6
                     },
-                    "expiresAt": "2025-01-01T00:00:00Z",
+                    "expiresAt": "2025-01-01T00:00:30Z",
                     "fees": [
                       {
-                        "accountId": "acc_4Rh4iXdT",
                         "amount": {
-                          "baseUnits": "1000000",
+                          "baseUnits": "300",
                           "decimals": 6
                         },
-                        "bps": 1,
+                        "bps": 3,
                         "kind": "SERVICE",
-                        "zippedAssetId": 100
+                        "zippedAssetId": 101
                       }
                     ],
-                    "intermediateAssetId": 100,
+                    "intermediateAssetId": 0,
                     "maxDepositAmount": {
-                      "baseUnits": "1000000",
-                      "decimals": 6
+                      "baseUnits": "1000000000000000000000",
+                      "decimals": 18
                     },
                     "minAmountOut": {
-                      "baseUnits": "1000000",
+                      "baseUnits": "999600",
                       "decimals": 6
                     },
                     "minDepositAmount": {
-                      "baseUnits": "1000000",
-                      "decimals": 6
+                      "baseUnits": "100000000000000000",
+                      "decimals": 18
                     },
-                    "minRate": "value",
+                    "minRate": "0.9996",
                     "quotedAt": "2025-01-01T00:00:00Z",
                     "referral": {
-                      "baseBrokerBps": 2,
-                      "commissionBps": 1,
-                      "discountBps": 1
+                      "baseBrokerBps": 5,
+                      "commissionBps": 0,
+                      "discountBps": 5
                     }
                   }
                 },

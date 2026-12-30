@@ -12,10 +12,9 @@ import "polyester/type/v1/u128.proto";
 
 option go_package = "github.com/Fabric-Labs/polyester-sdk-go/gen/orders/v1;ordersv1";
 
-// Read-only Orders API (open orders and historical orders).
-// Separate from write surface to allow independent evolution/versioning.
-// Shared enums (Side, OrderType, TimeInForce, SelfTradePreventionMode,
-// FeeAsset) are imported from orders.proto.
+// Read-only Orders API for open and historical orders. It uses the same Side,
+// OrderType, TimeInForce, SelfTradePreventionMode and FeeAsset values as the
+// Orders API.
 
 // OrderStatus describes the order's execution lifecycle state on read surfaces.
 // CreateOrder acknowledges admission without returning execution status.
@@ -40,6 +39,33 @@ enum OrderStatus {
   CANCELED = 5;
   // Rejected and never entered the working state.
   REJECTED = 6;
+}
+
+// Fill is one fill of an order.
+message Fill {
+  // The order's role in this execution.
+  enum Role {
+    // Not set.
+    ROLE_UNSPECIFIED = 0;
+    // The order was resting.
+    MAKER = 1;
+    // The order took resting liquidity.
+    TAKER = 2;
+    // Both orders rested in a call auction. Neither took liquidity.
+    AUCTION = 3;
+  }
+  // The match's identifier, equal to the trade's match_id in the Orders
+  // API's user trades.
+  uint64 match_id = 1;
+  // The fill's ordinal among this order's fills, from 1.
+  uint32 ordinal = 2;
+  // Maker, taker or auction participant.
+  Role role = 3;
+  // Filled quantity, scaled by the pair's base_quantity_scale from
+  // GetSpotConfig for the order's symbol_id.
+  int64 qty_scaled = 4;
+  // Fill price, in quote units scaled by 1e9.
+  int64 price_ticks = 5;
 }
 
 // CancelReason is why a CANCELED order ended. A cancel is no error: a
@@ -89,8 +115,9 @@ enum CancelReason {
   // trailing-stop legs, so the order's remainder and its other legs were
   // canceled.
   CANCEL_REASON_ATTACHED_RISK_REFUSED = 11;
-  // The account's cancel-all-after timer reached its deadline without a
-  // heartbeat.
+  // A cancel-all-after timer on the account reached its deadline without a
+  // heartbeat. Each API key arms its own timer, and an expired timer cancels
+  // the account's orders in its scope, whichever API key placed them.
   CANCEL_REASON_CANCEL_ALL_AFTER = 12;
   // Canceled by the exchange while it recovered the account. Place new orders
   // once the account trades again.
@@ -125,12 +152,26 @@ enum CancelReason {
   // beyond the band. Fills before the cancel stand.
   CANCEL_REASON_PRICE_BAND = 20;
   // Cancel-on-disconnect canceled the order: the trading WebSocket
-  // connections of the account that opted in to cancel-on-disconnect all
-  // closed, and no session of the account opted in again before each one's
-  // grace period passed. An order the account's own cancel-all-after timer
-  // canceled reads CANCEL_REASON_CANCEL_ALL_AFTER instead. Fills before the
-  // cancel stand.
+  // connections that one API key opened with cancel-on-disconnect all ended,
+  // and that key opened no new one with it before each one's grace period
+  // passed. Each API key's connections count on their own, so this can happen
+  // while another API key is still connected, and it cancels the account's
+  // orders on every pair, whichever API key placed them. An order that a
+  // cancel-all-after timer canceled reads CANCEL_REASON_CANCEL_ALL_AFTER
+  // instead. Fills before the cancel stand.
   CANCEL_REASON_CANCEL_ON_DISCONNECT = 21;
+  // The order was canceled because the account was being liquidated: the
+  // exchange cancels a liquidating account's open orders before it sells any
+  // collateral. Fills before the cancel stand.
+  CANCEL_REASON_LIQUIDATION = 22;
+  // The order was canceled because the account's margin may not cover it: if
+  // its open orders filled, the account could fall below its maintenance
+  // level. The exchange cancels a borrowing account's open orders that add
+  // risk before any liquidation. Any fills before the cancel stand.
+  CANCEL_REASON_MARGIN_GUARD = 23;
+  // Cancelled because borrowing for this asset was paused. Once borrowing
+  // resumes, you may submit a new order for the remaining quantity.
+  CANCEL_REASON_BORROW_PAUSED = 24;
 }
 
 // BatchReplacePhase is the recoverable execution phase for one replacement.
@@ -264,10 +305,12 @@ message AttachedRiskLegState {
   // Trigger identifier for this attached-risk leg.
   optional fixed64 trigger_id = 4 [(polyester.api.id_kind) = ID_KIND_TRIGGER];
   // The leg's latest order: the one its latest fire created, or, after that
-  // order was amended or replaced with ModifyOrder, the order working right
-  // after the change (triggers.v1 EVENT_EXIT_MODIFIED). It keeps naming that
-  // order once it ends; GetOpenOrders with the leg's trigger_id returns the
-  // order working now, if any.
+  // order was amended to a new quantity or replaced with ModifyOrder, or cut
+  // by self-trade prevention in DECREMENT mode, the leg's order right after
+  // the change, which may already have filled (triggers.v1
+  // EVENT_EXIT_MODIFIED). It keeps naming that order once it ends;
+  // GetOpenOrders with the leg's trigger_id returns the order working now, if
+  // any.
   optional fixed64 child_order_id = 5 [(polyester.api.id_kind) = ID_KIND_ORDER];
 }
 
@@ -344,8 +387,28 @@ message OrderFeeTotal {
   int64 qty_scaled = 3;
 }
 
+// OrderListRole tells which order the list placed.
+enum OrderListRole {
+  // No member role.
+  LIST_ROLE_UNSPECIFIED = 0;
+  // The working limit.
+  LIST_WORKING = 1;
+  // The second limit, admitted after settlement.
+  LIST_PENDING = 2;
+}
+
+// OrderListMembership links a member to the list that admitted it.
+message OrderListMembership {
+  // Stable public list identifier.
+  fixed64 order_list_id = 1 [(polyester.api.id_kind) = ID_KIND_ORDER_LIST];
+  // This order's role.
+  OrderListRole role = 2;
+}
+
 // Order is the Connect-facing order view with compact binary fields.
 message Order {
+  // Present only on independent list members, including terminal history.
+  OrderListMembership order_list = 43;
   // Public order ID.
   fixed64 order_id = 1 [(polyester.api.id_kind) = ID_KIND_ORDER];
   // Trading symbol numeric identifier.
@@ -354,11 +417,10 @@ message Order {
   // order terms: the client knows them from the batch it sent.
   uint32 symbol_id = 3;
   // Client-provided, account-scoped identifier for correlation, lookup, and
-  // cancellation. Empty when none was supplied. An order a trigger placed
-  // carries a server-assigned name starting with trg:, unique within the
-  // account, which also works for lookup and cancellation. It is opaque:
-  // join the order to its trigger by origin.trigger_id and origin.child_seq,
-  // never by parsing this name.
+  // cancellation. Empty when none was supplied. Trigger children and
+  // independent list members carry opaque server-assigned names beginning
+  // with trg: that also work for lookup and cancellation. Use origin for a
+  // trigger's identity and order_list for a list member's identity.
   // Unset for the replacement order of a batch item refused when it applied
   // (REJECTED with batch_request_id set) when read by its order ID. Read by
   // the new client order ID its batch item named, it carries that ID.
@@ -512,7 +574,12 @@ message Order {
   // trigger price. 0 as a placeholder for the replacement order of a batch
   // item refused when it applied, which carries no order terms.
   int64 price_ticks = 15;
-  // Creation timestamp in nanoseconds since epoch (UTC).
+  // Creation time of the order's replace lineage, in nanoseconds since epoch
+  // (UTC): when the lineage's first order was placed. Every successor of a
+  // replace keeps it, so a replaced order keeps its place among the open
+  // orders, which sort by it. The time of a replace is the terminal_ts_ns of the
+  // order it replaced: GetOrderHistory with lineage_id = lineage.id returns
+  // the lineage's ended generations.
   uint64 created_ts_ns = 16;
   // Terminal timestamp in nanoseconds since epoch (UTC).
   // Zero when `status` is `PENDING` or `PENDING_CANCEL` or `WORKING`.
@@ -600,8 +667,9 @@ message UserTrade {
   fixed64 order_id = 4 [(polyester.api.id_kind) = ID_KIND_ORDER];
   // Fill side.
   Side side = 5 [(buf.validate.field).enum.defined_only = true];
-  // True if this fill was maker-side.
-  bool is_maker = 6;
+  // Execution role. An auction fill keeps its own side and match_id.
+  // Its public print covers that ID in [first_trade_id, last_trade_id].
+  Fill.Role liquidity = 6;
   // Execution price in quote units scaled by 1e9.
   int64 price_ticks = 7;
   // Executed quantity scaled by the pair's base_quantity_scale from
@@ -657,8 +725,10 @@ message OrderTransfer {
   // True when the transfer debits the account; false when it credits the account.
   bool is_debit = 5;
   // Product reason for this transfer leg.
+  // Example value: `TRADE_BASE`.
   ledger.v1.TransferCode transfer_code = 6;
   // Account bucket affected by this transfer leg.
+  // Example value: `TRADING`.
   ledger.v1.AccountCode account_code = 7;
   // Transfer timestamp in nanoseconds since epoch (UTC).
   uint64 ts_ns = 8;
@@ -716,7 +786,8 @@ message GetOpenOrdersRequest {
 
 // GetOpenOrdersResponse returns open orders and an optional next-page cursor.
 message GetOpenOrdersResponse {
-  // Open orders ordered newest-first.
+  // Open orders, newest created_ts_ns first: a replace successor keeps its
+  // lineage's creation time and so its place.
   repeated Order orders = 1;
   // Opaque cursor for the next page. Empty when no more results exist.
   string next_page_token = 2 [(buf.validate.field).string.max_len = 512];
@@ -795,12 +866,14 @@ message GetOrderHistoryRequest {
 
 // GetOrderHistoryResponse returns historical orders and an optional next-page cursor.
 message GetOrderHistoryResponse {
-  // Historical orders, newest creation time first; the time range filters
-  // terminal time.
+  // Historical orders, newest terminal_ts_ns first: the order that ended last
+  // comes first, however long it was open. The time range filters the same
+  // time.
   repeated Order orders = 1;
   // Opaque cursor for the next page. A page may hold fewer orders than
-  // requested, or none; continue while this token is non-empty. Empty when no
-  // more results exist: only an empty token ends the list.
+  // requested, or none, above all when a filter matches few orders; continue
+  // while this token is non-empty. Empty when no more results exist: only an
+  // empty token ends the list.
   string next_page_token = 2 [(buf.validate.field).string.max_len = 512];
 }
 
@@ -888,7 +961,8 @@ message GetUserTradesRequest {
 // GetUserTradesResponse returns user trade fills and an optional next-page cursor.
 message GetUserTradesResponse {
   // Trades ordered by timestamp, symbol, match and physical order, descending.
-  // Projection is eventual: an empty page is not proof of order-state reconciliation.
+  // New trades can take a moment to appear, so an empty page does not prove
+  // that an order had no fills.
   repeated UserTrade trades = 1;
   // Opaque cursor for the next page. Empty when no more results exist: only
   // an empty token ends the list. A page can hold fewer trades than limit,
@@ -1053,7 +1127,8 @@ message BatchReplaceStatusItem {
   BatchReplacePhase phase = 2;
   // Original order targeted by the replacement.
   fixed64 old_order_id = 3 [(polyester.api.id_kind) = ID_KIND_ORDER];
-  // Assigned successor order ID. Zero for an amended item or rejection before assignment.
+  // Assigned successor order ID. Zero for an amended item, for a rejected one,
+  // and once the order ended at its filled quantity with no successor.
   fixed64 replacement_order_id = 4 [(polyester.api.id_kind) = ID_KIND_ORDER];
   // Current successor status, or the amended order's status, when available.
   OrderStatus order_status = 5;
@@ -1067,6 +1142,9 @@ message BatchReplaceStatusItem {
   uint64 updated_ts_ns = 7;
   // REPLACED admits a successor. AMENDED keeps the order under old_order_id with
   // no successor, and order_status describes it. Unspecified for rejected items.
+  // An item admitted as REPLACED becomes AMENDED when a fill had brought its
+  // order to the item's new total before it applied: the order ends CANCELED
+  // with CANCEL_REASON_QTY_AT_OR_BELOW_FILLED and has no successor.
   ModifyActionTaken action_taken = 8;
 }
 
@@ -1098,6 +1176,20 @@ message GetBatchReplaceStatusResponse {
 service OrdersReadService {
   option (polyester.api.docs_group) = "trading";
 
+  // Look up a list by permanent ID or the latest binding of a client key.
+  // A permanent ID stays readable after the list ends. Retry UNAVAILABLE with
+  // the same request while history catches up.
+  rpc GetOrderList(GetOrderListRequest) returns (GetOrderListResponse) {
+    option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.authentication_methods) = API_KEY;
+  }
+
+  // List this account's independent order lists, newest creation first.
+  rpc ListOrderLists(ListOrderListsRequest) returns (ListOrderListsResponse) {
+    option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.authentication_methods) = API_KEY;
+  }
+
   // Retrieve non-terminal orders for an account.
   // Supports optional subaccount, trigger, logical-order, symbol, and side filters with cursor pagination.
   // While the current state of an order in scope is temporarily unavailable, the call
@@ -1112,9 +1204,12 @@ service OrdersReadService {
 
   // Retrieve terminal order history for an account.
   // Supports optional subaccount, trigger, logical-order, symbol, side, status, and time-range filters with cursor pagination.
-  // Without a start the list covers the whole order history, newest creation
-  // time first, and its page tokens lead through all of it. With one, the
-  // range is at most 31 days and its page tokens stay inside it.
+  // The order that ended last comes first. Without a start the list covers the
+  // whole order history, and its page tokens lead through all of it. With one,
+  // the range is at most 31 days and its page tokens stay inside it.
+  // An order with a filled quantity stays in the history. One that ended with a
+  // cum_qty_scaled of zero stays for at least 90 days after its terminal_ts_ns.
+  // It has no exact end after that: it can still be listed, or be gone.
   // While the current state of an order on the page is temporarily unavailable, the call
   // fails with a retryable UNAVAILABLE rather than returning a stale state; retry the
   // same request.
@@ -1144,12 +1239,18 @@ service OrdersReadService {
   // through_generation = order.lineage.generation, and no start or a time
   // range of at most 31 days; a GetOrder execution cursor does not continue it.
   // Recent accepted orders may wait briefly for read availability; retry UNAVAILABLE with the same lookup key.
-  // The successor of a BatchReplaceOrders item refused when it applied reads
-  // REJECTED with the refusal's code, at version 1, for 90 seconds from the
+  // An order that ended with a cum_qty_scaled of zero is found for at least 90
+  // days after its terminal_ts_ns. After that it can still be returned, or be
+  // not found.
+  // The successor of a BatchReplaceOrders item refused when it applied, or
+  // left out because its order ended at its filled quantity
+  // (ERROR_CODE_QTY_AT_OR_BELOW_FILLED), reads
+  // REJECTED with that code, at version 1, for 90 seconds from the
   // batch's acceptance: its order ID, batch_request_id, the batch's admission
   // as its created time, and its own lineage at generation 1. It has no
   // terminal time: the refusal's own time is its BatchReplaceItemReject's
-  // eventTsNs on the trading WebSocket. It never existed as an order, so it
+  // eventTsNs on the trading WebSocket, or the end of the order it would have
+  // replaced. It never existed as an order, so it
   // carries no order terms: its pair, side, type, time in force, self-trade
   // prevention mode and fee asset are unset, and its price and quantities read
   // 0 as placeholders. The client takes its terms from the batch it sent.
@@ -1168,7 +1269,10 @@ service OrdersReadService {
   // for 90 seconds from its acceptance. Retry UNAVAILABLE with the same
   // request; NOT_FOUND means no retained batch, never a rejected replacement.
   // Costs one unit of the account's trading read limit.
-  rpc GetBatchReplaceStatus(GetBatchReplaceStatusRequest) returns (GetBatchReplaceStatusResponse) {}
+  rpc GetBatchReplaceStatus(GetBatchReplaceStatusRequest) returns (GetBatchReplaceStatusResponse) {
+    option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.authentication_methods) = API_KEY;
+  }
 
   // Retrieve the result of one modification by the request_id ModifyOrder
   // was sent with, retained for 5 minutes after its answer. Retry
@@ -1179,4 +1283,136 @@ service OrdersReadService {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
   }
+}
+
+// OrderListFundingPolicy describes when the pending member locks funds.
+enum OrderListFundingPolicy {
+  // No policy selected.
+  LIST_FUNDING_UNSPECIFIED = 0;
+  // No pending funds are locked at creation.
+  ON_ACTIVATION = 1;
+}
+
+// OrderListFailureStage locates a refusal without changing earlier fills.
+enum OrderListFailureStage {
+  // No failure.
+  LIST_FAILURE_UNSPECIFIED = 0;
+  // The working limit was refused after admission, or DECREMENT self-trade
+  // prevention ended it before it filled completely (failure
+  // ERROR_CODE_SELF_TRADE_PREVENTED): unfilled, or cut down to a partial
+  // fill.
+  LIST_WORKING_REFUSED = 1;
+  // Admission of the pending limit or OCO failed before submission.
+  LIST_ACTIVATION_REFUSED = 2;
+  // The submitted pending limit or OCO was refused, for example an OCO
+  // whose trigger price the market had already reached.
+  LIST_PENDING_REFUSED = 3;
+}
+
+// OrderList is the most recent committed list revision. Member executions
+// have their own revisions. Use GetOrder with each assigned ID for fills.
+message OrderList {
+  // Permanent list ID.
+  fixed64 order_list_id = 1 [(polyester.api.id_kind) = ID_KIND_ORDER_LIST];
+  // Original caller-supplied key.
+  string client_list_id = 2;
+  // Stable numeric pair ID.
+  uint32 symbol_id = 3;
+  // Admission time in Unix nanoseconds.
+  uint64 created_at_ts_ns = 4;
+  // Last list revision time in Unix nanoseconds.
+  uint64 updated_at_ts_ns = 5;
+  // Increases on each state change, starting at one.
+  uint32 revision = 6;
+  // Overall state of this list.
+  OrderListPhase phase = 7;
+  // True once all obligations have closed.
+  bool drained = 8;
+  // Working limit terms.
+  OrderListLimit working = 9;
+  // Pending terms, as created. Funds are reserved at activation only.
+  oneof pending {
+    // Independent limit terms.
+    OrderListLimit pending_order = 10;
+    // Take-profit and stop-loss terms.
+    OrderListOco pending_oco = 18;
+  }
+  // Working order assigned at admission.
+  fixed64 working_order_id = 11 [(polyester.api.id_kind) = ID_KIND_ORDER];
+  // Assigned only when the pending limit is submitted.
+  optional fixed64 pending_order_id = 12 [(polyester.api.id_kind) = ID_KIND_ORDER];
+  // Assigned only when the pending OCO is submitted. Use GetTrigger for its
+  // status.
+  optional fixed64 take_profit_trigger_id = 19 [(polyester.api.id_kind) = ID_KIND_TRIGGER];
+  // Assigned with take_profit_trigger_id.
+  optional fixed64 stop_loss_trigger_id = 20 [(polyester.api.id_kind) = ID_KIND_TRIGGER];
+  // Shared self-trade prevention mode.
+  SelfTradePreventionMode stp_mode = 13;
+  // Refusal of the working member, activation, or submitted child, or
+  // DECREMENT self-trade prevention's end of the working member before it
+  // filled completely.
+  optional ErrorCode failure = 14;
+  // True when a cancel-all, CancelAllTriggers or the dead-man switch ended
+  // this list, including by canceling one of its orders: its working order,
+  // its pending limit or an exit of its pending OCO. The list then ends
+  // LIST_CANCELED, unless its orders had filled its whole quantity first: a
+  // list its fills completed ends LIST_ENDED, and this stays false.
+  bool canceled_by_cancel_all = 15;
+  // When funds are checked and locked for the second member.
+  OrderListFundingPolicy funding_policy = 16;
+  // Which step failed. Absent without a failure.
+  optional OrderListFailureStage failure_stage = 17;
+}
+
+// GetOrderListRequest selects one list in the account.
+message GetOrderListRequest {
+  // Defaults to the caller's trading account.
+  optional fixed64 subaccount_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
+  // Use exactly one selector.
+  oneof selector {
+    option (buf.validate.oneof).required = true;
+    // Permanent list ID from the receipt.
+    fixed64 order_list_id = 2 [(polyester.api.id_kind) = ID_KIND_ORDER_LIST, (buf.validate.field).fixed64.gt = 0];
+    // Most recent list for this account and key.
+    string client_list_id = 3 [(buf.validate.field).string.pattern = "^[A-Za-z0-9._:/-]{1,36}$"];
+  }
+}
+
+// GetOrderListResponse returns the latest observed revision.
+message GetOrderListResponse {
+  // Selected list.
+  OrderList order_list = 1;
+}
+
+// ListOrderListsRequest selects lists in one trading account.
+message ListOrderListsRequest {
+  // Defaults to the caller's trading account.
+  optional fixed64 subaccount_id = 1 [(polyester.api.id_kind) = ID_KIND_ACCOUNT];
+  // Zero includes every pair.
+  uint32 symbol_id = 2;
+  // Unspecified includes every phase.
+  OrderListPhase phase = 3 [(buf.validate.field).enum.defined_only = true];
+  // Optional inclusive creation lower bound. Without it the pages cover every
+  // list up to the end, newest first, and page tokens lead through all of them.
+  // With it the range up to the end is at most 31 days; a longer one fails with
+  // ERROR_CODE_TIME_RANGE_TOO_LONG.
+  google.protobuf.Timestamp start_time = 4;
+  // Optional exclusive creation upper bound. Omit for the server's current time;
+  // the first page fixes it for its page tokens.
+  google.protobuf.Timestamp end_time = 5;
+  // Page size from 0 to 500 inclusive. Zero selects the default of 100.
+  uint32 limit = 6 [(buf.validate.field).uint32.lte = 500];
+  // Opaque exclusive keyset cursor. Reuse with the same account, filters and time bounds.
+  // A token that cannot continue this request fails with PAGE_TOKEN_INVALID.
+  string page_token = 7 [(buf.validate.field).string.max_len = 512];
+  // Limit results to lists whose obligations have not closed.
+  bool open_only = 8;
+}
+
+// ListOrderListsResponse orders by descending creation time then descending list ID.
+message ListOrderListsResponse {
+  // Latest revision of each matching list, newest first.
+  repeated OrderList order_lists = 1;
+  // Opaque exclusive keyset cursor. Empty when no more results exist.
+  string next_page_token = 2;
 }

@@ -117,7 +117,7 @@ message TwapExecution {
   }];
   // Interval between slices in milliseconds, from 10000 (10 seconds) up to
   // duration_ms. The slice count is duration_ms / slice_interval_ms, rounded
-  // up.
+  // down. The last slice also covers any remaining time.
   uint64 slice_interval_ms = 2 [(buf.validate.field).uint64.gte = 10000];
 }
 
@@ -187,9 +187,10 @@ enum FeeKind {
   // the one bridge fee, capped the same way, in basis points of the credited
   // amount, charged at payout.
   SERVICE = 1;
-  // Broker fee of one trading leg, the request's broker_bps of what the leg
-  // receives, credited to the broker's default vault. A two-leg route has one
-  // per leg; a bridge has one, on the credited amount, charged at payout.
+  // Fee credited to the broker's default vault. The rate is the requested
+  // broker_bps less any referral discount and commission. It applies to
+  // what each trading leg receives or, on a bridge, to the credited
+  // deposit at payout.
   BROKER = 2;
   // Affiliate fee of one trading leg, one affiliate's bps of what the leg
   // receives, credited to that affiliate vault. Each affiliate has one per
@@ -204,10 +205,9 @@ enum FeeKind {
   WITHDRAWAL_NETWORK = 5;
   // Referral commission of one trading leg: the referral partner's
   // commission_bps (ReferralPricing) of what the leg receives, credited to
-  // the partner. It comes out of the broker fee and adds nothing to what the
-  // end user pays. Only a request with a referral_code has one; it never
-  // appears with AFFILIATE fees. On a bridge one, on the credited amount,
-  // charged at payout.
+  // the partner. It comes out of the requested broker fee at no extra cost
+  // to the end user. It applies only with a referral_code and never appears
+  // with AFFILIATE fees. A bridge charges it on the credited amount at payout.
   REFERRAL = 6;
   // Estimated network fee withheld from a RETURN of untraded source funds
   // on the source route. Contingent: charged only if funds are returned.
@@ -438,9 +438,12 @@ enum DepositAddressState {
   ADDRESS_UNSPECIFIED = 0;
   // The address accepts the first eligible deposit.
   ACTIVE = 1;
-  // Entered on the first confirmed deposit. Any further deposit is returned
-  // or held and never executes. Ends at address_retires_at. An address that
-  // expires unfunded goes from ACTIVE straight to RETIRED.
+  // A funded address stays in REFUND_MODE from the first confirmed deposit
+  // until it retires, usually after the QuickSwap becomes terminal. Its
+  // state then changes to RETIRED, which can be at or after address_retires_at.
+  // Further deposits recorded in REFUND_MODE are RETURN_ONLY and never
+  // execute. They are returned or held. See direct_return for their status.
+  // An address that expires unfunded goes from ACTIVE straight to RETIRED.
   REFUND_MODE = 2;
   // A deposit recorded after the address retires is RETURN_ONLY with reason
   // DEPOSIT_ADDRESS_RETIRED. It is returned directly to return_address when
@@ -467,19 +470,22 @@ message DepositInstructions {
   // after this time never executes; it is RETURN_ONLY, and so is a deposit
   // observed after the address retired. For an unfunded address,
   // address_retires_at equals this time, so there is no separate scheduled
-  // return period. Send deposits well before this time. A devnet reset can
-  // end an unfunded QuickSwap early. This timestamp stays unchanged.
+  // return period. Send deposits well before this time. A reset can end an
+  // unfunded QuickSwap early without changing this timestamp.
+  // Resets apply to Devnet only. Mainnet is never reset.
   google.protobuf.Timestamp funding_expires_at = 5;
-  // After this time the deposit address is retired, and a deposit sent to
-  // it later never executes. One that Polyester records on this QuickSwap
-  // is listed in deposits as RETURN_ONLY (DEPOSIT_ADDRESS_RETIRED): it is
-  // returned to return_address when it can be, and its direct_return
-  // reports whether it was. One the network refuses before Polyester
-  // records it is not listed in deposits, and nothing on any QuickSwap
-  // reports it or its return; report its transaction to Polyester broker
-  // support with the swap_id. For an unfunded address it equals
-  // funding_expires_at. If a devnet reset retires the address early,
+  // Scheduled cutoff for retiring the deposit address. This time can pass
+  // before the address retires. Check address_state for RETIRED to confirm
+  // retirement. A deposit sent after retirement never executes. If Polyester
+  // records it on this QuickSwap, it appears in deposits as RETURN_ONLY
+  // with reason DEPOSIT_ADDRESS_RETIRED. It is returned to return_address
+  // when possible. See direct_return for its status. If the network refuses
+  // a deposit before Polyester records it, no QuickSwap shows the deposit
+  // or its return. Report the transaction to Polyester broker support with
+  // the swap_id. For an unfunded address, address_retires_at equals
+  // funding_expires_at. If a reset retires the address early,
   // this field keeps its scheduled time and address_state is RETIRED.
+  // Resets apply to Devnet only. Mainnet is never reset.
   // After a deposit is accepted it is provisional, a lower bound, until
   // Polyester releases the deposit address, which can be shortly after the
   // QuickSwap becomes terminal; from then on it is at least 7 days after all
@@ -585,7 +591,8 @@ enum QuickSwapReason {
   // swap_id.
   WRONG_ASSET = 13;
   // The funding window ended without an eligible deposit.
-  // A devnet reset can end the window early.
+  // A reset can end the window early. Resets apply to Devnet only.
+  // Mainnet is never reset.
   FUNDING_WINDOW_ENDED = 15;
   // A withdrawal cannot be completed and is held for review. The broker
   // contacts Polyester broker support with the swap_id.
@@ -617,7 +624,10 @@ enum QuickSwapReason {
   // RETURN_ONLY: it never executes and is returned directly to
   // return_address when it can be; direct_return reports the return.
   DEPOSIT_ADDRESS_RETIRED = 24;
-  // The address had not been issued when this deposit was observed; it never executes.
+  // The address had not been issued when this deposit was observed. The
+  // deposit never executes and normally appears on no QuickSwap. There is
+  // no automatic return because the address has no return_address. The
+  // sender should report the transaction to Polyester broker support.
   DEPOSIT_ADDRESS_NOT_ISSUED = 25;
   // On a two-leg route, intermediate funds were below the smallest order the
   // second leg's market accepts, so they could not be converted to the
@@ -652,8 +662,12 @@ enum QuickSwapReason {
   // withdrawal minimum at the end of execution. Its withdrawal is NOT_SENT.
   // Payable refunds and returns continue independently.
   DESTINATION_BELOW_MINIMUM = 31;
-  // The swap was ended by a scheduled environment reset before it settled;
-  // any funds received stay on the account for recovery.
+  // A scheduled environment reset ended the QuickSwap before settlement. A
+  // reset can happen on any network, and it is announced in advance.
+  // For an uncredited deposit marked RETURN_ONLY, only RETURN_COMPLETED
+  // in direct_return confirms a return to return_address. Polyester holds
+  // funds already credited. To recover them, contact Polyester broker
+  // support with the swap_id.
   ENVIRONMENT_RESET = 32;
 }
 
@@ -704,6 +718,10 @@ message Deposit {
   // Public, URL-safe lifecycle flow identifier of this deposit, usable with
   // GET /v1/chain/flows/{flow_id}; empty until the flow exists. Lifecycle flow
   // amounts are 18-decimal unified units (amount_e18), not token base units.
+  // The flow of a deposit returned directly (direct_return) ends REFUNDED
+  // once direct_return is RETURN_COMPLETED, with the return transaction as
+  // its final step's transaction and no amount on that step. It stays open
+  // while the return is RETURN_PENDING or RETURN_HELD.
   string flow_id = 14 [(polyester.api.id_kind) = ID_KIND_FLOW];
   // Direct return to return_address of a deposit that was never credited
   // (credited_at unset): a RETURN_ONLY deposit with reason
@@ -804,9 +822,10 @@ message DepositReturn {
 // Source reconciliation. It applies to a terminal QuickSwap that has an
 // execution and a deposit whose disposition is ELIGIBLE, with deposits and
 // withdrawals not truncated. At most one deposit is ever ELIGIBLE: the
-// consuming deposit, which funded input_amount. Its RETURN withdrawals are
-// those whose deposit_index is that deposit's index in the same response;
-// there is at most one. Except for a return that had to be sent again (see
+// consuming deposit, which funded input_amount. Its RETURN withdrawal matches
+// deposit_tx_hash and deposit_tx_occurrence_index to that deposit's tx_hash
+// and tx_occurrence_index. There is at most one such withdrawal.
+// Except for a return that had to be sent again (see
 // below), every source base unit of input_amount is then accounted for as
 //
 //   input_amount = executed_input
@@ -842,7 +861,7 @@ message DepositReturn {
 // within it. So a difference within the bound is consistent with rounding,
 // and a larger one is not rounding.
 //
-// A RETURN withdrawal whose deposit_index names another deposit returns that
+// A RETURN withdrawal that identifies another deposit returns that
 // deposit on its own, for example a deposit that confirmed after another
 // deposit consumed the QuickSwap. Its funds were never part of input_amount,
 // so it is left out. It pays that deposit's own credit, rounded down to the
@@ -863,9 +882,10 @@ message ExecutionProgress {
   // token's smallest unit. On a two-leg route this counts the first leg. Zero
   // for a bridge, which trades nothing.
   TokenAmount executed_input = 2;
-  // Destination amount acquired so far after service, broker and affiliate
-  // fees and before withdrawal network fees, in destination token units. Zero for a
-  // bridge: its destination withdrawal pays the credit less its fees.
+  // Destination amount acquired so far, in destination token units, after
+  // service and broker fees and any affiliate fees or referral commission,
+  // before withdrawal network fees. Zero for a bridge, whose destination
+  // withdrawal pays the credit less its fees.
   TokenAmount output_amount = 3;
   // On a two-leg route, intermediate asset acquired but not yet converted, in
   // the refund route's token units; unset for a direct route and a bridge.
@@ -876,7 +896,7 @@ message ExecutionProgress {
   // Zero for a bridge.
   uint32 completed_slices = 5;
   // Planned slices: a market execution has one once it is planned; a TWAP
-  // has its slice count, duration_ms over slice_interval_ms rounded up. Zero
+  // has its slice count, duration_ms over slice_interval_ms rounded down. Zero
   // until then, and for a bridge, which trades nothing.
   uint32 total_slices = 6;
   // When the first slice was submitted for execution. Unset while all slices
@@ -1037,8 +1057,8 @@ enum WithdrawalRole {
 
 // WithdrawalState is the progress of one withdrawal. FINALIZED and NOT_SENT
 // are final: they never change. FAILED is not final. While a withdrawal of
-// the consuming deposit's funds (a DESTINATION or REFUND, or a RETURN whose
-// deposit_index is the consuming deposit's) is FAILED, the QuickSwap is HELD
+// the consuming deposit's funds (a DESTINATION, REFUND or RETURN for that
+// deposit) is FAILED, the QuickSwap is HELD
 // with reason WITHDRAWAL_FAILED and the funds stay attributed to it until
 // support resolves it; when support sends it again, it moves back to QUEUED
 // and progresses from there, or becomes NOT_SENT when what is left to pay is
@@ -1059,24 +1079,19 @@ enum WithdrawalState {
   FAILED = 4;
   // Final: no transaction was or will be made for this withdrawal, because
   // its amount was below the withdrawal minimum of its asset and network
-  // (DESTINATION_BELOW_MINIMUM or REFUND_BELOW_MINIMUM); unsent_amount is
-  // that amount in whole token units.
+  // (DESTINATION_BELOW_MINIMUM or REFUND_BELOW_MINIMUM). unsent_amount is
+  // a TokenAmount in base units with decimals, rounded down to the token's
+  // smallest unit.
   NOT_SENT = 5;
 }
 
 // Withdrawal is one outgoing payment. A QuickSwap can end with several, for
 // example a partial refund plus the destination payout; the best case is a
-// single destination withdrawal.
+// single destination withdrawal. Use flow_id to identify a sent withdrawal.
+// Several withdrawals can share a source deposit.
 message Withdrawal {
-  // Zero-based position in the withdrawals list. Not stable: a withdrawal's
-  // position can change between reads, so do not use it as an identifier.
-  uint32 index = 1;
   // Why this withdrawal pays its recipient.
   WithdrawalRole role = 2;
-  // Index (Deposit.index) of the deposit whose funds this withdrawal moves.
-  // When deposits_truncated is true it can be 50 or more, a deposit not
-  // listed. Not stable across reads, like Deposit.index.
-  uint32 deposit_index = 3;
   // Asset and network paid, as a zipped_asset_id.
   uint32 zipped_asset_id = 4;
   // Recipient address in the network's native text form. Empty on a
@@ -1108,7 +1123,7 @@ message Withdrawal {
   // corrected for 24 hours after the completion of the QuickSwap was
   // recorded, never less than 24 hours after terminal_at, and is not updated
   // after that. The RETURN of a deposit other than the one that
-  // funded the QuickSwap (deposit_index) can become final after the QuickSwap
+  // funded the QuickSwap can become final after the QuickSwap
   // ended: its tx_hash, amount and network_fee are not tied to terminal_at
   // and can be corrected only until that return is settled, shortly after it
   // becomes final. For the authoritative, latest state of the transfer, read
@@ -1134,6 +1149,16 @@ message Withdrawal {
   // network. In zipped_asset_id's token units, rounded down to the token's
   // smallest unit.
   TokenAmount unsent_amount = 14;
+  // Source deposit's tx_hash in the source network's native text form.
+  // Together with deposit_tx_occurrence_index this identifies the deposit
+  // even when it falls outside the first 50 deposits. A payout names the
+  // deposit that funded the QuickSwap. A separate return names the deposit
+  // it returns. Both fields are unset when the withdrawal cannot be
+  // attributed to a single deposit or its source transaction is unknown.
+  string deposit_tx_hash = 15;
+  // Source deposit's tx_occurrence_index, the output or log index within
+  // deposit_tx_hash. When the hash is present, an omitted index means zero.
+  uint64 deposit_tx_occurrence_index = 16;
 }
 
 // QuickSwapStatus is the current state of a QuickSwap. While funds progress,
@@ -1153,10 +1178,9 @@ message Withdrawal {
 // that deposit. HELD can be
 // entered from any non-terminal status and is not terminal; a QuickSwap HELD
 // with SOURCE_SCREENING_BLOCKED can end CLOSED. The terminal statuses are
-// REJECTED, COMPLETED, REFUNDED, RETURNED, EXPIRED and CLOSED; a terminal status never
-// changes, except that EXPIRED becomes HELD when a dropped or replaced
-// deposit confirms after all (see EXPIRED). Accept status values added
-// later; is_terminal is authoritative.
+// REJECTED, COMPLETED, REFUNDED, RETURNED, EXPIRED and CLOSED. Only EXPIRED
+// can change, to HELD when a dropped or replaced deposit confirms after all.
+// Accept status values added later. Use is_terminal to identify terminal statuses.
 enum QuickSwapStatus {
   // No status; never returned.
   STATUS_UNSPECIFIED = 0;
@@ -1199,30 +1223,39 @@ enum QuickSwapStatus {
   // it is REASON_UNSPECIFIED. The broker contacts Polyester broker support
   // with the swap_id.
   HELD = 12;
-  // Terminal: every withdrawal is final and the destination was paid.
+  // Terminal: every withdrawal of the QuickSwap's own funds is final and the
+  // destination was paid. A RETURN of another deposit can still be live.
   COMPLETED = 13;
-  // Terminal: every withdrawal is final and the intermediate asset was
-  // refunded, or its refund was below the minimum with no payable role.
+  // Terminal: every withdrawal of the QuickSwap's own funds is final and the
+  // intermediate asset was refunded, or its refund was below the minimum
+  // with no payable role. A RETURN of another deposit can still be live.
   REFUNDED = 14;
-  // Terminal: every withdrawal is final and the source funds were returned,
-  // or their return was below the minimum with no payable role or refund.
+  // Terminal: every withdrawal of the QuickSwap's own funds is final and the
+  // source funds were returned, or their return was below the minimum with
+  // no payable role or refund. A RETURN of another deposit can still be
+  // live.
   RETURNED = 15;
   // Terminal: the funding window ended without an eligible deposit
   // (FUNDING_WINDOW_ENDED), or the QuickSwap never got a deposit address
   // (DEPOSIT_ADDRESS_CONFLICT). With FUNDING_WINDOW_ENDED, terminal_at is
   // funding_expires_at, including after a dropped or replaced deposit.
-  // If a devnet reset ends an unfunded QuickSwap early, terminal_at is the
-  // reset time and the address is RETIRED. If a dropped or replaced
-  // deposit confirms after all, its funds are held for review: the QuickSwap
-  // becomes HELD, with that deposit ON_HOLD, the one change of a terminal
-  // status.
+  // If that deposit confirms after all, the QuickSwap becomes HELD with
+  // the deposit ON_HOLD for review. This is the only terminal status change.
+  // If a reset ends an unfunded QuickSwap early, terminal_at is the reset
+  // time and the address is RETIRED. Resets apply to Devnet only.
+  // Mainnet is never reset.
   EXPIRED = 16;
   // Terminal: with DESTINATION_BELOW_MINIMUM, destination output was below
   // the configured withdrawal minimum and no withdrawal was sent. With
   // SOURCE_SCREENING_BLOCKED, Zipper's compliance team transferred the blocked
   // deposit to an address of its choosing on the deposit's network. Its one
   // withdrawal is that COMPLIANCE_TRANSFER, FINALIZED. With ENVIRONMENT_RESET,
-  // the swap ended before settlement and any funds received stay on the account for recovery.
+  // a scheduled reset ended the QuickSwap before settlement.
+  // Resets apply to Devnet only. Mainnet is never reset.
+  // For an uncredited deposit marked RETURN_ONLY, only RETURN_COMPLETED
+  // in direct_return confirms a return to return_address. Polyester holds
+  // funds already credited. To recover them, contact Polyester broker
+  // support with the swap_id.
   CLOSED = 17;
 }
 
@@ -1247,18 +1280,26 @@ message QuickSwap {
   // WITHDRAWAL_FAILED (see WithdrawalState).
   // Example: Omitted when `status` is `AWAITING_DEPOSIT`.
   QuickSwapReason reason = 4;
-  // True when status is terminal; authoritative, including for status values
-  // added later. Polling can stop at a terminal status. A terminal status
-  // never changes. Shortly after it, address_retires_at can still move later,
-  // and withdrawal details can be corrected as documented on Withdrawal;
-  // another deposit reaching the address, before or after it retired, also
-  // shows as RETURN_ONLY. Such a deposit is returned directly, not through
-  // withdrawals: its direct_return reports the return, and RETURN_ONLY alone
-  // does not confirm a completed return.
-  // An EXPIRED QuickSwap whose dropped or replaced deposit confirms after all
-  // becomes HELD (see QuickSwapStatus.EXPIRED). Read again if the end user
-  // reports such a deposit or needs the final retirement time.
   // True when `status` is terminal.
+  // Authoritative even for status values added later. The only terminal
+  // status change is EXPIRED to HELD if a dropped or replaced deposit
+  // confirms after all. Then is_terminal becomes false.
+  //
+  // If the QuickSwap has a deposit address, keep reading the QuickSwap until
+  // address_state is RETIRED, even when is_terminal is true. Read it again
+  // whenever the end user reports another deposit, even after retirement.
+  // Compare version and updated_at to detect the following changes.
+  // - address_retires_at can move later.
+  // - address_state can change to RETIRED.
+  // - Withdrawal tx_hash, amount and network_fee can be corrected for 24
+  //   hours after completion is recorded, at least 24 hours after terminal_at.
+  //   For the RETURN of a non-consuming deposit, corrections are possible
+  //   until that return settles instead.
+  // - New RETURN_ONLY deposits can appear even after address retirement.
+  //   Follow direct_return for each one. Only RETURN_COMPLETED confirms
+  //   the return, which is separate from withdrawals.
+  // - Confirmations on non-consuming deposits can rise even after 24 hours.
+  // - delivered_value_usd may first appear minutes after completion.
   bool is_terminal = 5;
   // Accepted economic terms.
   QuickSwapTerms terms = 6;
@@ -1302,7 +1343,7 @@ message QuickSwap {
   ExecutionProgress execution = 20;
   // Withdrawals, at most 50, oldest first by when each was created.
   // Withdrawals created at the same time are ordered by role (WithdrawalRole
-  // value), then by deposit_index.
+  // value), then by the order of their source deposits, oldest first.
   // Example: Empty when `status` is `AWAITING_DEPOSIT`.
   repeated Withdrawal withdrawals = 21;
   // True when more than 50 withdrawals exist; only the 50 oldest, in that
@@ -1324,7 +1365,7 @@ message QuickSwap {
   // after the others were paid. So a QuickSwap that ends with nothing sent
   // ends when its execution finished, or at that later decision. The RETURN
   // of a deposit other than the one that funded the QuickSwap
-  // (deposit_index) does not end it and can become final after terminal_at.
+  // does not end it and can become final after terminal_at.
   // With FUNDING_WINDOW_ENDED it is funding_expires_at (see EXPIRED).
   // Set only when `is_terminal` is true.
   google.protobuf.Timestamp terminal_at = 25;
@@ -1362,8 +1403,9 @@ message QuickSwap {
   // Setting it increments version.
   TokenAmount deposited_value_usd = 31;
   // USD value of the destination payout before its withdrawal network fee,
-  // after service, broker and affiliate fees, at the payout amount when the
-  // value was recorded: usually the DESTINATION withdrawal's
+  // after service and broker fees and any affiliate fees or referral
+  // commission. The amount valued is the payout amount
+  // when the value was recorded, usually the DESTINATION withdrawal's
   // Withdrawal.amount plus its Withdrawal.network_fee, up to rounding to the
   // token's smallest unit. A payout that did not pay and was sent again for
   // another amount after the value was recorded keeps the value of the
@@ -1381,8 +1423,8 @@ message QuickSwap {
 // RequestedFees are the broker and affiliate fees a QuickSwap request set,
 // charged on top of the service fee.
 message RequestedFees {
-  // Broker fee in basis points of what each leg receives, credited to the
-  // broker's default vault.
+  // Requested broker fee in basis points of what each leg receives,
+  // before any referral discount and commission.
   uint32 broker_bps = 1;
   // Affiliate fees, in ascending numeric account ID order.
   repeated AffiliateShare affiliates = 2;
@@ -1427,9 +1469,9 @@ message QuoteQuickSwapRequest {
 
   // Terms to price.
   QuickSwapTerms terms = 1 [(buf.validate.field).required = true];
-  // Broker fee in basis points of what each leg receives, charged on top of
-  // the service fee and credited to the broker's default vault; 0 for none,
-  // at most 300. broker_bps and the affiliates' bps total at most 300.
+  // Requested broker fee in basis points of what each leg receives, on top
+  // of the service fee, before any referral discount and commission. Zero
+  // for none. broker_bps and the affiliates' bps total at most 300.
   uint32 broker_bps = 2 [(buf.validate.field).uint32.lte = 300];
   // Affiliate fees, each charged on top and credited to its affiliate vault:
   // at most three distinct vaults.
@@ -1441,8 +1483,11 @@ message QuoteQuickSwapRequest {
       expression: "this.map(a, a.account_id).unique()"
     }
   ];
-  // Optional referral partner code, as CreateQuickSwapRequest.referral_code:
-  // at most 64 bytes.
+  // Optional referral partner code, as CreateQuickSwapRequest.referral_code.
+  // Input is case-insensitive and limited to 64 bytes. After trimming
+  // surrounding whitespace and lowercasing, a valid code has 4 to 16
+  // ASCII characters (a-z, 0-9 and single hyphens) and starts and ends
+  // with a letter or digit.
   string referral_code = 4 [(buf.validate.field).string.max_bytes = 64];
   // Optional source wallet the end user will deposit from, as
   // CreateQuickSwapRequest.source_wallet: a valid address on the source
@@ -1578,13 +1623,17 @@ message CreateQuickSwapRequest {
       expression: "this.map(a, a.account_id).unique()"
     }
   ];
-  // Broker fee in basis points of what each leg receives, charged on top of
-  // the service fee and credited to the broker's default vault; 0 for none,
-  // at most 300. broker_bps and the affiliates' bps total at most 300.
+  // Requested broker fee in basis points of what each leg receives, on top
+  // of the service fee, before any referral discount and commission. Zero
+  // for none. broker_bps and the affiliates' bps total at most 300.
   uint32 broker_bps = 12 [(buf.validate.field).uint32.lte = 300];
-  // Optional referral partner code from a referral link, case-insensitive,
-  // at most 64 bytes; empty for none. Only a broker with a referral program may send one
-  // (REFERRAL_NOT_SUPPORTED otherwise), never with affiliates.
+  // Optional referral partner code from a referral link, empty for none.
+  // Input is case-insensitive and limited to 64 bytes. After trimming
+  // surrounding whitespace and lowercasing, a valid code has 4 to 16
+  // ASCII characters (a-z, 0-9 and single hyphens) and starts and ends
+  // with a letter or digit.
+  // Only a broker with a referral program may send one (REFERRAL_NOT_SUPPORTED
+  // otherwise), never with affiliates.
   // It must be a valid code (REFERRAL_CODE_INVALID) that is a partner's
   // code (REFERRAL_CODE_UNKNOWN), and the partner must be active
   // (REFERRAL_PARTNER_INACTIVE). A code the partner has since replaced with
@@ -1642,23 +1691,33 @@ enum ErrorCode {
   // network, or names a QuickSwap deposit address, which never receives a
   // payout. Known non-wallet targets are refused. A Polyester account's own
   // deposit address can receive the payout. For a Polyester XRP deposit
-  // account, destination_memo must contain the destination tag.
+  // account, destination_memo must be the tag of an active user deposit
+  // wallet. Missing, unassigned and retired user tags are refused with
+  // field_path set to destination_memo. A Bitcoin Cash address must use
+  // the legacy form: a Bitcoin Cash CashAddr address, starting with q or p
+  // in either case, is refused.
   DESTINATION_ADDRESS_INVALID = 4;
   // return_address or return_memo is not valid on the source network, or
   // names a deposit address on Polyester (a QuickSwap deposit address or an
-  // account's own deposit address), which never receives a return. A known
-  // non-wallet target or a Polyester XRP deposit account without a tag in
-  // return_memo is also refused.
+  // account's own deposit address), which never receives a return. Polyester
+  // XRP deposit accounts are refused with any tag or no tag. The field_path
+  // is return_address for these accounts. Known non-wallet targets are
+  // also refused. A Bitcoin Cash address must use the legacy
+  // form: a Bitcoin Cash CashAddr address, starting with q or p in either
+  // case, is refused.
   RETURN_ADDRESS_INVALID = 5;
   // The route has an intermediate asset and no refund address was supplied.
   REFUND_ADDRESS_REQUIRED = 6;
   // A supplied refund_zipped_asset_id is not a withdraw route, or, on a route
-  // with an intermediate asset, not a route of that asset; or refund_address
+  // with an intermediate asset, not a route of that asset. Or refund_address
   // or refund_memo is not valid on its network, or names a
   // deposit address on Polyester (a QuickSwap deposit address or an
-  // account's own deposit address), which never receives a refund. A known
-  // non-wallet target or a Polyester XRP deposit account without a tag in
-  // refund_memo is also refused.
+  // account's own deposit address), which never receives a refund. Polyester
+  // XRP deposit accounts are refused with any tag or no tag. The field_path
+  // is refund_address for these accounts. Known non-wallet targets are
+  // also refused. A Bitcoin Cash address must use the legacy
+  // form: a Bitcoin Cash CashAddr address, starting with q or p in either
+  // case, is refused.
   REFUND_ADDRESS_INVALID = 7;
   // source_wallet is not valid on the source network.
   SOURCE_WALLET_INVALID = 8;
@@ -1703,7 +1762,9 @@ enum ErrorCode {
   // of its affiliate vaults. GetVault and SetVaultStatus take affiliate
   // vaults only, so they also return it for the default vault.
   VAULT_NOT_FOUND = 24;
-  // The broker has no API key with this ID, or it no longer works.
+  // The broker has no API key with this ID, or the key was already revoked.
+  // RotateKey also returns this for an expired key. RevokeKey still accepts
+  // an expired key that has not been revoked.
   KEY_NOT_FOUND = 25;
   // The broker would have more than two working API keys. Revoke one first.
   KEY_LIMIT = 26;
@@ -1715,8 +1776,9 @@ enum ErrorCode {
   MEMBER_NOT_FOUND = 28;
   // The person is already a member of the broker.
   ALREADY_MEMBER = 29;
-  // The Owner cannot be removed or given another role; transfer ownership
-  // instead.
+  // The Owner tried to leave, remove themselves or change their own role.
+  // Anyone else trying to remove the Owner or change the Owner's role gets
+  // ACTION_DENIED. Transfer ownership first.
   OWNER_IMMUTABLE = 30;
   // No pending invite with this ID is addressed to the caller.
   INVITE_NOT_FOUND = 31;
@@ -1783,8 +1845,8 @@ enum ErrorCode {
   ALLOWLIST_FULL = 49;
   // The destination is not on the vault's payout address allowlist.
   ALLOWLIST_DESTINATION_NOT_LISTED = 50;
-  // The vault's payout rule pays the destination, enabled or paused; change
-  // the rule before removing the destination.
+  // A payout rule of the vault pays the destination, enabled or paused.
+  // Change that rule before removing the destination.
   ALLOWLIST_DESTINATION_IN_USE = 51;
   // The vault already has a pending payout address allowlist change; wait
   // until ListVaultAllowlistChanges shows it APPLIED or NOT_APPLIED.
@@ -1867,10 +1929,11 @@ enum ErrorCode {
 // ErrorDetail is attached to QuickSwap errors. ConnectRPC clients receive it
 // as an error detail of type swap.quickswap.v1.ErrorDetail. REST clients
 // receive an application/problem+json body {type, title, status, detail,
-// code, swapId, minDepositAmount, maxDepositAmount, field,
-// routeMinimumAmountOut, destinationZippedAssetId} whose code is the
-// ErrorCode name, or the status name (for example INVALID_ARGUMENT) when no
-// ErrorCode applies; the members after code appear only when set.
+// code, swapId, minDepositAmount, maxDepositAmount, fieldPath, maxLimit,
+// field, routeMinimumAmountOut, destinationZippedAssetId}
+// whose code is the ErrorCode name, or the status name (for example
+// INVALID_ARGUMENT) when no ErrorCode applies. The members after code
+// appear only when set.
 message ErrorDetail {
   // Stable error code.
   ErrorCode code = 1;
@@ -1924,9 +1987,13 @@ message ErrorDetail {
 // rotate and revoke keys with QuickSwapBrokerService, and a key may rotate
 // itself.
 //
-// A QuickSwap's status advances as the deposit and execution progress; poll
-// GetQuickSwap to follow it, at most once every 5 seconds per QuickSwap while
-// it is not terminal. Polling can stop once is_terminal is true.
+// Poll GetQuickSwap at most once every 5 seconds per non-terminal QuickSwap.
+// If the QuickSwap has a deposit address, keep reading until address_state
+// is RETIRED, even when is_terminal is true. Read it again whenever the end
+// user reports another deposit, even after retirement. Compare version and
+// updated_at to detect changes. EXPIRED can become HELD if a dropped or
+// replaced deposit confirms after all. See QuickSwap.is_terminal for other
+// possible changes.
 //
 // REST errors are application/problem+json (see ErrorDetail) with these HTTP
 // statuses: 400 for INVALID_ARGUMENT and FAILED_PRECONDITION, 401 for

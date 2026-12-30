@@ -4,6 +4,7 @@ package auth.v1;
 
 import "auth/v1/account_scope.proto";
 import "auth/v1/mfa.proto";
+import "auth/v1/sessions.proto";
 import "buf/validate/validate.proto";
 import "gnostic/openapi/v3/annotations.proto";
 import "google/api/annotations.proto";
@@ -105,6 +106,19 @@ message LoginWithWalletRequest {
     (buf.validate.field).string = {min_len: 1, max_bytes: 4096},
     (google.api.field_behavior) = REQUIRED
   ];
+  // Optional identifier of this browser profile or app install: 32 lowercase
+  // hexadecimal characters (128 bits) from a cryptographically secure random
+  // source, generated once and kept in the device's local storage. Sessions
+  // signed in with the same value are listed as one device by ListSessions.
+  // It is a display grouping reported by the device: it never authenticates
+  // and is never shown back. Generate a new value when local storage is
+  // cleared. Empty or all zeros means the session is not grouped.
+  string installation_id = 9 [(buf.validate.field).string.pattern = "^([a-f0-9]{32})?$"];
+  // Optional single-use code for creating a new account when signup requires
+  // an invitation. Only this case checks the 64-character limit after wallet
+  // verification. Existing logins and open signup ignore it. Sub-account
+  // invitations and Quick Swap referral codes are separate.
+  string invitation_code = 10;
 }
 
 // LoginWithWalletResponse returns a session token for the authenticated root
@@ -191,7 +205,10 @@ enum AuthErrorCode {
   AUTH_POLICY_INVALID = 15;
   // Smart-account address is already linked to another account.
   AUTH_SMART_ACCOUNT_ALREADY_LINKED = 16;
-  // Caller does not have access to the requested invite.
+  // Caller can see the invite but may not give this answer to it. Only the
+  // invited account accepts or declines an invite, and only the sub-account's
+  // owner or an admin cancels it. An invite the caller cannot see is
+  // AUTH_RESOURCE_NOT_FOUND.
   AUTH_INVITE_ACCESS_DENIED = 17;
   // Invite cannot be used in its current state.
   AUTH_INVITE_INVALID_STATE = 18;
@@ -396,6 +413,48 @@ enum AuthErrorCode {
   // authorize another. Discard it and complete a fresh step-up, then retry
   // with the new proof. HTTP 403, AUTH_STEP_UP_PROOF_CONSUMED.
   AUTH_STEP_UP_PROOF_CONSUMED = 79;
+  // The interactive session has ended: it was signed out or ended from
+  // another session. Terminal: discard its credentials and sign in again;
+  // never retry the request with them. Nothing was done. HTTP 401,
+  // AUTH_SESSION_ENDED.
+  AUTH_SESSION_ENDED = 80;
+  // The EndSessions idempotency_key was already used for a different request
+  // (another scope or target_id) by this session. Use a new key. HTTP 409,
+  // AUTH_SESSION_IDEMPOTENCY_CONFLICT.
+  AUTH_SESSION_IDEMPOTENCY_CONFLICT = 81;
+  // Session management is not available to the calling session, because it
+  // signed in before sessions were recorded. Nothing was done, and the
+  // session stays signed in. Sign in again to manage sessions; retrying with
+  // the same session fails the same way. Answered with the ConnectRPC code
+  // `failed_precondition` (HTTP 400), AUTH_SESSION_CONTROLS_UNAVAILABLE.
+  AUTH_SESSION_CONTROLS_UNAVAILABLE = 82;
+  // The change would grant TRADE_MARGIN, which only the main account's owner
+  // grants, in a signed-in session: add it to a sub-account policy or an API
+  // key policy, change a policy that holds it, or attach one that holds it to
+  // a sub-account or an API key. A sub-account member, an admin API key or a
+  // connected app cannot. Only a standard API key's policy holds it: never an
+  // assistant, admin or strategy bot key's, whoever asks. Nothing was
+  // changed. HTTP 403, AUTH_OWNER_GRANT_REQUIRED.
+  AUTH_OWNER_GRANT_REQUIRED = 83;
+  // The main account has created the most sub-accounts it may have. The limit
+  // grows with its VIP level; ListSubaccounts returns it with the number used.
+  // Disabled sub-accounts count toward the limit, and those of strategy bots
+  // have a separate one. Nothing was created, and retrying does not help until
+  // the limit rises. ResourceExhausted, HTTP 429,
+  // AUTH_SUBACCOUNT_LIMIT_REACHED.
+  AUTH_SUBACCOUNT_LIMIT_REACHED = 84;
+  // When signup requires an invitation, a missing, invalid (including over
+  // 64 characters), unknown, expired, used, revoked or no longer approved
+  // code gives the same PermissionDenied (HTTP 403). No account or session
+  // is created. This refusal does not consume the wallet challenge. You can
+  // retry with a valid code while the challenge is still valid.
+  AUTH_INVITATION_CODE_REQUIRED = 85;
+  // Polyester cannot take another account right now. This is not a limit of
+  // the caller's own, unlike AUTH_SUBACCOUNT_LIMIT_REACHED. Nothing was
+  // created, and retrying at once does not help. A sign-in that would create an
+  // account, and the creation of a sub-account, can return it.
+  // HTTP 429, AUTH_ACCOUNT_CAPACITY_REACHED.
+  AUTH_ACCOUNT_CAPACITY_REACHED = 86;
 }
 
 // AuthErrorDetail describes an authentication or account-domain failure.
@@ -459,8 +518,10 @@ service AuthService {
     };
   }
 
-  // Verify a signed EIP-4361 message and issue an access token. Login and account creation
-  // do not accept terms; explicit consent is recorded only by AcceptTerms.
+  // Verify a signed EIP-4361 message and issue an access token. When signup
+  // requires an invitation, creating an account consumes a valid code or fails
+  // with AUTH_INVITATION_CODE_REQUIRED (HTTP 403). Login and account creation
+  // do not accept terms. Explicit consent is recorded only by AcceptTerms.
   rpc LoginWithWallet(LoginWithWalletRequest) returns (LoginWithWalletResponse) {
     option (polyester.api.public) = true;
     option (google.api.http) = {
@@ -469,7 +530,7 @@ service AuthService {
     };
     option (gnostic.openapi.v3.operation) = {
       summary: "Login With Wallet"
-      description: "Verify a server-issued EIP-4361 wallet message and issue an access token for the caller account. This does not accept terms."
+      description: "Verify a server-issued EIP-4361 wallet message and issue an access token. When signup requires an invitation, provide a single-use code of at most 64 characters. Existing logins and open signup ignore it. Sub-account invitations and Quick Swap referral codes are separate. All invitation refusals return AUTH_INVITATION_CODE_REQUIRED (PermissionDenied, HTTP 403) without creating an account or session. This refusal does not consume the wallet challenge. You can retry with a valid code while the challenge is still valid. This does not accept terms."
       tags: "Auth Service"
     };
   }
@@ -490,6 +551,49 @@ service AuthService {
       description: "Explicitly accept the terms that apply to the caller's root account. Requires an interactive JWT. Repeated requests succeed."
       tags: "Auth Service"
     };
+  }
+
+  // List the caller's active signed-in sessions, grouped by device, for
+  // reviewing where the account is signed in. Requires an interactive session;
+  // API keys and connected apps are refused. Not available in every
+  // environment: where session management is off, the call answers
+  // `unimplemented` and the session stays signed in, so hide session
+  // controls. Errors: AUTH_INVALID_REQUEST for a page_token of another
+  // account or session, AUTH_SESSION_KIND_NOT_ALLOWED, AUTH_SESSION_ENDED,
+  // AUTH_SESSION_CONTROLS_UNAVAILABLE, AUTH_TEMPORARILY_UNAVAILABLE.
+  rpc ListSessions(ListSessionsRequest) returns (ListSessionsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (polyester.api.authentication_methods) = SESSION_TOKEN;
+  }
+
+  // Sign out the calling session. Its credentials stop working; API keys,
+  // connected apps and the account's other sessions are not affected.
+  // Signing out a session that already ended answers `AUTH_SESSION_ENDED`.
+  // Needs no MFA. Not available in every environment: where session
+  // management is off, the call answers `unimplemented`, nothing is ended
+  // and the session stays signed in, so hide session controls. Errors: AUTH_SESSION_KIND_NOT_ALLOWED,
+  // AUTH_SESSION_ENDED, AUTH_SESSION_CONTROLS_UNAVAILABLE,
+  // AUTH_TEMPORARILY_UNAVAILABLE.
+  rpc SignOut(SignOutRequest) returns (SignOutResponse) {
+    option idempotency_level = IDEMPOTENT;
+    option (polyester.api.authentication_methods) = SESSION_TOKEN;
+  }
+
+  // End one session, every session of one device, every other session, or
+  // every session of the account. API keys and connected apps are not
+  // affected. When the account has an MFA factor, MFA must have been
+  // completed in the last 30 minutes. A session or device of another account
+  // is not found. Ending a session that already ended succeeds and ends
+  // nothing new. Not available in every environment: where session
+  // management is off, the call answers `unimplemented`, nothing is ended
+  // and the session stays signed in, so hide session controls. Errors:
+  // AUTH_INVALID_REQUEST, AUTH_SESSION_KIND_NOT_ALLOWED,
+  // AUTH_MFA_ELEVATION_REQUIRED, AUTH_RESOURCE_NOT_FOUND, AUTH_SESSION_ENDED,
+  // AUTH_SESSION_IDEMPOTENCY_CONFLICT, AUTH_SESSION_CONTROLS_UNAVAILABLE,
+  // AUTH_TEMPORARILY_UNAVAILABLE.
+  rpc EndSessions(EndSessionsRequest) returns (EndSessionsResponse) {
+    option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.mfa_requirement) = MFA_CONDITIONAL;
   }
 
   // Return the caller's current auth context.

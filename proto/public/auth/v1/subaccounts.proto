@@ -5,6 +5,7 @@ package auth.v1;
 import "auth/v1/api_keys.proto";
 import "auth/v1/mfa.proto";
 import "auth/v1/policies.proto";
+import "auth/v1/sessions.proto";
 import "buf/validate/validate.proto";
 import "gnostic/openapi/v3/annotations.proto";
 import "google/api/annotations.proto";
@@ -124,8 +125,8 @@ enum SubaccountPermission {
   // orders.
   SUBACCOUNT_PERMISSION_STOP_STRATEGIES = 33;
   // View the sub-account's margin and lending settings and its auto-lend
-  // setting per pool.
-  SUBACCOUNT_PERMISSION_READ_LENDING = 34;
+  // setting per pool. It shows no lending positions or requests.
+  SUBACCOUNT_PERMISSION_READ_LENDING_SETTINGS = 34;
   // Change the sub-account's lending settings: auto-lend and its floor per
   // pool, the default maximum borrow APR, the open-order priority, the asset
   // ranking, and switching margin off.
@@ -138,6 +139,19 @@ enum SubaccountPermission {
   // Withdraw from a lending pool to the sub-account's free balance, and
   // cancel a queued withdrawal.
   SUBACCOUNT_PERMISSION_LENDING_WITHDRAW = 38;
+  // Export the sub-account's terminal spot orders.
+  SUBACCOUNT_PERMISSION_EXPORT_ORDER_HISTORY = 39;
+  // Export the sub-account's spot fills.
+  SUBACCOUNT_PERMISSION_EXPORT_TRADE_HISTORY = 40;
+  // View the sub-account's lending positions and its lending requests.
+  SUBACCOUNT_PERMISSION_READ_LENDING_POSITIONS = 41;
+  // Place orders that may borrow on the sub-account, subject to the
+  // sub-account policy, which holds TRADE_MARGIN only when the main account's
+  // owner grants it.
+  SUBACCOUNT_PERMISSION_TRADE_MARGIN = 42;
+  // Repay what the sub-account has borrowed from a lending pool, from its
+  // free balance.
+  SUBACCOUNT_PERMISSION_LENDING_REPAY = 43;
 }
 
 // User-facing metadata for one stable sub-account permission.
@@ -255,9 +269,9 @@ message Subaccount {
   // Optional sub-account policy identifier (opaque ID). 0 means no
   // explicit policy attached.
   fixed64 subaccount_policy_id = 9 [(polyester.api.id_kind) = ID_KIND_POLICY];
-  // Owner-controlled security baseline for delegated interactive members on
-  // protected sub-account actions. This does not apply to read-only real-time
-  // subscriptions.
+  // When true, accepting an invitation to this sub-account requires an enrolled
+  // MFA factor and a recently MFA-elevated session. Existing members are not
+  // removed or re-checked. Each action keeps its own MFA rules.
   bool require_member_mfa = 12;
   // Smart-account derivation salt nonce assigned when this sub-account was
   // created. Present only when the caller owns the sub-account and can use it
@@ -289,15 +303,30 @@ message Subaccount {
   // kind of caller that can create one; real-time updates omit it. Empty when
   // none was given.
   string idempotency_key = 17;
-  // True once a strategy bot has held this sub-account; never cleared, also
-  // after the bot's access ends or the sub-account's policy is cleared. Use it
-  // to keep bot sub-accounts out of funding-source choices. Real-time updates
-  // carry it too.
+  // True for a sub-account created for a strategy bot or ever held by one;
+  // never cleared, also after the bot's access ends, the sub-account's policy
+  // is cleared, or a deploy fails before its bot starts. Use it to keep bot
+  // sub-accounts out of funding-source choices. Real-time updates carry it
+  // too.
   bool strategy_bot = 18;
 }
 
 // Request to list sub-accounts owned by or shared with the caller.
 message ListSubaccountsRequest {}
+
+// How many sub-accounts a main account may create for itself.
+message SubaccountLimit {
+  // Most sub-accounts the main account may have. It grows with its VIP level,
+  // as ListVIPTiers returns for each level, and can be higher or lower for some
+  // main accounts. At or below used, creating another one fails with
+  // AUTH_SUBACCOUNT_LIMIT_REACHED. Existing sub-accounts are never affected,
+  // even when the limit falls below used.
+  uint32 limit = 1;
+  // Sub-accounts counted against the limit: those the main account created for
+  // itself, disabled ones included. Sub-accounts created for strategy bots do
+  // not count.
+  uint32 used = 2;
+}
 
 // Response containing sub-accounts visible to the caller.
 message ListSubaccountsResponse {
@@ -309,6 +338,10 @@ message ListSubaccountsResponse {
   // Request CreateSubaccountChallenge to obtain the canonical next
   // smart-account address and salt.
   uint32 total_created = 2;
+  // How many sub-accounts the caller's main account may create, and how many
+  // it has. Absent for sub-account-scoped API keys, and while the limit cannot
+  // be read: creating a sub-account can still succeed then.
+  SubaccountLimit subaccount_limit = 3;
 }
 
 // Request an authorization for the canonical next sub-account. Requires a
@@ -477,9 +510,9 @@ message SetSubaccountMemberMFARequirementRequest {
     (buf.validate.field).fixed64.gt = 0,
     (google.api.field_behavior) = REQUIRED
   ];
-  // When true, delegated interactive members must satisfy MFA requirements for
-  // protected sub-account actions. This does not apply to read-only real-time
-  // subscriptions.
+  // When true, accepting an invitation to this sub-account requires an enrolled
+  // MFA factor and a recently MFA-elevated session. Existing members are not
+  // removed or re-checked. Each action keeps its own MFA rules.
   bool require_member_mfa = 2;
 }
 
@@ -1155,6 +1188,19 @@ message ActivitySessionDetails {
   repeated string scopes = 4 [(buf.validate.field).repeated.max_items = 32];
   // Action the session's recent MFA check was used for.
   ActivityElevatedAction elevated_action = 5 [(buf.validate.field).enum = {defined_only: true}];
+  // Sessions the account ended. Set only for an event that signed out or
+  // ended sessions.
+  ActivitySessionsEnded sessions_ended = 6;
+}
+
+// Sessions ended by one sign-out or EndSessions request.
+message ActivitySessionsEnded {
+  // Which sessions the request ended.
+  SessionEndScope scope = 1 [(buf.validate.field).enum = {defined_only: true}];
+  // Number of sessions the request ended that were still active when the
+  // end was recorded. Zero when every session newly ended by the request had
+  // already expired.
+  uint32 ended_session_count = 2;
 }
 
 // What an API key event changed. On creation, the key's starting values
@@ -1590,6 +1636,11 @@ service SubaccountService {
   rpc ListSubaccounts(ListSubaccountsRequest) returns (ListSubaccountsResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "AUTH_AUTHENTICATION_REQUIRED";
+    option (polyester.api.error_codes) = "AUTH_SESSION_KIND_NOT_ALLOWED";
+    option (polyester.api.error_codes) = "AUTH_SESSION_ENDED";
+    option (polyester.api.error_codes) = "AUTH_API_KEY_ACCESS_DENIED";
+    option (polyester.api.error_codes) = "AUTH_TEMPORARILY_UNAVAILABLE";
     option (google.api.http) = {get: "/v1/auth/subaccounts"};
     option (gnostic.openapi.v3.operation) = {
       summary: "List Subaccounts"
@@ -1602,6 +1653,14 @@ service SubaccountService {
   // authorization bound to the authenticated root and selected owner wallet.
   rpc CreateSubaccountChallenge(CreateSubaccountChallengeRequest) returns (CreateSubaccountChallengeResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.error_codes) = "AUTH_INVALID_REQUEST";
+    option (polyester.api.error_codes) = "AUTH_AUTHENTICATION_REQUIRED";
+    option (polyester.api.error_codes) = "AUTH_SESSION_KIND_NOT_ALLOWED";
+    option (polyester.api.error_codes) = "AUTH_SESSION_ENDED";
+    option (polyester.api.error_codes) = "AUTH_SUBACCOUNT_ACCESS_DENIED";
+    option (polyester.api.error_codes) = "AUTH_TERMS_NOT_ACCEPTED";
+    option (polyester.api.error_codes) = "AUTH_TEMPORARILY_UNAVAILABLE";
+    option (polyester.api.error_codes) = "AUTH_INTERNAL_ERROR";
     option (google.api.http) = {
       post: "/v1/auth/subaccounts/challenge"
       body: "*"
@@ -1615,16 +1674,38 @@ service SubaccountService {
 
   // Create a new sub-account under the caller's root account. Requires current
   // terms acceptance; otherwise FailedPrecondition with AUTH_TERMS_NOT_ACCEPTED
-  // is returned.
+  // is returned. A main account creates a limited number of sub-accounts, which
+  // grows with its VIP level (ListSubaccounts returns the limit and the number
+  // used); past it, ResourceExhausted with AUTH_SUBACCOUNT_LIMIT_REACHED is
+  // returned and nothing is created. Repeating a request that created a
+  // sub-account, under its idempotency_key, returns that sub-account at the
+  // limit too. ResourceExhausted with AUTH_ACCOUNT_CAPACITY_REACHED is not the
+  // main account's limit: no new account can be created right now. Unavailable
+  // means the request could not be completed now, for example because the limit
+  // could not be checked: retry.
   rpc CreateSubaccount(CreateSubaccountRequest) returns (CreateSubaccountResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.error_codes) = "AUTH_INVALID_REQUEST";
+    option (polyester.api.error_codes) = "AUTH_AUTHENTICATION_REQUIRED";
+    option (polyester.api.error_codes) = "AUTH_SESSION_KIND_NOT_ALLOWED";
+    option (polyester.api.error_codes) = "AUTH_SESSION_ENDED";
+    option (polyester.api.error_codes) = "AUTH_SUBACCOUNT_ACCESS_DENIED";
+    option (polyester.api.error_codes) = "AUTH_TERMS_NOT_ACCEPTED";
+    option (polyester.api.error_codes) = "AUTH_SUBACCOUNT_CHALLENGE_INVALID";
+    option (polyester.api.error_codes) = "AUTH_SMART_ACCOUNT_ALREADY_LINKED";
+    option (polyester.api.error_codes) = "AUTH_SUBACCOUNT_IDEMPOTENCY_CONFLICT";
+    option (polyester.api.error_codes) = "AUTH_RESOURCE_NOT_FOUND";
+    option (polyester.api.error_codes) = "AUTH_SUBACCOUNT_LIMIT_REACHED";
+    option (polyester.api.error_codes) = "AUTH_ACCOUNT_CAPACITY_REACHED";
+    option (polyester.api.error_codes) = "AUTH_TEMPORARILY_UNAVAILABLE";
+    option (polyester.api.error_codes) = "AUTH_INTERNAL_ERROR";
     option (google.api.http) = {
       post: "/v1/auth/subaccounts"
       body: "*"
     };
     option (gnostic.openapi.v3.operation) = {
       summary: "Create Subaccount"
-      description: "Create a new sub-account under the caller's root account. Requires the caller to have accepted the current terms."
+      description: "Create a new sub-account under the caller's root account. Requires the caller to have accepted the current terms. The number a main account may create grows with its VIP level."
       tags: "Auth Service"
     };
   }
@@ -1632,6 +1713,15 @@ service SubaccountService {
   // Update mutable sub-account fields (label/status/icon/color).
   rpc UpdateSubaccount(UpdateSubaccountRequest) returns (UpdateSubaccountResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
+    option (polyester.api.error_codes) = "AUTH_INVALID_REQUEST";
+    option (polyester.api.error_codes) = "AUTH_AUTHENTICATION_REQUIRED";
+    option (polyester.api.error_codes) = "AUTH_SESSION_KIND_NOT_ALLOWED";
+    option (polyester.api.error_codes) = "AUTH_SESSION_ENDED";
+    option (polyester.api.error_codes) = "AUTH_RESOURCE_NOT_FOUND";
+    option (polyester.api.error_codes) = "AUTH_REVISION_CONFLICT";
+    option (polyester.api.error_codes) = "AUTH_STRATEGY_BOT_MANAGED";
+    option (polyester.api.error_codes) = "AUTH_TEMPORARILY_UNAVAILABLE";
+    option (polyester.api.error_codes) = "AUTH_INTERNAL_ERROR";
     option (google.api.http) = {
       patch: "/v1/auth/subaccounts/{subaccount_id}"
       body: "*"
@@ -1647,6 +1737,16 @@ service SubaccountService {
   rpc SetSubaccountMemberMFARequirement(SetSubaccountMemberMFARequirementRequest) returns (SetSubaccountMemberMFARequirementResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.mfa_requirement) = MFA_CONDITIONAL;
+    option (polyester.api.error_codes) = "AUTH_INVALID_REQUEST";
+    option (polyester.api.error_codes) = "AUTH_AUTHENTICATION_REQUIRED";
+    option (polyester.api.error_codes) = "AUTH_SESSION_KIND_NOT_ALLOWED";
+    option (polyester.api.error_codes) = "AUTH_SESSION_ENDED";
+    option (polyester.api.error_codes) = "AUTH_SUBACCOUNT_ACCESS_DENIED";
+    option (polyester.api.error_codes) = "AUTH_STEP_UP_REQUIRED";
+    option (polyester.api.error_codes) = "AUTH_STEP_UP_PROOF_UNAVAILABLE";
+    option (polyester.api.error_codes) = "AUTH_RESOURCE_NOT_FOUND";
+    option (polyester.api.error_codes) = "AUTH_TEMPORARILY_UNAVAILABLE";
+    option (polyester.api.error_codes) = "AUTH_INTERNAL_ERROR";
     option (google.api.http) = {
       patch: "/v1/auth/subaccounts/{subaccount_id}/member-mfa"
       body: "*"
@@ -1663,6 +1763,14 @@ service SubaccountService {
   rpc ListSubaccountMembers(ListSubaccountMembersRequest) returns (ListSubaccountMembersResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "AUTH_INVALID_REQUEST";
+    option (polyester.api.error_codes) = "AUTH_AUTHENTICATION_REQUIRED";
+    option (polyester.api.error_codes) = "AUTH_SESSION_KIND_NOT_ALLOWED";
+    option (polyester.api.error_codes) = "AUTH_SESSION_ENDED";
+    option (polyester.api.error_codes) = "AUTH_API_KEY_ACCESS_DENIED";
+    option (polyester.api.error_codes) = "AUTH_RESOURCE_NOT_FOUND";
+    option (polyester.api.error_codes) = "AUTH_TEMPORARILY_UNAVAILABLE";
+    option (polyester.api.error_codes) = "AUTH_INTERNAL_ERROR";
     option (google.api.http) = {get: "/v1/auth/subaccounts/{subaccount_id}/members"};
     option (gnostic.openapi.v3.operation) = {
       summary: "List Subaccount Members"
@@ -1676,6 +1784,17 @@ service SubaccountService {
   rpc RemoveSubaccountMember(RemoveSubaccountMemberRequest) returns (RemoveSubaccountMemberResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.mfa_requirement) = MFA_CONDITIONAL;
+    option (polyester.api.error_codes) = "AUTH_INVALID_REQUEST";
+    option (polyester.api.error_codes) = "AUTH_AUTHENTICATION_REQUIRED";
+    option (polyester.api.error_codes) = "AUTH_SESSION_KIND_NOT_ALLOWED";
+    option (polyester.api.error_codes) = "AUTH_SESSION_ENDED";
+    option (polyester.api.error_codes) = "AUTH_SUBACCOUNT_ACCESS_DENIED";
+    option (polyester.api.error_codes) = "AUTH_STEP_UP_REQUIRED";
+    option (polyester.api.error_codes) = "AUTH_STEP_UP_PROOF_UNAVAILABLE";
+    option (polyester.api.error_codes) = "AUTH_RESOURCE_NOT_FOUND";
+    option (polyester.api.error_codes) = "AUTH_SUBACCOUNT_OWNER_ROLE_LOCKED";
+    option (polyester.api.error_codes) = "AUTH_TEMPORARILY_UNAVAILABLE";
+    option (polyester.api.error_codes) = "AUTH_INTERNAL_ERROR";
     option (google.api.http) = {delete:
         "/v1/auth/subaccounts/{subaccount_id}/members/"
         "{grantee_account_id}"
@@ -1693,6 +1812,18 @@ service SubaccountService {
   rpc UpdateSubaccountMemberRole(UpdateSubaccountMemberRoleRequest) returns (UpdateSubaccountMemberRoleResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.mfa_requirement) = MFA_FRESH_STEP_UP;
+    option (polyester.api.error_codes) = "AUTH_INVALID_REQUEST";
+    option (polyester.api.error_codes) = "AUTH_AUTHENTICATION_REQUIRED";
+    option (polyester.api.error_codes) = "AUTH_SESSION_KIND_NOT_ALLOWED";
+    option (polyester.api.error_codes) = "AUTH_SESSION_ENDED";
+    option (polyester.api.error_codes) = "AUTH_SUBACCOUNT_ACCESS_DENIED";
+    option (polyester.api.error_codes) = "AUTH_STEP_UP_REQUIRED";
+    option (polyester.api.error_codes) = "AUTH_STEP_UP_PROOF_UNAVAILABLE";
+    option (polyester.api.error_codes) = "AUTH_RESOURCE_NOT_FOUND";
+    option (polyester.api.error_codes) = "AUTH_SUBACCOUNT_OWNER_ROLE_LOCKED";
+    option (polyester.api.error_codes) = "AUTH_STRATEGY_BOT_MANAGED";
+    option (polyester.api.error_codes) = "AUTH_TEMPORARILY_UNAVAILABLE";
+    option (polyester.api.error_codes) = "AUTH_INTERNAL_ERROR";
     option (google.api.http) = {
       patch:
         "/v1/auth/subaccounts/{subaccount_id}/members/"
@@ -1710,6 +1841,18 @@ service SubaccountService {
   rpc InviteSubaccountMember(InviteSubaccountMemberRequest) returns (InviteSubaccountMemberResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.mfa_requirement) = MFA_FRESH_STEP_UP;
+    option (polyester.api.error_codes) = "AUTH_INVALID_REQUEST";
+    option (polyester.api.error_codes) = "AUTH_AUTHENTICATION_REQUIRED";
+    option (polyester.api.error_codes) = "AUTH_SESSION_KIND_NOT_ALLOWED";
+    option (polyester.api.error_codes) = "AUTH_SESSION_ENDED";
+    option (polyester.api.error_codes) = "AUTH_SUBACCOUNT_ACCESS_DENIED";
+    option (polyester.api.error_codes) = "AUTH_STEP_UP_REQUIRED";
+    option (polyester.api.error_codes) = "AUTH_STEP_UP_PROOF_UNAVAILABLE";
+    option (polyester.api.error_codes) = "AUTH_RESOURCE_NOT_FOUND";
+    option (polyester.api.error_codes) = "AUTH_SUBACCOUNT_OWNER_ROLE_LOCKED";
+    option (polyester.api.error_codes) = "AUTH_STRATEGY_BOT_MANAGED";
+    option (polyester.api.error_codes) = "AUTH_TEMPORARILY_UNAVAILABLE";
+    option (polyester.api.error_codes) = "AUTH_INTERNAL_ERROR";
     option (google.api.http) = {
       post: "/v1/auth/subaccounts/{subaccount_id}/invites"
       body: "*"
@@ -1727,6 +1870,12 @@ service SubaccountService {
   rpc ListSubaccountInvites(ListSubaccountInvitesRequest) returns (ListSubaccountInvitesResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.authentication_methods) = API_KEY;
+    option (polyester.api.error_codes) = "AUTH_INVALID_REQUEST";
+    option (polyester.api.error_codes) = "AUTH_AUTHENTICATION_REQUIRED";
+    option (polyester.api.error_codes) = "AUTH_SESSION_KIND_NOT_ALLOWED";
+    option (polyester.api.error_codes) = "AUTH_SESSION_ENDED";
+    option (polyester.api.error_codes) = "AUTH_API_KEY_ACCESS_DENIED";
+    option (polyester.api.error_codes) = "AUTH_TEMPORARILY_UNAVAILABLE";
     option (google.api.http) = {get: "/v1/auth/subaccounts:invites"};
     option (gnostic.openapi.v3.operation) = {
       summary: "List Subaccount Invites"
@@ -1740,6 +1889,19 @@ service SubaccountService {
   rpc RespondSubaccountInvite(RespondSubaccountInviteRequest) returns (RespondSubaccountInviteResponse) {
     option (polyester.api.authentication_methods) = SESSION_TOKEN;
     option (polyester.api.mfa_requirement) = MFA_CONDITIONAL;
+    option (polyester.api.error_codes) = "AUTH_INVALID_REQUEST";
+    option (polyester.api.error_codes) = "AUTH_AUTHENTICATION_REQUIRED";
+    option (polyester.api.error_codes) = "AUTH_SESSION_KIND_NOT_ALLOWED";
+    option (polyester.api.error_codes) = "AUTH_SESSION_ENDED";
+    option (polyester.api.error_codes) = "AUTH_INVITE_ACCESS_DENIED";
+    option (polyester.api.error_codes) = "AUTH_MFA_ELEVATION_REQUIRED";
+    option (polyester.api.error_codes) = "AUTH_MFA_NOT_ENROLLED";
+    option (polyester.api.error_codes) = "AUTH_RESOURCE_NOT_FOUND";
+    option (polyester.api.error_codes) = "AUTH_INVITE_INVALID_STATE";
+    option (polyester.api.error_codes) = "AUTH_SUBACCOUNT_OWNER_ROLE_LOCKED";
+    option (polyester.api.error_codes) = "AUTH_STRATEGY_BOT_MANAGED";
+    option (polyester.api.error_codes) = "AUTH_TEMPORARILY_UNAVAILABLE";
+    option (polyester.api.error_codes) = "AUTH_INTERNAL_ERROR";
     option (google.api.http) = {
       post: "/v1/auth/subaccounts/invites/{invite_id}:respond"
       body: "*"
@@ -1762,7 +1924,7 @@ service SubaccountRoleService {
     option (google.api.http) = {get: "/v1/auth/subaccount-roles"};
     option (gnostic.openapi.v3.operation) = {
       summary: "List Subaccount Roles"
-      description: "List every built-in sub-account role and the exact permission definitions used by backend authorization."
+      description: "List every built-in sub-account role and the exact permission definitions that Polyester enforces."
       tags: "Auth Service"
     };
   }
